@@ -1,6 +1,7 @@
 /**
  * THE APP VOCABULARY GATE — Wall D. Fails if an internal-machinery word, an internal name
- * for a user-facing thing, a vendor name, or a spend word appears anywhere in app/src.
+ * for a user-facing thing, a vendor name, or a spend word appears anywhere in app/src or
+ * mobile/src. Both are browser packages and a word that leaks through either is in public.
  * Also fails on a numeric comparison against a literal of 100 or more inside a component,
  * because a threshold in a component is a product judgement made by whoever was typing.
  *
@@ -25,7 +26,9 @@
 
 import { walk, read, blankNonCode, locate, inComment, identifiers, forms, Report } from './lib/source.mjs';
 
-const SCANNED = 'app/src';
+/* Every package that ships to a browser. A new one is added here the day it is created, or
+   it is a screen this wall does not stand in front of. */
+const SCANNED = ['app/src', 'mobile/src'];
 const EXTS = ['.ts', '.tsx', '.js', '.jsx', '.css', '.html'];
 
 const BANNED = {
@@ -57,6 +60,34 @@ const BANNED = {
 
 const KIND_OF = new Map();
 for (const [kind, words] of Object.entries(BANNED)) for (const w of words) KIND_OF.set(w, kind);
+
+/**
+ * ★ ONE BANNED WORD THAT IS ALSO THE PRODUCT'S NAME FOR SOMETHING, AND WHERE IT MAY APPEAR.
+ *
+ * "Narratives" is what the user sees: a tab, a list heading, a label over a page. It is the
+ * product's own word for a group of viral posts about one thing, chosen by the owner, and it
+ * is a fact about the world in the sense the one product rule means — the posts are about one
+ * thing whether or not we exist. It is NOT the pipeline's grouping stage, and no score, stage
+ * name or join decision travels with it.
+ *
+ * It was banned because the pipeline used the same word internally, and the desktop shell
+ * renamed its nav item to "Stories" to satisfy this check (see the header of app/src/App.tsx).
+ * The owner has since decided the user-facing name is "Narratives". So the word is allowed in
+ * the browser packages, and ONLY this word: every other entry in BANNED stays banned.
+ *
+ * What did not move: `narrative` is still in FORBIDDEN_KEYS in both packages' wire/fields.ts,
+ * so a payload KEY by that name is still a leak and still throws at the decoder. The
+ * allowance is for words a person reads, not for fields the server sends.
+ *
+ * Scoped by directory rather than global, so a third package added to SCANNED does not
+ * inherit it without somebody deciding it should.
+ */
+const SCOPED_ALLOWANCES = new Map([
+  ['narrative', ['app/src/', 'mobile/src/']],
+]);
+
+const allowedHere = (form, file) =>
+  SCOPED_ALLOWANCES.get(form)?.some((dir) => file.startsWith(dir)) ?? false;
 
 const WHY = {
   'internal machinery':
@@ -96,6 +127,12 @@ const FILE_EXEMPTIONS = {
     words: [...Object.values(BANNED).flat()],
     why: 'this file IS the wall: it carries the allowlist of public fields and the list of internal words the decoder throws on. It must name them to reject them. Nothing in it renders; if a component imports a word from here, the component still fails this check.',
   },
+  /* The phone app's copy of the same wall, for the same reason. It is a copy because mobile/
+     may not import app/; it is exempt because it, too, must name a word to reject it. */
+  'mobile/src/shared/api/wire/fields.ts': {
+    words: [...Object.values(BANNED).flat()],
+    why: 'the phone app\'s copy of app/src/shared/api/wire/fields.ts — the same wall, naming the same words in order to reject them.',
+  },
 };
 
 /** A component that compares against a big number is a component making a product call. */
@@ -104,10 +141,10 @@ const COMPARISON_FLOOR = 100;
 
 const report = new Report(
   'check-app-vocabulary',
-  'app/src speaks the public wire vocabulary only — no internal machinery, no stage names, no pipeline vendor, no spend, no thresholds',
+  'app/src and mobile/src speak the public wire vocabulary only — no internal machinery, no stage names, no pipeline vendor, no spend, no thresholds',
 );
 
-for (const file of walk(SCANNED, EXTS)) {
+for (const file of SCANNED.flatMap((dir) => [...walk(dir, EXTS)])) {
   /* Colocated tests are skipped: a test that asserts a leak is rejected must name the leak,
      and that naming is the assertion, not a use. */
   if (/\.test\.[jt]sx?$/.test(file)) continue;
@@ -130,7 +167,7 @@ for (const file of walk(SCANNED, EXTS)) {
     const { line, col } = locate(raw, offset);
     for (const form of forms(word)) {
       if (!KIND_OF.has(form)) continue;
-      if (exemptLines.get(line)?.has(form) || fileExempt.has(form)) continue;
+      if (exemptLines.get(line)?.has(form) || fileExempt.has(form) || allowedHere(form, file)) continue;
       report.add({
         file, line, col, width: word.length,
         message: `banned word "${form}" in \`${word}\` — ${KIND_OF.get(form)}`,

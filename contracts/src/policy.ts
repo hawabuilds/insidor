@@ -23,6 +23,7 @@
 import type { AssetKey } from './ids.ts';
 import type { CounterKind } from './vocabulary.ts';
 import type { Scorers } from './features.ts';
+import type { JudgeEvidence } from './judgement.ts';
 
 /** Readonly all the way down, so a nested object cannot be edited through a reference. */
 export type DeepReadonly<T> = T extends (infer U)[]
@@ -464,6 +465,18 @@ export interface QualifyPolicy {
   readonly passScore: number;
   /** The cap the judge cannot argue with: it runs after the model and only lowers. */
   readonly nameabilityCapFloor: number;
+  /**
+   * ★ THE LEAST CONFIDENCE A "COINABLE" ANSWER MUST CARRY, PER WHAT THE JUDGE LOOKED AT.
+   *
+   * Read only when the judge said coinable, and only after the gates above have passed —
+   * confidence is self-reported and is never a gate on its own (see judgement.ts). Below
+   * the bar the story drops with `Q10_judge_unsure`. A missing judgement never reaches
+   * this: it abstains with `Q1_unjudged` first.
+   *
+   * Keyed by EVIDENCE (`JudgeEvidence`), not by source, because the difference between
+   * the two bars is what the judge could see, and a source name has no place here.
+   */
+  readonly minJudgeConfidence: Readonly<Record<JudgeEvidence, number>>;
   readonly weights: {
     readonly judgeConfidence: number;
     readonly specificity: number;
@@ -472,6 +485,46 @@ export interface QualifyPolicy {
   };
   /** Stories per judge call. Most of the spend is one static prompt, retransmitted. */
   readonly batchSize: number;
+}
+
+/* ── JUDGE ────────────────────────────────────────────────────────────── */
+
+/**
+ * ★ HOW THE JUDGE IS CALLED: its transport, its cost estimate, and when a story is asked
+ * again. Every number the judge adapter and the runner's judging step use, so neither
+ * holds a bare literal (tools/check-policy.mjs) and every decision row carries the hash
+ * of the settings it was judged under.
+ *
+ * The money itself is NOT here. What may be spent is `budget.dailyUsd` and
+ * `budget.perSourceUsdPerDay`, enforced by the meter before every call; these numbers
+ * only shape the call and the estimate it is checked against.
+ */
+export interface JudgePolicy {
+  /** Tries per batch, the first included. A small bound: each retry is a wait and, on some errors, a charge. */
+  readonly maxAttempts: number;
+  /** The wait before the first retry. Doubles on each one after. */
+  readonly backoffMs: number;
+  /** The longest any single wait may be, whatever a retry-after header asks for. */
+  readonly maxWaitMs: number;
+  /** One request's wall-clock ceiling. */
+  readonly timeoutMs: number;
+  /** `max_tokens` on the request. Also the output side of the pessimistic estimate. */
+  readonly maxOutputTokens: number;
+  /** For the pre-call estimate only: characters per input token, set low so the estimate runs high. */
+  readonly charsPerToken: number;
+  /** For the pre-call estimate only: input tokens one video frame costs. */
+  readonly tokensPerFrame: number;
+  /** A frame larger than this is not sent; the story is unavailable rather than judged blind. */
+  readonly maxFrameBytes: number;
+  /** Member texts sent per story, and the characters kept of each. */
+  readonly maxTextsPerStory: number;
+  readonly maxCharsPerText: number;
+  /**
+   * ★ WHEN A JUDGED STORY IS ASKED AGAIN: once its member count has grown by at least
+   * this share since the judgement on record. A story is judged once, and a restart
+   * reads that record rather than asking again.
+   */
+  readonly rejudgeGrowth: number;
 }
 
 /* ── RESOLVE ──────────────────────────────────────────────────────────── */
@@ -1109,6 +1162,7 @@ export interface Policy {
   readonly detect: DetectPolicy;
   readonly group: GroupPolicy;
   readonly qualify: QualifyPolicy;
+  readonly judge: JudgePolicy;
   readonly resolve: ResolvePolicy;
   readonly market: MarketPolicy;
   readonly assets: AssetPolicy;
@@ -1435,6 +1489,26 @@ const POLICY_V1: Policy = {
     authorBreadthFull: 12,
     passScore: 0.55,
     nameabilityCapFloor: 0.4,
+    /* FROM A BACKTEST OF THE PREVIOUS BUILD, docs/meme-score-comparison.md and, in the
+       old repo, docs/rescore-threshold-analysis.md: 629 narratives from the text-led
+       source, scored after the fact with that build's coinability prompt. At or above 0.70
+       a coin with a matching name was later found 72.9% of the time (207 narratives);
+       below it, 1.9% (422). Above 0.70 the rate was flat, so a higher bar only cut volume.
+
+       WHAT IT DID NOT PROVE. It measured "a coin with a matching name was launched", not
+       whether that coin did well. It matched loosely, on the old model's own suggested
+       ticker, which builds part of the gap into the method. It judged one post, not a
+       story, on a different prompt and a different 0–1 scale from this judge's
+       confidence. So 0.70 is a starting point carried over, not a calibration of this
+       judge; measure it again once the judge runs.
+
+       videoFrame is NOT CALIBRATED. The old backtest had no usable video judgements (they
+       were capped, not judged). 0.75 is a placeholder, set stricter than text on purpose,
+       until there is data. */
+    minJudgeConfidence: {
+      text: 0.7,
+      videoFrame: 0.75,
+    },
     weights: {
       judgeConfidence: 0.4,
       specificity: 0.3,
@@ -1442,6 +1516,27 @@ const POLICY_V1: Policy = {
       authorBreadth: 0.15,
     },
     batchSize: 10,
+  },
+
+  judge: {
+    maxAttempts: 3,
+    backoffMs: 2_000,
+    maxWaitMs: 30_000,
+    timeoutMs: 60_000,
+    /* Ten answers of a yes/no, a short name, a number and a few short strings each fit in
+       well under this. Set with room so a long answer is not cut off mid-JSON, which
+       would make the whole batch unavailable. */
+    maxOutputTokens: 2_048,
+    /* Typical English runs about four characters a token; three makes the estimate the
+       meter checks against run high, which is the safe direction. */
+    charsPerToken: 3,
+    /* A ~1.15 megapixel image is about 1,600 input tokens (width × height / 750). */
+    tokensPerFrame: 1_600,
+    maxFrameBytes: 5_000_000,
+    maxTextsPerStory: 8,
+    maxCharsPerText: 400,
+    /* Half again as many members. A story of 4 is asked again at 6, a story of 20 at 30. */
+    rejudgeGrowth: 0.5,
   },
 
   resolve: {

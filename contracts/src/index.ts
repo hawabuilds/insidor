@@ -98,7 +98,8 @@ export {
 } from './asset.ts';
 
 /* ── judgement ────────────────────────────────────────────────────────── */
-export type { Judgement } from './judgement.ts';
+export type { Judgement, JudgeAbsence, JudgeEvidence } from './judgement.ts';
+export { JUDGE_ABSENCES, JUDGE_EVIDENCE } from './judgement.ts';
 
 /* ── features and deciders ────────────────────────────────────────────── */
 export type { FeatureSetId, FeatureVector, Scorer, Scorers, Shadow } from './features.ts';

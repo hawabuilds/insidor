@@ -1,0 +1,126 @@
+/* One story as a card. 22px gutters, 12px between cards, no strip or stripe of colour on
+   any edge: a card is a fact, and colour on this screen is reserved for meaning. */
+
+.card {
+  --badge-ring: var(--input);
+  margin: 0 var(--gutter) 12px;
+  padding: 18px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border-subtle);
+  background: var(--input);
+  cursor: pointer;
+}
+
+.card:active {
+  background: var(--popup);
+}
+
+/* The picture on the left; everything else beside it, not under it. */
+.body {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+}
+
+.top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    'title spark views'
+    'byline byline views';
+  column-gap: 8px;
+  align-items: start;
+}
+
+.title {
+  grid-area: title;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.spark {
+  grid-area: spark;
+  margin-top: 2px;
+}
+
+.byline {
+  grid-area: byline;
+  margin-top: 3px;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-3);
+  line-height: 1.3;
+  min-width: 0;
+}
+
+/* The handle or posts line wraps at spaces rather than truncating: "14 posts on X, Tik…"
+   hides which sites, which is the half of the line worth reading. */
+.byline > :first-child {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.age {
+  color: var(--text-2);
+  font-weight: 600;
+  flex: none;
+}
+
+.views {
+  grid-area: views;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.viewsN {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.viewsL {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.summary {
+  margin: 10px 0 0;
+  font-size: 14.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+/* Across the bottom of the card: the coin status, and at most one button. */
+.foot {
+  margin-top: 16px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.status {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-3);
+  line-height: 1.35;
+}
