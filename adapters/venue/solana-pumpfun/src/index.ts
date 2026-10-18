@@ -28,8 +28,8 @@ import { toMarketState, toReserves } from './read.ts';
 import { execute, quoteBuy } from './trade.ts';
 import { toMintEvent } from './watch.ts';
 
-export const CHAIN: ChainId = chainId('solana');
-export const VENUE_ID: VenueId = venueId(CHAIN, 'pumpfun');
+export { CHAIN, VENUE_ID } from './ids.ts';
+import { CHAIN, VENUE_ID } from './ids.ts';
 export const VENDOR = 'pumpfun';
 export const RPC_VENDOR = 'chain-rpc';
 
@@ -294,8 +294,8 @@ export type { CheckCode } from './assess.ts';
 export { quoteBuy, execute } from './trade.ts';
 export type { QuoteContext } from './trade.ts';
 export { toMintEvent } from './watch.ts';
-export { launchpadClient, chainClient } from './client.ts';
-export type { ChainClient, LaunchpadClient, SolanaVenueClientConfig } from './client.ts';
+export { launchpadClient, chainClient, describeSimulationFailure, readImageUris, readLanded, readOldestBlockTime, readSimulation } from './client.ts';
+export type { ChainClient, LaunchpadClient, Simulation, SolanaVenueClientConfig } from './client.ts';
 export { createMintStream, openWebSocket, toStreamMintEvent } from './stream.ts';
 export type {
   MintStream,
@@ -309,3 +309,17 @@ export type {
   StreamSocket,
 } from './stream.ts';
 export { boundedText, httpsUri, mintAddress } from './hostile.ts';
+/* A coin's metadata document, read by content address through our own gateway. */
+export { contentAddress, fetchMetadata, gatewayUrl, readMetadata } from './metadata.ts';
+export type { CoinMetadata, MetadataFetchConfig, MetadataRead } from './metadata.ts';
+/* …and, when the link names no content id, from the creator's own host behind an address fence. */
+export { fetchDeclaredDocument, fetchDeclaredMetadata, fetchableUrl, isPublicAddress, readDeclared } from './declared-metadata.ts';
+export type { DeclaredFetchConfig, DeclaredRead } from './declared-metadata.ts';
+/* …and a coin's logo: its metadata picture through a chain of gateways, or the launchpad's own copy. */
+export { IPFS_GATEWAYS, documentPicture, launchpadPicture, metadataPicture, pictureUrls } from './logo-picture.ts';
+export type { LogoFetchConfig } from './logo-picture.ts';
+/* A curve read straight from its account: reserves, and progress as the launchpad measures it. */
+export { INITIAL_REAL_TOKEN_UNITS, PROGRAM_ID, curveProgressOf, readCurveAccount } from './curve-account.ts';
+export type { CurveAccount } from './curve-account.ts';
+/* A coin found by searching, as a row for the coin universe — a candidate, `origin: 'backfill'`. */
+export { assetFromSearch } from './search-asset.ts';

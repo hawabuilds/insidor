@@ -22,15 +22,32 @@
  * envelope. If something here starts computing, it belongs in services/project.
  */
 
+
+import { coinAbout, type AboutDeps } from './coin-about.ts';
+import { coinMarket, type MarketDeps } from './market.ts';
+import { FEED_PAGE_FEEDS, FEED_PAGE_SIZE, FEED_PAGE_SQL, FOR_YOU_PAGE_SQL, FOR_YOU_START_SQL, feedPage, parseCursor, startCursor } from './feed-page.ts';
+import { createNarrativeLists, parseNarrativeList } from './narrative-sorts.ts';
+import { createSorts, parseSort } from './post-sorts.ts';
+import { withStoryTags } from './story-tags.ts';
+import { withTranslations } from './translations.ts';
 import { errorText, type Logger } from './log.ts';
+import type { PostSheet } from './post-sheet.ts';
+import type { Search } from './search.ts';
+import type { WalletRoute } from './wallet.ts';
 import {
   BOARD_ROWS_SQL,
   BOARD_VIEW_SQL,
   LAUNCH_ROWS_SQL,
   LAUNCH_VIEW_SQL,
+  RISING_ROWS_SQL,
+  RISING_VIEW_SQL,
   PAIR_ROWS_SQL,
   PAIR_VIEW_SQL,
   SOURCE_VIEW_SQL,
+  NARRATIVES_SQL,
+  PERMANENT_NARRATIVES_SQL,
+  STORY_ALIAS_SQL,
+  STORY_ALIAS_ID_SQL,
   STORY_SQL,
   type Db,
   type Row,
@@ -45,6 +62,20 @@ export interface Reply {
 export interface Deps {
   readonly db: Db;
   readonly log: Logger;
+  /** A coin's market data (market.ts). Absent: the coin market route is a 404. */
+  readonly market?: Omit<MarketDeps, 'db' | 'log' | 'recent'>;
+  /** A coin's links, day numbers, holders, creator and posts (coin-about.ts). Absent: a 404. */
+  readonly about?: Omit<AboutDeps, 'db' | 'log' | 'recent'>;
+  /** The Search tab's live search (search.ts). Absent: /search and /coin/:id are 404s. */
+  readonly search?: Search;
+  /** The Portfolio tab (wallet.ts). Absent: /wallet/:address is a 404. */
+  readonly wallet?: WalletRoute;
+  /** The phone's post sheet (post-sheet.ts) and narrative sheet (story-sheet.ts). Absent: /post/:id/sheet and /story/:id/sheet are 404s. */
+  readonly postSheet?: PostSheet;
+  /** For You's Trending and Most viewed (post-sorts.ts), kept per projector run. Absent: worked out on every request. */
+  readonly sorts?: ReturnType<typeof createSorts>;
+  /** The Narratives tab's lists (narrative-sorts.ts), ranked once per board tick. Absent: ranked on every request. */
+  readonly narrativeLists?: ReturnType<typeof createNarrativeLists>;
 }
 
 /*
@@ -164,11 +195,11 @@ function json(status: number, value: unknown): Reply {
  * one, and both the poll and the stream go through it.
  */
 export async function board(viewId: string, deps: Deps): Promise<Reply> {
-  const views = await deps.db.query(BOARD_VIEW_SQL, [viewId]);
+  /* Sent together: two statements still, but one round trip to a database a continent away. */
+  const [views, rows] = await Promise.all([deps.db.query(BOARD_VIEW_SQL, [viewId]), deps.db.query(BOARD_ROWS_SQL, [viewId])]);
   const view = views[0];
   if (view === undefined) return NOT_FOUND;
 
-  const rows = await deps.db.query(BOARD_ROWS_SQL, [viewId]);
   return json(200, {
     tick: tickNumber(view['tick']),
     order: rows.map((r) => textColumn(r['story_id'], 'story_id')),
@@ -184,6 +215,20 @@ export async function board(viewId: string, deps: Deps): Promise<Reply> {
 }
 
 /**
+ * GET /narratives/:viewId
+ *
+ * The board's stories as whole pages, in the board's order, with the same `tick` and
+ * `provenance` the board carries — so the Narratives tab can say what kind of stories these
+ * are exactly as the feed does. A view never projected is a 404, as for the board.
+ */
+async function narratives(viewId: string, deps: Deps): Promise<Reply> {
+  const [views, rows] = await Promise.all([deps.db.query(BOARD_VIEW_SQL, [viewId]), deps.db.query(NARRATIVES_SQL, [viewId])]);
+  const view = views[0];
+  if (view === undefined) return NOT_FOUND;
+  return json(200, { tick: tickNumber(view['tick']), stories: rows.map(payloadOf), provenance: columnOf(view, 'provenance') });
+}
+
+/**
  * GET /story/:storyId
  *
  * The payload verbatim, with no envelope — `client.ts` hands the parsed body
@@ -194,8 +239,41 @@ export async function board(viewId: string, deps: Deps): Promise<Reply> {
 async function story(storyId: string, deps: Deps): Promise<Reply> {
   const found = await deps.db.query(STORY_SQL, [storyId]);
   const row = found[0];
-  if (row === undefined) return NOT_FOUND;
-  return json(200, payloadOf(row));
+  if (row !== undefined) return json(200, payloadOf(row));
+  /* ★ A merged narrative's old link opens the one it was merged into (0106), never a 404. */
+  const [ready] = await deps.db.query(PERMANENT_NARRATIVES_SQL, []);
+  if (ready?.['ok'] !== true) return NOT_FOUND;
+  const alias = (await deps.db.query(STORY_ALIAS_SQL, [storyId]))[0];
+  return alias === undefined ? NOT_FOUND : json(200, payloadOf(alias));
+}
+
+/** The id whose page a narrative link opens: its own, or for a merged one the survivor's (0106). */
+async function pageIdOf(storyId: string, deps: Deps): Promise<string> {
+  if ((await deps.db.query(STORY_SQL, [storyId]))[0] !== undefined) return storyId;
+  const [ready] = await deps.db.query(PERMANENT_NARRATIVES_SQL, []);
+  if (ready?.['ok'] !== true) return storyId;
+  const [alias] = await deps.db.query(STORY_ALIAS_ID_SQL, [storyId]);
+  return typeof alias?.['into_story_id'] === 'string' ? alias['into_story_id'] : storyId;
+}
+
+/**
+ * GET /narratives/:viewId/all?sort=new|trending|today|week|viewed&offset=N[&on=x|tiktok][&coin=none]
+ *
+ * The Narratives tab's lists, as For You's sorts (the owner, 2026-10-18; narrative-sorts.ts says
+ * each): every narrative, dead ones included where the sort keeps them, 20 at a time. `next` is the
+ * offset of the next page, or null on the last. A view never projected is a 404, as the board's; so
+ * is a database before 0106, which has no list to page.
+ */
+async function allNarratives(viewId: string, rawUrl: string, deps: Deps): Promise<Reply> {
+  const ask = parseNarrativeList(rawUrl);
+  if (ask === null) return BAD_REQUEST;
+  const [views, [ready]] = await Promise.all([deps.db.query(BOARD_VIEW_SQL, [viewId]), deps.db.query(PERMANENT_NARRATIVES_SQL, [])]);
+  const view = views[0];
+  if (view === undefined) return NOT_FOUND;
+  if (ready?.['ok'] !== true) return NOT_FOUND;
+  const tick = tickNumber(view['tick']);
+  const page = await (deps.narrativeLists ?? createNarrativeLists())(deps.db, tick, ask);
+  return json(200, { tick, stories: page.stories, provenance: columnOf(view, 'provenance'), next: page.next });
 }
 
 /**
@@ -217,6 +295,70 @@ async function story(storyId: string, deps: Deps): Promise<Reply> {
  * handed over as it was committed — this process cannot compute it and cannot check it,
  * because the instant behind it comes from a schema its credential has no USAGE on.
  */
+/** One feed of single posts — `fyp` or `popular` — handed over verbatim. */
+async function rising(feedId: string, deps: Deps): Promise<Reply> {
+  /* Two round trips, not four: the frame and its rows together, then the cards' two additions together. */
+  const [views, rows] = await Promise.all([deps.db.query(RISING_VIEW_SQL, [feedId]), deps.db.query(RISING_ROWS_SQL, [feedId])]);
+  const view = views[0];
+  if (view === undefined) return NOT_FOUND;
+
+  /* The English of each post written in another language (translations.ts, 0081), and the real narrative it is part of (story-tags.ts). */
+  return json(200, { tick: tickNumber(view['tick']), posts: await withCardAdditions(deps.db, rows.map(payloadOf)) });
+}
+
+/**
+ * A feed's cards with their English (translations.ts) and their narrative (story-tags.ts), the two
+ * reads sent at once. Each leaves a card it adds nothing to as the same object, so the two answers
+ * are put together card by card.
+ */
+async function withCardAdditions(db: Deps['db'], cards: readonly unknown[]): Promise<readonly unknown[]> {
+  const [translated, tagged] = await Promise.all([withTranslations(db, cards), withStoryTags(db, cards)]);
+  return translated.map((card, i) => {
+    const tag = tagged[i];
+    return tag === cards[i] || typeof tag !== 'object' || tag === null ? card : { ...(card as Record<string, unknown>), inStory: (tag as Record<string, unknown>)['inStory'] };
+  });
+}
+
+/**
+ * Only the feed's tick: the phone's 30-second backup check while For You is open (live feed,
+ * mobile/src/features/feed/useLiveFeed.ts). One indexed single-row read and a dozen bytes, so a
+ * phone can ask twice a minute for nearly nothing and fetch the whole feed only when the tick has
+ * moved past the one it holds. Same 404 as the feed for a feed that was never projected.
+ */
+async function risingTick(feedId: string, deps: Deps): Promise<Reply> {
+  const views = await deps.db.query(RISING_VIEW_SQL, [feedId]);
+  const view = views[0];
+  if (view === undefined) return NOT_FOUND;
+  return json(200, { tick: tickNumber(view['tick']) });
+}
+
+/**
+ * GET /rising/:feedId/older?before=<cursor> — the infinite scroll under the frame (feed-page.ts);
+ * For You's first page takes `?after=<post id>`, the card the phone shows last, instead.
+ * A feed with no scroll is a 404; so is a database the scroll's table has not reached yet, which
+ * tells the phone to stop asking rather than claiming there is nothing older.
+ */
+async function risingOlder(feedId: string, rawUrl: string, deps: Deps): Promise<Reply> {
+  if (!FEED_PAGE_FEEDS.includes(feedId)) return NOT_FOUND;
+  const query = new URLSearchParams(rawUrl.split('?')[1] ?? '');
+  const before = query.get('before');
+  const cursor = parseCursor(before);
+  if (cursor === null) return BAD_REQUEST;
+  try {
+    let rows: readonly Row[];
+    if (feedId === 'fyp') {
+      /* No cursor: the first page, under the phone's last card or else the frame's oldest. */
+      const from = before === null || before === '' ? startCursor(await deps.db.query(FOR_YOU_START_SQL, [query.get('after') ?? ''])) : cursor;
+      rows = await deps.db.query(FOR_YOU_PAGE_SQL, [new Date(from.atMs).toISOString(), from.id, FEED_PAGE_SIZE]);
+    } else rows = await deps.db.query(FEED_PAGE_SQL, [feedId, new Date(cursor.atMs).toISOString(), cursor.id, FEED_PAGE_SIZE]);
+    const page = feedPage(rows, Date.now());
+    return json(200, { ...page, posts: await withCardAdditions(deps.db, page.posts) });
+  } catch (e) {
+    if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '42P01') return NOT_FOUND;
+    throw e;
+  }
+}
+
 async function launches(feedId: string, deps: Deps): Promise<Reply> {
   const views = await deps.db.query(LAUNCH_VIEW_SQL, [feedId]);
   const view = views[0];
@@ -356,7 +498,7 @@ async function sources(viewId: string, deps: Deps): Promise<Reply> {
  * route that wanted to explain itself to the caller would have to be written to do
  * so deliberately, which is the right amount of friction.
  */
-export async function handle(method: string, rawUrl: string, deps: Deps): Promise<Reply> {
+export async function handle(method: string, rawUrl: string, deps: Deps, client = ''): Promise<Reply> {
   const segments = segmentsOf(rawUrl);
   if (segments === null) return BAD_REQUEST;
 
@@ -373,10 +515,68 @@ export async function handle(method: string, rawUrl: string, deps: Deps): Promis
     if (segments.length === 0) return HEALTH;
     if (segments.length === 1 && head === 'health') return HEALTH;
 
+    if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'market' && deps.market !== undefined) {
+      const tf = new URLSearchParams(rawUrl.split('?')[1] ?? '').get('tf');
+      const search = deps.search;
+      const recent = search === undefined ? {} : { recent: (address: string) => search.recent(address) !== null };
+      return (await coinMarket(param, tf, { ...deps.market, ...recent, db: deps.db, log: deps.log })) ?? NOT_FOUND;
+    }
+
+    if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'about' && deps.about !== undefined) {
+      const search = deps.search;
+      const recent = search === undefined ? {} : { recent: (address: string) => search.recent(address) !== null };
+      return (await coinAbout(param, { ...deps.about, ...recent, db: deps.db, log: deps.log })) ?? NOT_FOUND;
+    }
+
+    if (deps.wallet !== undefined && segments.length === 3 && head === 'wallet' && param !== undefined && segments[2] === 'history') {
+      return await deps.wallet.history(param, new URLSearchParams(rawUrl.split('?')[1] ?? '').get('range'), client);
+    }
+    if (deps.wallet !== undefined && segments.length === 2 && head === 'wallet' && param !== undefined) {
+      return await deps.wallet.wallet(param, new URLSearchParams(rawUrl.split('?')[1] ?? '').get('range'), client);
+    }
+
+    /* One feed post as the phone's post sheet shows it (post-sheet.ts). */
+    if (deps.postSheet !== undefined && segments.length === 3 && head === 'post' && param !== undefined && segments[2] === 'sheet') {
+      return await deps.postSheet.sheet(param);
+    }
+    /* A narrative page's posts with their readings, and its coins (story-sheet.ts). */
+    if (deps.postSheet !== undefined && segments.length === 3 && head === 'story' && param !== undefined && segments[2] === 'sheet') {
+      const posts = new URLSearchParams(rawUrl.split('?')[1] ?? '').get('posts');
+      const id = await pageIdOf(param, deps);
+      if (posts !== null) return await deps.postSheet.storyPosts(id, posts.split(','));
+      return await deps.postSheet.story(id);
+    }
+
+    if (deps.search !== undefined) {
+      if (segments.length === 1 && head === 'search') return await deps.search.search(new URLSearchParams(rawUrl.split('?')[1] ?? '').get('q'), client);
+      if (segments.length === 2 && head === 'coin' && param !== undefined) return (await deps.search.facts(param)) ?? NOT_FOUND;
+      if (segments.length === 2 && head === 'ticker' && param !== undefined) return await deps.search.ticker(param, client);
+      /* An unsure feed post's same-named coins: what "See 3 coins" opens (same-name.ts). */
+      if (segments.length === 3 && head === 'post' && param !== undefined && segments[2] === 'coins') return await deps.search.postCoins(param, client);
+      /* A feed post's name ideas for Create, and the coins already using a ticker (name-ideas.ts). */
+      if (segments.length === 3 && head === 'post' && param !== undefined && segments[2] === 'names') return await deps.search.postNames(param, client);
+      if (segments.length === 3 && head === 'ticker' && param !== undefined && segments[2] === 'coins') return await deps.search.tickerCoins(param, client);
+    }
+
+    if (segments.length === 3 && head === 'rising' && param !== undefined && segments[2] === 'tick') return await risingTick(param, deps);
+    /* For You by Trending or Most viewed (post-sorts.ts), a page at a time. Only For You has them. */
+    if (segments.length === 3 && head === 'rising' && param === 'fyp' && segments[2] === 'sorted') {
+      const sort = parseSort(rawUrl);
+      if (sort === null) return BAD_REQUEST;
+      const reply = await (deps.sorts ?? createSorts())(deps.db, sort.by, sort.window, sort.cursor);
+      return reply === null ? NOT_FOUND : json(200, reply);
+    }
+    if (segments.length === 3 && head === 'rising' && param !== undefined && segments[2] === 'older') return await risingOlder(param, rawUrl, deps);
+
+    /* Every narrative, dead ones included, a page at a time: the tab's All time list. */
+    if (segments.length === 3 && head === 'narratives' && param !== undefined && segments[2] === 'all') return await allNarratives(param, rawUrl, deps);
+
     if (segments.length === 2 && param !== undefined) {
       if (head === 'board') return await board(param, deps);
       if (head === 'story') return await story(param, deps);
+      if (head === 'narratives') return await narratives(param, deps);
       if (head === 'launches') return await launches(param, deps);
+      if (head === 'rising') return await rising(param, deps);
       if (head === 'pairs') return await pairs(param, deps);
       if (head === 'sources') return await sources(param, deps);
     }

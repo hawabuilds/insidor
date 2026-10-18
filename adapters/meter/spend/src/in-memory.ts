@@ -65,6 +65,19 @@ export interface InMemoryMeterOptions {
    * a cap being crossed by a call we had already committed to.
    */
   readonly softStop: number;
+  /**
+   * When set, every line — the total and each vendor's — is PACED over the UTC day: at a
+   * moment `t` into the day it may have spent at most `line × (t + paceAheadMs) / day`.
+   * Absent, a line may be spent at any hour, which is how a busy morning spends the day.
+   */
+  readonly paceAheadMs?: number;
+  /**
+   * ★ VENDOR LINES THAT WARN AND NEVER STOP (the owner's rule, 2026-10-13: nothing is ever
+   * skipped). Set, a vendor's line is a number to warn against — `line(vendor)` still reports it
+   * as the cap — but a call is refused only by the TOTAL, so a busy day's discovery or scoring is
+   * never paused by its own line. Absent, every line binds, as it always did.
+   */
+  readonly vendorLinesWarnOnly?: boolean;
   /** Injected, never `Date.now` — a meter that reads a clock cannot be replayed. */
   readonly now: () => number;
   /**
@@ -85,6 +98,11 @@ export interface InMemoryMeter extends Meter {
   readonly entries: () => readonly Spend[];
   /** Discards yesterday. Called on record, and available to tests. */
   readonly rollover: (at: number) => void;
+  /**
+   * What OTHER processes have spent since this one opened, re-read from the ledger. It counts
+   * against every daily cap and NOT against the pace: see `refresh` in durable.ts, the only caller.
+   */
+  readonly setExternal: (external: SpendTotals) => void;
 }
 
 const DAY_MS = 86_400_000;
@@ -112,6 +130,15 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
    * is also spending, and a second process spending is a different problem.
    */
   let opening: SpendTotals = opts.opening ?? NO_OPENING;
+  /**
+   * ★ ANOTHER PROCESS'S SPENDING SINCE THIS ONE OPENED: a one-off paid job beside the runner. It
+   * is in every cap — the day's lines are shared — but not in the pace, which is THIS process's
+   * spreading of its own spending over the day. Counted in the pace, a job that spent its share
+   * just after midnight would pause the runner's discovery for hours while the caps still had
+   * room. The opening balance stays in the pace: it is what this process, or the copy of it that
+   * crashed, already spent today, and a crash loop must not get a fresh pace each restart.
+   */
+  let external: SpendTotals = NO_OPENING;
 
   const rollover = (at: number): void => {
     const d = dayOf(at);
@@ -119,10 +146,17 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
       day = d;
       entries = [];
       opening = NO_OPENING;
+      external = NO_OPENING;
     }
   };
 
-  const spentUsd = (vendor?: string): number => {
+  const externalUsd = (vendor?: string): number => (vendor === undefined ? external.totalUsd : (external.byVendor[vendor] ?? 0));
+
+  /** Everything spent today on a line, this process's and every other's: what the caps hold. */
+  const spentUsd = (vendor?: string): number => paceSpentUsd(vendor) + externalUsd(vendor);
+
+  /** What the pace holds: this process's own, and what was already spent when it opened. */
+  const paceSpentUsd = (vendor?: string): number => {
     const carried = vendor === undefined ? opening.totalUsd : (opening.byVendor[vendor] ?? 0);
     return entries.reduce(
       (sum, e) => (vendor === undefined || e.vendor === vendor ? sum + e.usd : sum),
@@ -147,9 +181,21 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
     return vendorCap === undefined ? opts.dailyCapUsd : Math.min(vendorCap, opts.dailyCapUsd);
   };
 
+  /** The share of a line spendable by now: all of it unpaced, the day's fraction paced. */
+  const paced = (cap: number): number => {
+    if (opts.paceAheadMs === undefined) return cap;
+    const at = opts.now();
+    const share = Math.min((at - dayStart(at) + opts.paceAheadMs) / DAY_MS, 1);
+    return cap * share;
+  };
+
   return {
     entries: () => entries,
     rollover,
+    setExternal: (next) => {
+      rollover(opts.now());
+      external = next;
+    },
     spentUsd,
 
     /**
@@ -167,8 +213,11 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
     mayspend: (vendor, usd) => {
       rollover(opts.now());
       if (spentUsd() + usd > opts.dailyCapUsd * opts.softStop) return false;
+      if (paceSpentUsd() + usd > paced(opts.dailyCapUsd) * opts.softStop) return false;
+      if (opts.vendorLinesWarnOnly === true) return true;
       const vendorCap = vendorCapFor(vendor);
       if (vendorCap !== undefined && spentUsd(vendor) + usd > vendorCap * opts.softStop) return false;
+      if (vendorCap !== undefined && paceSpentUsd(vendor) + usd > paced(vendorCap) * opts.softStop) return false;
       return true;
     },
 
@@ -182,13 +231,27 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
     line: (vendor): BudgetLine => {
       rollover(opts.now());
       const capUsd = capFor(vendor);
-      const stopAtUsd = capUsd * opts.softStop;
       const spent = spentUsd(vendor);
+      /* A warn-only vendor line stops nothing: what may be spent is what the total has left. */
+      if (opts.vendorLinesWarnOnly === true && vendor !== undefined) {
+        const totalStop = paced(opts.dailyCapUsd) * opts.softStop;
+        return {
+          capUsd,
+          spentUsd: spent,
+          stopAtUsd: totalStop,
+          remainingUsd: Math.max(Math.min(totalStop - paceSpentUsd(), opts.dailyCapUsd * opts.softStop - spentUsd()), 0),
+          unrecordedUsd: 0,
+        };
+      }
+      /* The stop is where the PACED line ends, so `remainingUsd` is what may be spent now,
+         not what may be spent by midnight. */
+      const stopAtUsd = paced(capUsd) * opts.softStop;
       return {
         capUsd,
         spentUsd: spent,
         stopAtUsd,
-        remainingUsd: Math.max(stopAtUsd - spent, 0),
+        /* The tighter of the pace (own spending) and the cap (everybody's). */
+        remainingUsd: Math.max(Math.min(stopAtUsd - paceSpentUsd(vendor), capUsd * opts.softStop - spent), 0),
         unrecordedUsd: 0,
       };
     },

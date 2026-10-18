@@ -13,10 +13,15 @@
   "dependencies": {
     "@insidor/contracts": "workspace:*",
     "@insidor/core": "workspace:*",
+    "@insidor/judge-openai-compatible": "workspace:*",
+    "@insidor/market-dexscreener": "workspace:*",
     "@insidor/platform-reddit": "workspace:*",
     "@insidor/platform-tiktok": "workspace:*",
     "@insidor/platform-x": "workspace:*",
+    "@insidor/storage-supabase": "workspace:*",
     "@insidor/store": "workspace:*",
-    "pg": "^8.16.0"
+    "@insidor/venue-solana-pumpfun": "workspace:*",
+    "pg": "^8.16.0",
+    "sharp": "0.34.4"
   }
 }

@@ -68,18 +68,76 @@ import type { RedditAdapterDeps } from '@insidor/platform-reddit';
 import {
   CREDENTIALS as TIKTOK_CREDENTIALS,
   SOURCE as TIKTOK_SOURCE,
+  VENDOR as TIKTOK_VENDOR,
   clientConfig as tiktokClientConfig,
+  expandShortLink as tiktokExpandShortLink,
+  FEED_KEY as TIKTOK_FEED_KEY,
+  feedClient as tiktokFeedClient,
+  secondVendorClient as tiktokSecondVendorClient,
+  SECOND_VENDOR_ROUTE as TIKTOK_SECOND_VENDOR_ROUTE,
+  SC_VENDOR as TIKTOK_SECOND_VENDOR,
+  lastCreditReading as tiktokSecondVendorCredits,
   httpClient as tiktokHttpClient,
   tiktokPlatform,
 } from '@insidor/platform-tiktok';
 import type { TikTokAdapterDeps } from '@insidor/platform-tiktok';
 import {
   CREDENTIALS as X_CREDENTIALS,
+  SOURCE as X_SOURCE,
+  SHORT_LINK_PATTERN as X_SHORT_LINK_PATTERN,
+  VENDOR as X_VENDOR,
   clientConfig as xClientConfig,
+  expandShortLink as xExpandShortLink,
   httpClient as xHttpClient,
   xPlatform,
 } from '@insidor/platform-x';
 import type { XAdapterDeps } from '@insidor/platform-x';
+
+/**
+ * Which vendor bills for each post-source role in `Policy.budget.supplierLines`. Here,
+ * beside the adapters, because policy may not name a vendor and the runner should not have
+ * to import every adapter to learn one. The short-video source bills through a scraping
+ * service, so that service's line is the `video` line while it is the only use of it.
+ */
+export const SUPPLIER_VENDORS = { posts: X_VENDOR, video: TIKTOK_VENDOR } as const;
+
+/**
+ * The short-video source's second vendor, for the runner: its vendor token (for its line and its
+ * alerts), the process's route between it and the backup (configured once at boot from
+ * Policy.feed.secondVendor; unconfigured, nothing goes to it), and its balance as its last answer
+ * stated it. Here for the reason SUPPLIER_VENDORS is.
+ */
+export const SECOND_VIDEO_VENDOR = {
+  vendor: TIKTOK_SECOND_VENDOR,
+  backup: TIKTOK_VENDOR,
+  route: TIKTOK_SECOND_VENDOR_ROUTE,
+  credits: tiktokSecondVendorCredits,
+} as const;
+
+/**
+ * The source whose posts carry shortened links worth following, and that short form as a regular
+ * expression (the reposts finder reads it in SQL and in JS). Here for the reason SUPPLIER_VENDORS
+ * is: the runner should not have to import an adapter to learn one fact about it.
+ */
+export const SHORT_LINKS = { source: String(X_SOURCE), pattern: X_SHORT_LINK_PATTERN } as const;
+
+/**
+ * A link followed through every source's own short form, at most twice (a text post's short link
+ * that leads to a short video's share link): the full post URL, or the link as given when it is
+ * no short link. Null when a short link led nowhere. Free; a failed request throws.
+ */
+export async function followLink(url: string, fetch: typeof globalThis.fetch): Promise<string | null> {
+  const once = await xExpandShortLink(url, fetch);
+  if (once === null) return null;
+  return tiktokExpandShortLink(once, fetch);
+}
+
+/**
+ * The environment variables a source uses when present and never needs: outside every credential
+ * spec, so their absence is neither dormant nor misconfigured. A caller that hands the registry a
+ * slice of its environment (the runner's config) must include these too, or the extra never arrives.
+ */
+export const OPTIONAL_SOURCE_VARIABLES: readonly string[] = [TIKTOK_FEED_KEY];
 
 /* ── what a source is supplied with, or why it is not ─────────────────── */
 
@@ -156,8 +214,12 @@ export interface PlatformRuntime {
 interface SourceBuilder {
   /** What this source needs from the environment. Declared in its own package. */
   readonly spec: CredentialSpec;
-  /** Deps from resolved values. May throw; every caller builds inside a try. */
-  readonly deps: (values: CredentialValues, runtime: PlatformRuntime) => unknown;
+  /**
+   * Deps from resolved values. May throw; every caller builds inside a try. `env` is for an OPTIONAL
+   * extra a source may use when present and must never need (the short-video source's second
+   * vendor, its recommendation feed): it is never part of the dormant/misconfigured judgement.
+   */
+  readonly deps: (values: CredentialValues, runtime: PlatformRuntime, env: CredentialEnv) => unknown;
   /**
    * The adapter from deps. Split from `deps` so a caller holding PRE-BUILT deps —
    * the conformance suite, whose every client throws — enters at the second step
@@ -178,8 +240,12 @@ const BUILDERS = {
   },
   tiktok: {
     spec: TIKTOK_CREDENTIALS,
-    deps: (values: CredentialValues, runtime: PlatformRuntime): TikTokAdapterDeps => ({
+    deps: (values: CredentialValues, runtime: PlatformRuntime, env: CredentialEnv): TikTokAdapterDeps => ({
       client: tiktokHttpClient(tiktokClientConfig(values, runtime)),
+      /* The recommendation feed's second vendor; null when its optional key is unset. */
+      feed: tiktokFeedClient(env, runtime),
+      /* The same vendor's re-reads and creator pages, first when the route says so (Policy.feed.secondVendor). */
+      sc: tiktokSecondVendorClient(env, runtime),
       meter: runtime.meter,
       now: runtime.now,
       handleOf: (sourceItemId) => runtime.handles(TIKTOK_SOURCE, sourceItemId),
@@ -411,7 +477,7 @@ export function resolvePlatforms(env: CredentialEnv, runtime: PlatformRuntime): 
     results.set(
       source,
       attempt(source, () => {
-        const deps = builder.deps(values, runtime) as never;
+        const deps = builder.deps(values, runtime, env) as never;
         return builder.build(deps);
       }),
     );

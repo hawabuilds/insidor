@@ -1,5 +1,9 @@
+/* The For You screen: the tabs, the filters and the list of cards. The floating tab bar sits over
+   the bottom of this screen, so the list ends with the bar's room (safe area included) plus a
+   card's gap more: the last card's buttons must be tappable above the bar, never under it. */
+
 .screen {
-  padding-bottom: var(--tabbar-space);
+  padding-bottom: calc(var(--tabbar-space) + 28px);
 }
 
 .header {
@@ -16,13 +20,73 @@
   letter-spacing: 0.2em;
 }
 
+/* ── For You's sort chips and their window ─────────────────────────── */
+
+/* The Narratives tab's chips (narratives.module.css): the chosen one #241A3A with #E4D6FF text. */
+.sortRow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px var(--gutter) 0;
+}
+
+.sorts {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sortChip {
+  flex: none;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: transparent;
+  color: #8b8794;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.sortOn {
+  background: #241a3a;
+  color: #e4d6ff;
+}
+
+.windows {
+  flex: none;
+  display: flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: #16151c;
+}
+
+.windows button {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+  color: #8b8794;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.windows .windowOn {
+  background: #2a2733;
+  color: #fff;
+}
+
 /* ── the filter button and site pills ──────────────────────────────── */
 
 .filterRow {
   position: relative;
   display: flex;
+  align-items: center;
   gap: 8px;
-  padding: 12px 0 8px var(--gutter);
+  padding: 12px var(--gutter) 8px;
+}
+
+.filterRow .windows {
+  margin-left: auto;
 }
 
 .filterButton {
@@ -44,8 +108,8 @@
 .quick {
   display: flex;
   gap: 8px;
+  min-width: 0;
   overflow-x: auto;
-  padding-right: var(--gutter);
   scrollbar-width: none;
 }
 
@@ -55,15 +119,15 @@
 
 .quickPill {
   flex: none;
-  height: 36px;
-  padding: 0 14px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: var(--r-pill);
   display: inline-flex;
   align-items: center;
   gap: 7px;
   background: var(--card);
   color: var(--text-2);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -75,47 +139,26 @@
 
 /* ── the filter panel ──────────────────────────────────────────────── */
 
-.panelScrim {
-  position: fixed;
-  inset: 0;
-  z-index: 30;
-  background: var(--scrim);
-}
-
-.panel {
-  position: absolute;
-  z-index: 31;
-  top: calc(100% + 2px);
-  left: var(--gutter);
-  right: var(--gutter);
-  max-width: 310px;
-  padding: 18px 16px 16px;
-  border-radius: var(--r-card);
-  background: var(--popup);
-  box-shadow: var(--shadow-panel);
-}
-
-.panelHead {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 4px;
-}
-
-.panelHead h2 {
+/* On the shared sheet (FilterPanel.tsx): the sheet draws the ground, the X and the closing; these
+   are only the title, Reset and the sections inside it. */
+.panelTitle {
   margin: 0;
-  font-size: 17px;
+  flex: 1;
+  font-size: 18px;
   font-weight: 800;
+  letter-spacing: -0.02em;
 }
 
 .reset {
+  min-height: 44px;
+  padding: 0 8px;
   color: var(--brand-400);
   font-weight: 700;
   font-size: 14px;
 }
 
 .panel h3 {
-  margin: 14px 0 8px;
+  margin: 16px 0 8px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-3);
@@ -128,7 +171,7 @@
 }
 
 .pill {
-  height: 32px;
+  height: 44px;
   padding: 0 12px;
   border-radius: 10px;
   display: inline-flex;
@@ -148,7 +191,6 @@
 
 .show {
   width: 100%;
-  margin-top: 18px;
 }
 
 /* ── lists and their empty states ──────────────────────────────────── */
@@ -178,4 +220,74 @@
   color: var(--text-3);
   font-size: 13px;
   line-height: 1.45;
+}
+
+/* The owner's "Hidden by me", above the posts; drawn only for the owner. */
+.ownerRow {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 var(--gutter) 6px;
+}
+
+/* The infinite scroll's placeholder cards (Feed.tsx Placeholders): the card's own box and gutter,
+   a picture-sized block and three text lines, gently pulsing. Seen only when the next page is
+   slower than the scroll; with reduced motion they hold still. */
+.placeholder {
+  display: flex;
+  gap: 14px;
+  margin: 0 var(--gutter) 12px;
+  padding: 18px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border-subtle);
+  background: var(--input);
+  animation: placeholder-pulse 1.2s ease-in-out infinite alternate;
+}
+
+.placeholderPic {
+  width: 84px;
+  height: 98px;
+  flex: 0 0 84px;
+  border-radius: 14px;
+  background: var(--popup);
+}
+
+.placeholderLines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.placeholderLines > span {
+  height: 12px;
+  border-radius: 6px;
+  background: var(--popup);
+}
+
+.placeholderLines > span:last-child {
+  width: 55%;
+}
+
+@keyframes placeholder-pulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .placeholder {
+    animation: none;
+  }
+}
+
+/* Starred narratives on Watchlist: the Narratives tab's cards, spaced as they are there. */
+.narratives {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 16px 16px;
 }

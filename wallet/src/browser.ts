@@ -275,6 +275,16 @@ export function browserWallet(config: BrowserWalletConfig): Wallet {
      * no signer, because a signature for a network we cannot trade on is a signature nobody
      * can honour and we should not be collecting it.
      */
+    /* An injected wallet does not sign transactions for Insidor yet: no button, not a broken one. */
+    signAndSendTransaction: async () => ({ kind: 'unavailable' as const }),
+    /* An injected wallet has an address and nothing about who holds it. */
+    identity: () => null,
+    /* A browser extension wallet keeps its own key and its own export; there is nothing to show from here. */
+    showKeyExport: async () => 'unavailable',
+    sessionToken: () => null,
+    linkedWallets: () => [],
+    linkWallet: async () => 'unavailable',
+
     signer: (): Signer | null => {
       if (state.kind !== 'connected') return null;
       const accountRef = state.account;

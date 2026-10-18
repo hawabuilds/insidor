@@ -17,7 +17,21 @@
  * the wire changes, both copies change in the same commit.
  */
 
-import type { Delta, Instant, Measured } from '../../format/measure.ts';
+import type { Delta, Instant, Measured, PendingReason } from '../../format/measure.ts';
+
+/**
+ * Where a coin came from, said only with how we know it. `afterLaunch` is the post that went
+ * viral AFTER the coin existed — shown as "Went viral after launch", never as the origin.
+ * `offset` is the post's time minus the coin's launch: negative before, positive after.
+ * `unknown` is a dash with its reason: not checked, or nothing confident — never "no origin".
+ */
+export type CoinOrigin =
+  | { readonly kind: 'unknown'; readonly pending: PendingReason }
+  | {
+      readonly kind: 'linkedByCreator' | 'matchedByInsidor' | 'foundByTeam' | 'influencer' | 'afterLaunch';
+      readonly post: { readonly authorLabel: string; readonly permalink: string | null; readonly postedAt: Instant };
+      readonly offset: Measured;
+    };
 
 /** What the market says the cap is measured against. The venue tells us; we never guess. */
 export type MarketCapBasis = 'fully-diluted' | 'circulating';
@@ -68,6 +82,8 @@ export interface Coin {
    * is not tradable renders its market numbers and no buy affordance.
    */
   readonly tradable: boolean;
+  /** Where the coin came from, with how we know. See `CoinOrigin`. */
+  readonly origin: CoinOrigin;
 }
 
 /**
@@ -82,12 +98,58 @@ export type CoinLink =
   /** Nothing minted from this story yet. The user can be the one to mint it. */
   | { readonly kind: 'none' }
   /**
+   * No coin found yet, and the story's name has not been searched for one. A dash, with no
+   * button: "no coin yet" would be a claim we have not checked, and Create would invite minting
+   * a name that may already be taken.
+   */
+  | { readonly kind: 'pending' }
+  /**
    * Coins claiming this story exist; none of them is confidently the one. NO coin is
    * exposed here, and the number is a fact rather than our arithmetic: it counts coins
    * that named themselves after this story, which is true whether or not we looked.
    * The pipeline's own word for one of them is not on this wire and must not appear here.
+   * `more`: a feed post's search found more coins of the name than it kept, so the count is
+   * "at least" and is said as "10+". The coins themselves are listed by `fetchPostCoins`, which
+   * a person opens on purpose, never carried here.
    */
-  | { readonly kind: 'unsure'; readonly claimCount: number }
+  | { readonly kind: 'unsure'; readonly claimCount: number; readonly more?: true }
   | { readonly kind: 'one'; readonly coin: Coin }
   /** At least two, ordered by the server. The tuple type makes "several" mean several. */
   | { readonly kind: 'several'; readonly coins: readonly [Coin, Coin, ...Coin[]] };
+
+/**
+ * A single feed post's coin line: a narrative's link, or one more state only a post has.
+ *
+ * `unchecked` is "Couldn't check": the post's name could not be searched, on every source, for
+ * some minutes after it reached the feed. Not `none` ("No coin yet" would claim no coin exists
+ * and offer Create on a name that may be taken) and not `pending` (a search that is not going to
+ * finish is not "still checking"). It carries nothing, so no button can be built from it. A
+ * narrative never has it, so the narrative screens' `CoinLink` does not either.
+ */
+export type PostCoinLink =
+  | CoinLink
+  | { readonly kind: 'unchecked' }
+  /**
+   * The post's OWN coin, settled by evidence beyond its name: the coin links this post, or has
+   * its picture and launched after it, or is the only coin launched after it under the
+   * subject's exact name. `evidence` is which facts held; the card says them, never a measure
+   * of how sure. A post's alone, so a narrative's `one` keeps its one meaning.
+   */
+  | { readonly kind: 'matched'; readonly coin: Coin; readonly evidence: CoinEvidence };
+
+/**
+ * What is known about a coin against one post, each a fact true without us. Null is "not
+ * known" (not read, not compared), never "no", and is never said on screen.
+ */
+export interface CoinEvidence {
+  readonly linksPost: boolean | null;
+  readonly samePicture: boolean | null;
+  /** The coin's launch minus the post's time; negative is before. */
+  readonly launchedAfterMs: number | null;
+  /** The owner confirmed this coin for a post about the same story, and this post does not prove it
+      itself: "Coin for this story". Absent everywhere else. */
+  readonly storyCoin?: true;
+  /** The poster's own profile names this coin's address: "The poster's bio names this coin".
+      Only a literal true from the server; absent when not, or not read. */
+  readonly posterBio?: true;
+}

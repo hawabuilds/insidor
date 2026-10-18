@@ -31,18 +31,21 @@
  * something is wrong, the other two still ran, and both facts are in the row.
  */
 
-import type { Item, Policy } from '@insidor/contracts';
+import type { Author, Item, Policy } from '@insidor/contracts';
 import type { Meter } from '@insidor/contracts/ports/meter.ts';
+import { slowLaneDue } from '@insidor/core';
 import type { PlatformRegistry } from '@insidor/platform-registry';
 
 import type { DiscoveryConfig } from '../config.ts';
-import type { Logger } from '../log.ts';
+import { errorText, type Logger } from '../log.ts';
 import type { Loop, LoopContext, LoopCounts } from '../loop.ts';
 import { declareSources, type WatchDeps } from '../sources.ts';
-import { discoverPass, type DiscoverMode, type DiscoveryPlan } from '../work/discover.ts';
+import { MAIN_LANES, discoverPass, memoryFreshClock, memoryWatchClock, type DiscoverDeps, type DiscoverMode, type DiscoveryPlan } from '../work/discover.ts';
 
 /**
- * Five minutes.
+ * Two minutes — the earlier build's ingest cadence, so the catch-all search sees a post
+ * within a couple of minutes of it crossing the floor. What a pass may spend is bounded by
+ * the posts supplier's line, paced over the day, not by how often the pass runs.
  *
  * ★ IT MUST STAY COMFORTABLY BELOW `Policy.ingest.sourceFreshnessMs`, which is thirty,
  * or a perfectly healthy source crosses the freshness bar between passes and the
@@ -51,11 +54,10 @@ import { discoverPass, type DiscoverMode, type DiscoveryPlan } from '../work/dis
  * afternoon. Raise this and that bar has to move with it; they are one decision
  * spelled in two places and this comment is the link between them.
  *
- * It is also the cheapest cadence that matters commercially: two of the three sources
- * bill per call or per run, so a minute would be twelve times the bill for twelve
- * times less new material than an hour of arrivals contains.
+ * The per-call sources (a short-video run, a community listing) are not asked any more often
+ * for this: their own terms are keyword searches, and a free source answers at no cost.
  */
-const EVERY_MS = 300_000;
+const EVERY_MS = 120_000;
 
 /**
  * Last of the offsets. ADMIT is at 0 and reads what this wrote; starting discovery
@@ -78,7 +80,7 @@ const USD_PLACES = 4;
 
 export interface DiscoverLoopDeps {
   readonly platforms: PlatformRegistry;
-  readonly store: (items: readonly Item[]) => Promise<number>;
+  readonly store: DiscoverDeps['store'];
   readonly discovery: DiscoveryConfig;
   readonly policy: Policy;
   /** The ledger. Read before every call so a refusal can be recorded with its numbers. */
@@ -87,11 +89,33 @@ export interface DiscoverLoopDeps {
   readonly mode: DiscoverMode;
   readonly log: Logger;
   readonly watch: WatchDeps;
+  /** The catch-all lanes' floors, kept between passes. */
+  readonly floors: DiscoverDeps['floors'];
+  /** The day's hard cap — the lower of the environment's and policy's. */
+  readonly dailyCapUsd: number;
+  /**
+   * Steps run after the pass that may have found new posts, in order — scoring each new post
+   * alone, embedding its picture. A step's failure is logged and never fails the pass: what
+   * it did not do waits for the next.
+   */
+  readonly afterPass?: readonly (readonly [string, () => Promise<unknown>])[];
+  /** The capped lanes' ledger (0088), for a search reading past short pages (`feed.paging`). Absent: every search keeps the old rule. */
+  readonly ledger?: DiscoverDeps['ledger'];
+  /* ★ NO MIDDLE LANE HERE. It has its own loop (loops/middle.ts): inside this pass its paging
+     held the steps after it, the live judge first, for 15 to 26 minutes a pass on 2026-10-16. */
 }
 
 export function discoverLoop(deps: DiscoverLoopDeps): Loop {
   const log = deps.log.child({ stage: 'discover' });
-
+  /* When the slow-burn lane last ran, in this process. Null after a start, so it runs on
+     the first pass: a restart costs one extra slow search, never a missed one. */
+  let slowRanAt: number | null = null;
+  /* When each source with no catch-all was last asked, in this process — the same trade:
+     a restart asks it once more at once, never misses it. See `watchEveryMs`. */
+  const watch = memoryWatchClock();
+  /* Where each fresh band's last ask ended (`feed.fresh`), in this process: a restart reaches back
+     the band's cap once, never leaves a gap. Unused while fresh discovery is off. */
+  const fresh = memoryFreshClock();
   return {
     stage: 'discover',
     everyMs: EVERY_MS,
@@ -120,6 +144,10 @@ export function discoverLoop(deps: DiscoverLoopDeps): Loop {
          of a cadence is how a rotation silently stops rotating. */
       const plan: DiscoveryPlan = { terms: deps.discovery.terms, cadenceMs: EVERY_MS };
 
+      const now = ctx.now();
+      const slowDue = slowLaneDue(now, slowRanAt, deps.policy);
+      if (slowDue) slowRanAt = now;
+
       const result = await discoverPass({
         platforms: deps.platforms,
         store: deps.store,
@@ -130,6 +158,12 @@ export function discoverLoop(deps: DiscoverLoopDeps): Loop {
         log,
         now: ctx.now,
         signal: ctx.signal,
+        floors: deps.floors,
+        dailyCapUsd: deps.dailyCapUsd,
+        lanes: slowDue ? [...MAIN_LANES, 'slow'] : MAIN_LANES,
+        watch,
+        fresh,
+        ...(deps.ledger === undefined ? {} : { ledger: deps.ledger }),
       });
 
       /* ★ THE COUNTS ARE PRINTED ON EVERY PASS INCLUDING THE HEALTHY ONES, and always
@@ -151,6 +185,7 @@ export function discoverLoop(deps: DiscoverLoopDeps): Loop {
         paused: result.paused,
         planned: result.planned,
         deferred: result.deferred,
+        resting: result.resting,
         itemsSeen: result.itemsSeen,
         itemsStored: result.itemsStored,
         estimatedUsd: Number(result.estimatedUsd.toFixed(USD_PLACES)),
@@ -172,6 +207,14 @@ export function discoverLoop(deps: DiscoverLoopDeps): Loop {
           wouldSpendUsdPerDay: Number((result.estimatedUsd * PASSES_PER_DAY).toFixed(USD_PLACES)),
           passesPerDay: PASSES_PER_DAY,
         });
+      }
+
+      for (const [name, step] of deps.afterPass ?? []) {
+        try {
+          await step();
+        } catch (e) {
+          log.error('a step after the pass failed; what it did not do waits for the next pass', { step: name, err: errorText(e) });
+        }
       }
 
       return {

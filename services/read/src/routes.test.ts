@@ -22,11 +22,17 @@ import {
   BOARD_VIEW_SQL,
   LAUNCH_ROWS_SQL,
   LAUNCH_VIEW_SQL,
+  RISING_ROWS_SQL,
+  RISING_VIEW_SQL,
   SOURCE_VIEW_SQL,
+  NARRATIVES_SQL,
   STORY_SQL,
   type Row,
 } from './queries.ts';
+import { ASSET_SQL } from './market.ts';
 import { handle, type Deps } from './routes.ts';
+import { TRANSLATIONS_SQL } from './translations.ts';
+import { STORY_TAGS_SQL } from './story-tags.ts';
 
 /**
  * What a board frame says about where its stories came from, in the shape the projector
@@ -173,12 +179,13 @@ test('a tick too large for a JSON number is refused rather than rounded', async 
   assert.equal(reply.status, 500, 'silently losing digits would make the gap detector lie');
 });
 
-test('an unknown board view is 404 and never asks for its rows', async () => {
-  const { deps, calls } = fakeDb({ [BOARD_VIEW_SQL]: [] });
+test('an unknown board view is 404, though its rows are asked for in the same round trip', async () => {
+  /* The view and its rows are sent together (one round trip, not two); the view alone decides. */
+  const { deps, calls } = fakeDb({ [BOARD_VIEW_SQL]: [], [BOARD_ROWS_SQL]: [] });
   const reply = await handle('GET', '/board/does-not-exist', deps);
   assert.equal(reply.status, 404);
   assert.deepEqual(JSON.parse(reply.body), { error: 'not found' });
-  assert.deepEqual(calls.map((c) => c.sql), [BOARD_VIEW_SQL]);
+  assert.deepEqual(calls.map((c) => c.sql).sort(), [BOARD_ROWS_SQL, BOARD_VIEW_SQL].sort());
 });
 
 test('a view that exists with no rows is an empty board, not a 404', async () => {
@@ -553,4 +560,128 @@ test('a view id is a parameter here too, never interpolated', async () => {
 
   assert.equal(calls[0]?.sql, SOURCE_VIEW_SQL, 'byte-identical to the constant');
   assert.deepEqual(calls[0]?.params, [hostile]);
+});
+
+/* ── the For You and Popular feeds ───────────────────────────────────── */
+
+const POST = {
+  id: 'x:1900000000000000001',
+  sourceLabel: 'X',
+  authorLabel: '@hippofan',
+  permalink: 'https://x.com/hippofan/status/1900000000000000001',
+  excerpt: 'moo deng yawning',
+  thumbUrl: null,
+  postedAt: { at: 1_755_079_200_000 },
+  reach: { v: 6_200 },
+  readAt: { at: 1_755_079_260_000 },
+  spark: { points: [], windowMs: 1_800_000 },
+  storyId: null,
+  coins: null,
+};
+
+test('★ a feed of single posts is the tick and the payloads, verbatim and in the committed order', async () => {
+  const later = { ...POST, id: 'x:2', excerpt: 'second' };
+  const { deps, calls } = fakeDb({
+    [RISING_VIEW_SQL]: [{ tick: '4' }],
+    [RISING_ROWS_SQL]: [{ payload: later }, { payload: POST }],
+  });
+  const reply = await handle('GET', '/rising/fyp', deps);
+  assert.equal(reply.status, 200);
+  assert.deepEqual(JSON.parse(reply.body), { tick: 4, posts: [later, POST] });
+  assert.deepEqual(calls.map((c) => c.sql), [RISING_VIEW_SQL, RISING_ROWS_SQL, TRANSLATIONS_SQL, STORY_TAGS_SQL]);
+  assert.deepEqual(calls[1]?.params, ['fyp']);
+});
+
+test('★ a post written in another language carries its English and the language; the rest are untouched', async () => {
+  const later = { ...POST, id: 'x:2', excerpt: 'o rato caiu' };
+  const { deps, calls } = fakeDb({
+    [RISING_VIEW_SQL]: [{ tick: '4' }],
+    [RISING_ROWS_SQL]: [{ payload: later }, { payload: POST }],
+    [TRANSLATIONS_SQL]: [{ item_id: 'x:2', lang_from: 'pt', text_en: 'the   rat fell' }],
+  });
+  const reply = await handle('GET', '/rising/fyp', deps);
+  assert.deepEqual(JSON.parse(reply.body), { tick: 4, posts: [{ ...later, translation: { text: 'the rat fell', from: 'pt' } }, POST] });
+  assert.deepEqual(calls[2]?.params, [['x:2', POST.id]]);
+});
+
+test('a card with both its English and its narrative carries both, though the two are read at once', async () => {
+  const later = { ...POST, id: 'x:2', excerpt: 'o rato caiu' };
+  const { deps } = fakeDb({
+    [RISING_VIEW_SQL]: [{ tick: '4' }],
+    [RISING_ROWS_SQL]: [{ payload: later }, { payload: POST }],
+    [TRANSLATIONS_SQL]: [{ item_id: 'x:2', lang_from: 'pt', text_en: 'the rat fell' }],
+    [STORY_TAGS_SQL]: [{ item_id: 'x:2', story_id: 'n-1', title: 'Rat', posts: 3 }, { item_id: POST.id, story_id: 'n-2', title: 'Ferry', posts: 2 }],
+  });
+  const reply = await handle('GET', '/rising/fyp', deps);
+  assert.deepEqual(JSON.parse(reply.body).posts, [
+    { ...later, translation: { text: 'the rat fell', from: 'pt' }, inStory: { storyId: 'n-1', title: 'Rat', posts: 3 } },
+    { ...POST, inStory: { storyId: 'n-2', title: 'Ferry', posts: 2 } },
+  ]);
+});
+
+test('★ a feed reply carries no score and no internal word', async () => {
+  const { deps } = fakeDb({ [RISING_VIEW_SQL]: [{ tick: '1' }], [RISING_ROWS_SQL]: [{ payload: POST }] });
+  const body = (await handle('GET', '/rising/popular', deps)).body.toLowerCase();
+  for (const word of ['score', 'confidence', 'memescore', 'burst', 'internal', 'judge']) {
+    assert.equal(body.includes(word), false, `the reply mentions ${word}`);
+  }
+});
+
+test('a feed that has never been projected is 404, and nothing is added to rows it does not have', async () => {
+  const { deps, calls } = fakeDb({});
+  assert.equal((await handle('GET', '/rising/fyp', deps)).status, 404);
+  assert.deepEqual(calls.map((c) => c.sql).sort(), [RISING_ROWS_SQL, RISING_VIEW_SQL].sort());
+});
+
+test('a feed\'s tick alone is one single-row read and never the rows, for the phone\'s backup check', async () => {
+  const { deps, calls } = fakeDb({ [RISING_VIEW_SQL]: [{ tick: '12' }] });
+  const reply = await handle('GET', '/rising/fyp/tick', deps);
+  assert.equal(reply.status, 200);
+  assert.deepEqual(JSON.parse(reply.body), { tick: 12 });
+  assert.deepEqual(calls.map((c) => c.sql), [RISING_VIEW_SQL]);
+  assert.equal((await handle('GET', '/rising/nope/tick', fakeDb({}).deps)).status, 404);
+  assert.equal((await handle('GET', '/rising/fyp/other', deps)).status, 404);
+});
+
+test('★ the narratives list is the board\'s stories as whole pages, in board order, with the board\'s provenance', async () => {
+  const { deps, calls } = fakeDb({
+    [BOARD_VIEW_SQL]: [{ tick: '9', provenance: OBSERVED }],
+    [NARRATIVES_SQL]: [{ payload: FERRY }, { payload: PIGEON }],
+  });
+  const reply = await handle('GET', '/narratives/default', deps);
+  assert.equal(reply.status, 200);
+  assert.deepEqual(JSON.parse(reply.body), { tick: 9, stories: [FERRY, PIGEON], provenance: { kind: 'observed' } });
+  assert.deepEqual(calls.map((c) => c.sql), [BOARD_VIEW_SQL, NARRATIVES_SQL]);
+  assert.equal((await handle('GET', '/narratives/nope', fakeDb({}).deps)).status, 404, 'a view never projected is a 404');
+});
+
+test('★ a coin\'s market: only for a coin we hold; candles, trades and, on a curve, its progress', async () => {
+  const market = {
+    market: {
+      coin: async () => ({
+        pool: { address: 'Curve1', dex: 'pump-fun', reserveUsd: null },
+        candles: [{ t: 1, o: 1, h: 2, l: 0.5, c: 1.5 }],
+        trades: [{ tx: 'tx1', side: 'buy' as const, tokenAmount: 10, usd: 2, priceUsd: 0.2, at: 5, maker: 'm' }],
+      }),
+    },
+    curveProgress: async () => 0.218,
+  };
+  const known = fakeDb({ [ASSET_SQL]: [{ chain: 'solana', address: 'Mint1' }] });
+  const reply = await handle('GET', '/coin/solana%3AMint1/market?tf=5m', { ...known.deps, market });
+  assert.equal(reply.status, 200);
+  const body = JSON.parse(reply.body);
+  assert.equal(body.kind, 'read');
+  assert.equal(body.timeframe, '5m');
+  assert.equal(body.venue, 'curve');
+  assert.deepEqual(body.curveProgress, { v: 0.218 });
+  assert.deepEqual(body.trades[0], { tx: 'tx1', side: 'buy', tokenAmount: { v: 10 }, usd: { v: 2 }, priceUsd: { v: 0.2 }, at: { at: 5 }, maker: 'm' });
+
+  assert.equal((await handle('GET', '/coin/solana%3AUnknown/market', { ...fakeDb({}).deps, market })).status, 404, 'a coin we do not hold is never fetched');
+  assert.equal((await handle('GET', '/coin/solana%3AMint1/market?tf=7y', { ...known.deps, market })).status, 400);
+});
+
+test('★ an outage is not an empty market: the source failing answers `unavailable`', async () => {
+  const market = { market: { coin: async () => { throw new Error('429'); } }, curveProgress: null };
+  const reply = await handle('GET', '/coin/solana%3AMint1/market', { ...fakeDb({ [ASSET_SQL]: [{ chain: 'solana', address: 'Mint1' }] }).deps, market });
+  assert.deepEqual(JSON.parse(reply.body), { kind: 'unavailable', timeframe: '1m' });
 });

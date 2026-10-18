@@ -32,7 +32,9 @@
   grid-template-columns: minmax(0, 1fr) auto auto;
   grid-template-areas:
     'title spark views'
-    'byline byline views';
+    'trans trans views'
+    'byline byline views'
+    'sortline sortline sortline';
   column-gap: 8px;
   align-items: start;
 }
@@ -74,6 +76,34 @@
   overflow-wrap: break-word;
 }
 
+/* The poster's picture, small and inline before the handle on a post card, so the line keeps the
+   baseline the story cards share. The letter stands in only when the picture fails to load. */
+.posterPic {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-right: 5px;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: -3px;
+  background: var(--input);
+}
+
+.posterLetter {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: -3px;
+  background: var(--input);
+  color: var(--text-2);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
 .age {
   color: var(--text-2);
   font-weight: 600;
@@ -93,6 +123,24 @@
   letter-spacing: -0.02em;
 }
 
+/* Trending's speed line under the byline, the card's full width: green when it is gaining faster
+   than the hour before, as every gain in the app; the quieter text colour otherwise. */
+.gained,
+.speed {
+  grid-area: sortline;
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.gained {
+  color: #2fd47a;
+}
+
+.speed {
+  color: var(--text-3);
+}
+
 .viewsL {
   font-size: 10.5px;
   font-weight: 700;
@@ -108,7 +156,7 @@
   color: var(--text-2);
 }
 
-/* Across the bottom of the card: the coin status, and at most one button. */
+/* Across the bottom of the card: the coin status, and its buttons (two only on an unsure post). */
 .foot {
   margin-top: 16px;
   min-height: 36px;
@@ -123,4 +171,113 @@
   font-weight: 500;
   color: var(--text-3);
   line-height: 1.35;
+}
+
+/* A single post's own words, in the title's place. Up to three lines and then cut: a post is
+   read by its text, and one truncated line of somebody else's sentence says nothing. */
+/* A translated post's "Translated from …" line, under its words across the words' and the
+   sparkline's width (Translated.tsx). The row is empty, and takes no height, on every other card. */
+.translatedLine {
+  grid-area: trans;
+  min-width: 0;
+}
+
+.postText {
+  grid-area: title;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+/* An unsure post's two buttons, side by side and never shrunk under the line beside them. */
+.actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Buy on a card is the post sheet's Buy, the same size and the same purple (post-sheet.module.css
+   `.buy`), and says only "Buy": the ticker and the market cap are already on the line to its left.
+   The owner asked for it this way; a green, ticker-carrying Buy here read as a different button
+   from the one the sheet then shows. */
+.buy {
+  min-width: 96px;
+  height: 52px;
+  padding: 0 18px;
+  border-radius: 16px;
+  background: var(--sheet-action);
+  color: #fff;
+  font-weight: 800;
+  font-size: 16px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-brand);
+  transition: transform 0.12s ease;
+}
+
+.buy:active {
+  transform: scale(0.97);
+}
+
+/* With two buttons the sentence takes the full width and the buttons go under it, at the right,
+   rather than squeezing a two-line sentence into a third of a phone. */
+.footWrap {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.footWrap .status {
+  flex: 1 1 100%;
+}
+
+/* The coin's logo at the head of its line, when the card names one coin (shared/ui/CoinLogo.tsx). */
+.statusLogo {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: 8px;
+}
+
+/* Why a post's own coin is its coin, as facts, on the line under the ticker (coin-status.ts). */
+.facts {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+
+/* The narrative a post is part of (PostRow StoryTag): a small pill under the card's words, one line,
+   the title cut before the count. */
+.storyTag {
+  display: flex;
+  max-width: 100%;
+  margin: 10px 0 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--brand-wash);
+  color: var(--brand-300);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.storyTagName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.storyTagRest {
+  flex: none;
+  white-space: pre;
 }

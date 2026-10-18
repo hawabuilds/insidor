@@ -2,33 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { decodeBoardTick, decodeStory } from '../../shared/api/decode.ts';
-import { fixtureBoard, fixtureStory } from '../../shared/api/fixtures.ts';
+import { fixtureBoard, fixtureStory } from '../../test-fixtures/fixtures.ts';
 import { NO_FILTERS, POSTED_WINDOWS, VIEW_STEPS, applyFilters } from './feed-filters.ts';
-import { rowsInOrder, tabView } from './feed-tabs.ts';
+import { rowsInOrder } from './feed-tabs.ts';
 import { leadPost, type LeadPost } from './lead-post.ts';
 
 const tick = decodeBoardTick(fixtureBoard());
 const rows = rowsInOrder(tick.order, tick.rows);
 const NOW = Date.now();
 const leads = new Map<string, LeadPost | null>(rows.map((r) => [r.id, leadPost(decodeStory(fixtureStory(r.id)).evidence)]));
-
-test('FYP is the server order, untouched', () => {
-  assert.deepEqual(tabView('fyp', rows, []).rows.map((r) => r.id), tick.order);
-});
-
-test('Popular puts the most viewed first and never sorts an unknown count as zero', () => {
-  const v = tabView('popular', rows, []);
-  const amounts = v.rows.map((r) => (r.reach.known ? r.reach.amount : -1));
-  assert.deepEqual(amounts, [...amounts].sort((a, b) => b - a));
-  assert.ok(v.rows.every((r) => r.reach.known));
-  assert.ok(v.uncounted.length > 0 && v.uncounted.every((r) => !r.reach.known));
-});
-
-test('Watchlist keeps starred rows and counts the starred ones not on the board', () => {
-  const v = tabView('watchlist', rows, ['st_seal', 'gone']);
-  assert.deepEqual(v.rows.map((r) => r.id), ['st_seal']);
-  assert.equal(v.starredOffBoard, 1);
-});
 
 test('no filter keeps everything and hides nothing', () => {
   const f = applyFilters(rows, leads, NO_FILTERS, NOW);
@@ -68,4 +50,33 @@ test('the lead post is the earliest one we can date', () => {
   const s = decodeStory(fixtureStory('nr_jimothy'));
   assert.equal(leadPost(s.evidence)?.author, 'WhiteHouse');
   assert.equal(leadPost([]), null);
+});
+
+/* ── filters on single posts ─────────────────────────────────────────── */
+
+import { applyPostFilters as postFilters, NO_FILTERS as NONE } from './feed-filters.ts';
+import type { RisingPost } from '../../shared/api/index.ts';
+
+const onePost = (over: Partial<RisingPost>): RisingPost => ({
+  id: 'p', sourceLabel: 'X', authorLabel: '@a', authorPictureUrl: null, authorPictureFile: null, permalink: null, excerpt: 'e', thumbUrl: null, thumbIsVideo: false,
+  postedAt: { known: true, at: 1_000 }, reach: { known: true, amount: 50_000 }, readAt: { known: true, at: 1_000 },
+  spark: { points: [], windowMs: 1 }, storyId: null, coins: { kind: 'pending' }, runningOlder: [], ...over,
+});
+
+test('★ the coin filter never calls an unsearched post "no coin": it is unknown', () => {
+  const plain = onePost({});
+  assert.deepEqual(postFilters([plain], { ...NONE, coin: 'none' }, 2_000), { rows: [], unknown: 1 });
+  assert.deepEqual(postFilters([plain], { ...NONE, coin: 'has' }, 2_000), { rows: [], unknown: 1 });
+});
+
+test('a searched post with nothing back is "no coin"; an unsure one "has a coin"', () => {
+  const none = onePost({ coins: { kind: 'none' } });
+  const unsure = onePost({ coins: { kind: 'unsure', claimCount: 2 } });
+  assert.deepEqual(postFilters([none, unsure], { ...NONE, coin: 'none' }, 2_000), { rows: [none], unknown: 0 });
+  assert.deepEqual(postFilters([none, unsure], { ...NONE, coin: 'has' }, 2_000), { rows: [unsure], unknown: 0 });
+});
+
+test('a post with unknown views is left out of a views filter as unknown, not dropped', () => {
+  const unread = onePost({ reach: { known: false, pending: 'not_read_yet' } });
+  assert.deepEqual(postFilters([unread], { ...NONE, views: { label: '10K+', atLeast: 10_000 } }, 2_000), { rows: [], unknown: 1 });
 });

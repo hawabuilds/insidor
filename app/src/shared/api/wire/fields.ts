@@ -52,6 +52,7 @@ export const STORY_FIELDS = [
   'spark',
   'momentum',
   'firstSeenAt',
+  'earliestPost',
   'coins',
   'evidence',
   'discussion',
@@ -167,6 +168,7 @@ export const COIN_FIELDS = [
   'liquidityUsd',
   'priceChange24h',
   'tradable',
+  'origin',
 ] as const;
 
 /**

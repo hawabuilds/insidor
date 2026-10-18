@@ -8,9 +8,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --experimental-strip-types \"src/**/*.test.ts\""
+    "test": "node --test --experimental-strip-types \"src/**/*.test.ts\" \"api/*.test.mjs\""
   },
   "dependencies": {
+    "@insidor/contracts": "workspace:*",
+    "@insidor/wallet-embedded": "workspace:*",
+    "lightweight-charts": "5.2.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

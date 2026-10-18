@@ -50,13 +50,16 @@ export const CAPABILITIES: Capabilities = {
   counters: ['reach', 'approval', 'conversation', 'rebroadcast', 'reproduction', 'retention'],
   absent: [],
   fidelity: FIDELITY,
-  discovery: ['keyword', 'account'],
-  /** The lookup endpoint takes up to this many ids in one request. */
-  observeBatchSize: 100,
+  discovery: ['keyword', 'account', 'catchall'],
+  /** The lookup endpoint takes up to this many ids in one request. 50, not 100: the vendor
+      answers 400 "max 50 tweet_ids per request" above it (measured 2026-10-12). */
+  observeBatchSize: 50,
   /** A reproduction here is a first-class object with its own author and id. */
   lineage: true,
   /** Billed per item returned — the vendor's own header says so. */
   billing: 'per-item-returned',
+  /** A keyword search takes the catch-all's floor and languages, and `quoted_tweet_id:` (discover.ts). */
+  narrowedSearch: { filter: true, reproductionsOf: true },
 };
 
 /**
@@ -75,10 +78,14 @@ const price = (endpoint: string, usdPerUnit: number): Price => ({
 
 export const SEARCH = 'search';
 export const LOOKUP = 'lookup';
+/* A post's replies and reproductions (responses.ts): the same search, billed the same, under its
+   own label so the ledger says what the posts line was spent on. */
+export const RESPONSES = 'responses';
 
 export const PRICES: PriceBook = {
   [`${VENDOR}:${SEARCH}`]: price(SEARCH, 0.00015),
   [`${VENDOR}:${LOOKUP}`]: price(LOOKUP, 0.00015),
+  [`${VENDOR}:${RESPONSES}`]: price(RESPONSES, 0.00015),
 };
 
 /**
@@ -105,3 +112,16 @@ export const MIN_BILLED_UNITS = 1;
 
 /** Units to report for a call that returned `returned` items. Never below the floor. */
 export const billedUnits = (returned: number): number => Math.max(returned, MIN_BILLED_UNITS);
+
+/**
+ * ★ A LOOKUP BY ID IS BILLED FOR EVERY ID ASKED, NOT EVERY POST RETURNED — measured, because the
+ * vendor's pages say only "per returned tweet". On 2026-10-14, against the account's balance with
+ * the live runner's own ledger as the background: 20 lookups of 5 live ids and 5 ids that were
+ * never posts returned 4.75 posts each and were billed 146 credits each (10 ids at 15, not 4.75);
+ * 20 of 10 live and 10 very old ids, 17.6 returned, 300 billed (20 ids); 100 of one live id and
+ * 100 of one missing id, 15 each; and a full search page of 20, about 280 (per post, as published).
+ * So a post deleted or gone private since it was found still costs its id on every re-read, and
+ * booking only what came back left the tracking path low by exactly those ids. Searches stay
+ * `billedUnits`: a search has no ids to ask, and is billed for what it returns.
+ */
+export const lookupBilledUnits = (asked: number): number => Math.max(asked, MIN_BILLED_UNITS);

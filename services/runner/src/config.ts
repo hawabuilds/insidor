@@ -52,7 +52,8 @@ import { hostname } from 'node:os';
 import { DEFAULT_POLICY } from '@insidor/contracts';
 import type { StageName } from '@insidor/contracts';
 import { readJudgeSetup, type JudgeSetup } from '@insidor/judge-anthropic';
-import { credentialSpecs } from '@insidor/platform-registry';
+import { readOpenJudgeBackupSetup, readOpenJudgeSetup, readPostFirst, type OpenJudgeSetup, type PostFirst } from '@insidor/judge-openai-compatible';
+import { credentialSpecs, OPTIONAL_SOURCE_VARIABLES } from '@insidor/platform-registry';
 import type { CredentialEnv } from '@insidor/vendor-kit';
 
 /** The stages this process supervises. See loops/ for the cadence of each. */
@@ -85,7 +86,20 @@ export type SupervisedStage = (typeof SUPERVISED_STAGES)[number];
  * writes to it under its own name; see the ★ in services/chainwatch/src/wiring.ts,
  * which is the same widening argued at length.
  */
-export const SUPERVISED_TASKS = ['discover'] as const;
+/* `missed`: the owner's pasted missed posts, read and diagnosed (work/missed-posts.ts). With
+   HEARTBEAT=on it needs HEARTBEAT_SLUG_MISSED like every other supervised loop. `refill`: older
+   feed posts' video files read again (work/post-refill.ts); with HEARTBEAT=on, HEARTBEAT_SLUG_REFILL.
+   `finders`: the ways to find a post besides the searches (loops/finders.ts); with HEARTBEAT=on,
+   HEARTBEAT_SLUG_FINDERS. `middle`: the middle lane's search (loops/middle.ts), out of the discover
+   pass so it never delays the judge; with HEARTBEAT=on, HEARTBEAT_SLUG_MIDDLE. `readings`: For You's
+   view readings and opened sheets (loops/readings.ts); with HEARTBEAT=on, HEARTBEAT_SLUG_READINGS.
+   `early`: early judging (loops/early.ts), out of the discover pass; with HEARTBEAT=on, HEARTBEAT_SLUG_EARLY.
+   `narratives`: the judge's passed posts regrouped into narratives (loops/narratives.ts).
+   `coinmodel`: our own coin model scoring the posts the judge said no to (loops/coin-model.ts); with
+   HEARTBEAT=on, HEARTBEAT_SLUG_COINMODEL. `namesearch` and `quotes`: the narrative-name and quote
+   searches (loops/name-search.ts, loops/quotes.ts), each with its own cap; with HEARTBEAT=on,
+   HEARTBEAT_SLUG_NAMESEARCH and HEARTBEAT_SLUG_QUOTES. */
+export const SUPERVISED_TASKS = ['discover', 'universe', 'missed', 'refill', 'finders', 'middle', 'readings', 'early', 'narratives', 'coinmodel', 'namesearch', 'quotes'] as const;
 
 export type SupervisedTask = (typeof SUPERVISED_TASKS)[number];
 
@@ -113,7 +127,8 @@ export type HeartbeatConfig =
  * Whether this process goes looking for new items at all.
  *
  * ★ THE HEARTBEAT'S SHAPE, FOR THE HEARTBEAT'S REASON. You either declare
- * `DISCOVER=on` and name what to look for, or you declare `DISCOVER=off` and accept
+ * `DISCOVER=on` — every source that can search for whatever is moving is asked, plus any
+ * `DISCOVER_TERMS` — or you declare `DISCOVER=off` and accept
  * that nothing new arrives from a vendor. Silence has to be CHOSEN — a defaulted-off
  * discovery is a pipeline that runs, looks healthy, and quietly ingests nothing,
  * which is the single failure this whole service is shaped around.
@@ -129,7 +144,7 @@ export type DiscoveryConfig =
   | { readonly kind: 'off' }
   | {
       readonly kind: 'on';
-      /** What to look for. Never empty: an empty list is spelled `off`. */
+      /** Extra keyword searches on top of the catch-all. Empty by default. */
       readonly terms: readonly string[];
     };
 
@@ -180,8 +195,18 @@ export type SpendConfig =
   | { readonly kind: 'live'; readonly dailyBudgetUsd: number };
 
 export interface RunnerConfig {
-  /** Session mode (port 5432). Transaction mode cannot hold the singleton lock. */
+  /**
+   * The work pool's URL, from DATABASE_URL. May be the transaction-mode pooler (6543):
+   * every repository call is one statement or one `withTransaction`, which lose nothing there.
+   */
   readonly databaseUrl: string;
+  /**
+   * The singleton lock's URL, from DATABASE_URL_SESSION, or DATABASE_URL when that is unset
+   * (a local database, where both are the same session). Session mode is REQUIRED: the lock is
+   * a session advisory lock, and createPool refuses a transaction-pooler URL for it at boot.
+   * One client, held for the life of the process — the only session-mode client the runner keeps.
+   */
+  readonly lockDatabaseUrl: string;
   readonly healthPort: number;
   /** Recorded on every run row, so two instances are distinguishable. */
   readonly host: string;
@@ -194,6 +219,14 @@ export interface RunnerConfig {
   readonly singletonLockName: string;
   readonly heartbeat: HeartbeatConfig;
   readonly discovery: DiscoveryConfig;
+  /**
+   * Whether the RANK loop runs. `off` unless `RANK=on` is set, and off is the only setting
+   * that works today: RANK refuses on every pass until core exports the rate lower bound it
+   * needs (see `rankWork` in work/stages.ts), and a loop that throws every few minutes
+   * buries the log lines that matter. A switch rather than a deleted loop, so turning it on
+   * the day it is built is one line in the environment.
+   */
+  readonly rank: 'off' | 'on';
   /** Whether a vendor may be contacted, and the wallet if one may. See `SpendConfig`. */
   readonly spend: SpendConfig;
   /**
@@ -229,6 +262,61 @@ export interface RunnerConfig {
    * SPEND=live with a model but no key — a live process told to judge that cannot.
    */
   readonly judge: JudgeSetup;
+  /**
+   * The open-model judge (OPENROUTER_API_KEY, OPEN_JUDGE_MODEL): the feed judge's fallback and
+   * shadow, or its primary (Policy.judge.primary). Dormant without the key, which is never a fault:
+   * the main judge then runs alone, with no fallback and no shadow, and the boot says so once.
+   */
+  readonly openJudge: OpenJudgeSetup;
+  /**
+   * The open model on a second host (OPEN_JUDGE_BACKUP_API_KEY or TOGETHER_API_KEY, and
+   * OPEN_JUDGE_BACKUP_BASE_URL / _MODEL; Nemotron on Together by default): the post and kind
+   * questions' first model with the router's behind it (`postJudgeFirst`), and behind the router's
+   * model for names and translations. Dormant without a key: the router's model alone, and the
+   * failover stays as the policy has it.
+   */
+  readonly openJudgeBackup: OpenJudgeSetup;
+  /** OPEN_JUDGE_POST_FIRST: `second` (unset) asks the second host's model the post question first; `router` the router's. */
+  readonly postJudgeFirst: PostFirst;
+  /**
+   * The image embedding vendor, or dormant. Dormant is a supported state: posts go without
+   * vectors and GROUP groups them on the free tiers. The key is the only thing to set.
+   */
+  readonly embeddings: { readonly state: 'dormant' } | { readonly state: 'configured'; readonly apiKey: string; readonly baseUrl: string };
+  /**
+   * The IPFS gateways coin metadata is read through, by content id, tried in order. Ours to
+   * choose — never the host a coin's creator named. `METADATA_GATEWAY` alone when set; else the
+   * launchpad's own gateway, then Pinata's public one (the daily recall check's pair). Until
+   * 2026-10-13 the default was ipfs.io, which answers this runner's bursts with 429: every one of
+   * 7,263 coins read was `unavailable` or not content-addressed, and no coin's links or picture
+   * from its metadata was ever held.
+   */
+  readonly metadataGateways: readonly string[];
+  /** The Solana RPC, from `HELIUS_API_KEY`: a found coin's metadata link and launch time. Null when unset. */
+  readonly chainRpcUrl: string | null;
+  /**
+   * Coin search's market data plan: CoinGecko's on-chain API with `COINGECKO_API_KEY` (the pro
+   * host, or the public one when `COINGECKO_API_PLAN=demo`), otherwise GeckoTerminal's free API.
+   */
+  readonly marketData: { readonly plan: 'free' | 'demo' | 'pro'; readonly apiKey?: string; readonly baseUrl: string };
+  /**
+   * The owner's wallet(s), from `OWNER_WALLET`, comma separated. Whoever signed in with one gets
+   * the supplier warnings. Empty is a supported state, like a source with no key, and not a boot
+   * failure: the warnings are then logged only, and the boot line says so.
+   *
+   * ★ ONLY WALLET ADDRESSES COUNT. This used to be a Railway reference to the trade service's
+   * `TRADING_ALLOWLIST`; since trading opened to everyone (2026-10-15) that may be `*`, which is
+   * nobody's wallet. An entry that is not an address is dropped, so a `*` here reads as "no owner"
+   * (logged only, and said at boot) — never as a match for every profile, nor a silent miss.
+   * Give the owner's wallet its own value here rather than a reference to the allowlist.
+   */
+  readonly ownerWallets: readonly string[];
+  /**
+   * The sources whose posters' profiles the paid bio re-read may ask (work/bio-refresh.ts), from
+   * `BIO_REFRESH_SOURCES`, comma separated source ids. Empty asks nobody: the owner approves this
+   * spend per source (2026-10-14: the short-video source only), and the policy may not name one.
+   */
+  readonly bioRefreshSources: readonly string[];
 }
 
 export class ConfigError extends Error {
@@ -329,6 +417,8 @@ function platformEnv(env: Env): CredentialEnv {
   for (const spec of Object.values(credentialSpecs())) {
     for (const requirement of spec.requires) slice[requirement.variable] = env[requirement.variable];
   }
+  /* A source's optional extras (the short-video source's recommendation feed key) ride the same slice. */
+  for (const variable of OPTIONAL_SOURCE_VARIABLES) slice[variable] = env[variable];
   return Object.freeze(slice);
 }
 
@@ -337,6 +427,7 @@ export function loadRunnerConfig(env: Env): RunnerConfig {
   const r = reader(env, problems);
 
   const databaseUrl = r.text('DATABASE_URL');
+  const lockDatabaseUrl = env['DATABASE_URL_SESSION']?.trim() || databaseUrl;
   const healthPort = r.int('HEALTH_PORT', 1, 65_535);
   const shutdownGraceMs = r.int('SHUTDOWN_GRACE_MS', 1_000, 300_000);
   const singletonLockName = r.text('SINGLETON_LOCK_NAME');
@@ -357,17 +448,14 @@ export function loadRunnerConfig(env: Env): RunnerConfig {
   const discoverMode = r.choice('DISCOVER', ['off', 'on'] as const);
   let discovery: DiscoveryConfig = { kind: 'off' };
   if (discoverMode === 'on') {
-    const terms = r
-      .text('DISCOVER_TERMS')
+    /* Optional since discovery became catch-all: with no term the pass still asks every
+       source that can search for "whatever is moving", and terms are extra searches on
+       top. A source that can only be asked by term, with none set, is reported `unasked`
+       by name on every pass, so an empty list still cannot pass for a quiet internet. */
+    const terms = (env['DISCOVER_TERMS'] ?? '')
       .split(',')
       .map((term) => term.trim())
       .filter((term) => term !== '');
-    if (terms.length === 0) {
-      problems.push(
-        'DISCOVER_TERMS named no term. Set it, or declare DISCOVER=off — a discovery loop ' +
-          'with nothing to look for runs, reports success, and ingests nothing.',
-      );
-    }
     discovery = { kind: 'on', terms };
   }
 
@@ -398,7 +486,9 @@ export function loadRunnerConfig(env: Env): RunnerConfig {
         'judge on, or neither to leave it dormant.',
     );
   }
-  if (judge.state === 'priced' && spendMode === 'live') {
+  /* With the open model configured, a model and no key is the main judge switched off (the owner
+     stopped paying for it on 2026-10-16), not a fault: the open model answers every question. */
+  if (judge.state === 'priced' && spendMode === 'live' && readOpenJudgeSetup(env).state !== 'configured') {
     problems.push(
       'SPEND=live with JUDGE_MODEL set and no ANTHROPIC_API_KEY: the judge cannot be called. ' +
         'Set the key, or unset JUDGE_MODEL to leave the judge dormant.',
@@ -409,14 +499,54 @@ export function loadRunnerConfig(env: Env): RunnerConfig {
 
   return {
     databaseUrl,
+    lockDatabaseUrl,
     healthPort,
     host: hostname(),
     shutdownGraceMs,
     singletonLockName,
     heartbeat,
     discovery,
+    rank: env['RANK'] === 'on' ? 'on' : 'off',
     spend,
     sourceEnv: platformEnv(env),
     judge,
+    openJudge: readOpenJudgeSetup(env),
+    openJudgeBackup: readOpenJudgeBackupSetup(env),
+    postJudgeFirst: readPostFirst(env),
+    embeddings:
+      (env['VOYAGE_API_KEY'] ?? '').trim() === ''
+        ? { state: 'dormant' }
+        : {
+            state: 'configured',
+            apiKey: (env['VOYAGE_API_KEY'] ?? '').trim(),
+            baseUrl: (env['VOYAGE_API_BASE'] ?? '').trim() || 'https://api.voyageai.com',
+          },
+    metadataGateways: (env['METADATA_GATEWAY'] ?? '').trim() === '' ? METADATA_GATEWAYS : [(env['METADATA_GATEWAY'] ?? '').trim()],
+    chainRpcUrl: (env['HELIUS_API_KEY'] ?? '').trim() === '' ? null : `https://mainnet.helius-rpc.com/?api-key=${(env['HELIUS_API_KEY'] ?? '').trim()}`,
+    marketData: marketDataFrom(env),
+    ownerWallets: (env['OWNER_WALLET'] ?? '')
+      .split(',')
+      .map((w) => w.trim())
+      .filter((w) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w)),
+    bioRefreshSources: (env['BIO_REFRESH_SOURCES'] ?? '')
+      .split(',')
+      .map((w) => w.trim())
+      .filter((w) => w !== ''),
   };
+}
+
+/* The launchpad's own gateway answers fastest; Pinata's public one serves most of what it refuses. */
+const METADATA_GATEWAYS: readonly string[] = ['https://pump.mypinata.cloud', 'https://gateway.pinata.cloud'];
+
+const MARKET_DATA_URLS = {
+  free: 'https://api.geckoterminal.com/api/v2',
+  demo: 'https://api.coingecko.com/api/v3/onchain',
+  pro: 'https://pro-api.coingecko.com/api/v3/onchain',
+} as const;
+
+function marketDataFrom(env: Readonly<Record<string, string | undefined>>): RunnerConfig['marketData'] {
+  const apiKey = (env['COINGECKO_API_KEY'] ?? '').trim();
+  if (apiKey === '') return { plan: 'free', baseUrl: MARKET_DATA_URLS.free };
+  const plan = (env['COINGECKO_API_PLAN'] ?? '').trim() === 'demo' ? 'demo' : 'pro';
+  return { plan, apiKey, baseUrl: MARKET_DATA_URLS[plan] };
 }

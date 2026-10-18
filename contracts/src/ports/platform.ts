@@ -15,11 +15,16 @@
  * from a measurement.
  */
 
-import type { Item, CounterKind, CounterSet, Fidelity, Millis } from '../vocabulary.ts';
+import type { Author, Item, CounterKind, CounterSet, Fidelity, Millis } from '../vocabulary.ts';
 import type { SourceId } from '../ids.ts';
 import type { Budget, BillingUnit, Metered, CostEstimate } from './meter.ts';
+import type { PostResponses, ResponseAsk } from './responses.ts';
 
-export const DISCOVERY_MODES = ['keyword', 'hashtag', 'feed', 'catalog', 'account'] as const;
+export const DISCOVERY_MODES = ['keyword', 'hashtag', 'feed', 'catalog', 'account', 'catchall'] as const;
+/* `feed` is ONE stream the source names — a community's newest posts — and takes a term.
+   `catchall` is "whatever is moving, whatever it is about": no term, bounded only by a
+   `FeedFilter`. They were briefly one mode, and a catch-all query then reached sources
+   whose `feed` needs a community name and was refused as a failure. */
 
 /**
  * Discovery verbs do not line up across sources, and pretending they do is worse
@@ -57,12 +62,24 @@ export interface Capabilities {
   readonly lineage: boolean;
   /** Differs in KIND across vendors and therefore cannot be averaged. */
   readonly billing: BillingUnit;
+  /**
+   * What a `keyword` search can also be narrowed by, on a source that says so: `filter` (an
+   * approval floor and languages, `DiscoveryQuery.filter`) and `reproductionsOf` (only the
+   * reproductions of one post). Absent: neither, and a caller that needs one asks another source
+   * rather than sending a filter that would be silently dropped and billed as an unfiltered search.
+   */
+  readonly narrowedSearch?: { readonly filter: boolean; readonly reproductionsOf: boolean };
 }
 
 export interface DiscoveryQuery {
   readonly mode: DiscoveryMode;
   /** Interpreted by the adapter in its own terms; opaque to core. */
   readonly term: string;
+  /**
+   * Several words for one ask, `term` first, on a source that bills per run and takes a list in
+   * one (the short-video source's watch list, `feed.watchWordsPerAsk`). Absent means `term` alone.
+   */
+  readonly terms?: readonly string[];
   readonly sinceMs: Millis | null;
   /**
    * ★ THE ANTI-CONTAMINATION CUTOFF. Nothing published at or after this instant may
@@ -80,10 +97,78 @@ export interface DiscoveryQuery {
   readonly untilMs: Millis | null;
   readonly limit: number;
   readonly cursor: string | null;
+  /**
+   * Narrows a `catchall` query — "whatever is moving, whatever it is about" — to something a
+   * budget can pay for. On a `keyword` query only where the source declares
+   * `narrowedSearch.filter` (the narrative-name search); absent on every other mode.
+   *
+   * ★ A COST CONTROL AT THE VENDOR, NOT A JUDGEMENT. `minApproval` is how many approvals a
+   * post must already have for the source to return it at all; it exists so a search with
+   * no keyword returns tens of posts and not millions, and it moves with the budget. It is
+   * not ADMIT's bar and must never become one: what we keep is still decided on rates.
+   */
+  readonly filter?: FeedFilter;
+  /**
+   * Only the reproductions (quotes) of this post, by the source's own post id: a `keyword` query
+   * with an empty term, on a source that declares `narrowedSearch.reproductionsOf`. Absent on
+   * every other query.
+   */
+  readonly reproductionsOf?: string;
+}
+
+/**
+ * The catch-all search's lanes: everything, posts carrying an image or a video, and the
+ * slow-burn lane — everything again, over hours, at a higher floor, less often. An array
+ * because it is also a CHECK in store/migrations/0030_slow_lane.sql.
+ */
+export const FEED_LANES = ['all', 'media', 'slow'] as const;
+export type FeedLane = (typeof FEED_LANES)[number];
+
+/** A trend list asked for: these regions, `perRegion` words each. */
+export interface TrendAsk {
+  readonly regions: readonly string[];
+  readonly perRegion: number;
+}
+
+/** A recommendation feed asked for: one page in each of these regions. */
+export interface FeedAsk {
+  readonly regions: readonly string[];
+}
+
+/** One rising word as the source ranks it, with the facts it gave for it (views, posts). */
+export interface TrendWord {
+  readonly kind: 'tag' | 'sound' | 'video';
+  readonly value: string;
+  readonly region: string;
+  readonly rank: number | null;
+  /** The source said its use is going up; null when it gave no direction. */
+  readonly rising: boolean | null;
+  readonly facts: Readonly<Record<string, number | string | null>>;
+}
+
+export interface FeedFilter {
+  /** Return only posts with at least this many approvals. A whole number, at least one. */
+  readonly minApproval: number;
+  /** Only posts carrying an image or a video. */
+  readonly mediaOnly: boolean;
+  /** Language codes a post may be in; empty for every language. */
+  readonly langs: readonly string[];
+  /**
+   * Leave out plain rebroadcasts — the same post re-shown, which adds no new authorship and
+   * would only fill the page with copies of what was already found. Replies and reproductions
+   * (quotes) are kept, by the owner's choice (2026-10-13): a meme often starts as a reply or a
+   * quote, and leaving them out was a gold origin post the search could never return.
+   */
+  readonly excludeRebroadcasts: boolean;
 }
 
 export interface Discovered {
   readonly items: readonly Item[];
+  /**
+   * The accounts behind `items`, one per author key, as the same response described them.
+   * Stored before the items so a post's author row carries its handle from the first read.
+   */
+  readonly authors: readonly Author[];
   readonly cursor: string | null;
   /** True when the vendor said there is more, not when we guessed there is. */
   readonly hasMore: boolean;
@@ -157,6 +242,64 @@ export interface PlatformAdapter {
     sourceItemIds: readonly string[],
     budget: Budget,
   ): Promise<Metered<ReadonlyMap<string, CounterSet>>>;
+
+  /**
+   * ★ WHOLE POSTS BY ID, for following a quote back to the post it quotes. Optional: a
+   * source that cannot fetch one post by id simply has no quote chain to follow, and the
+   * caller says so rather than guessing. Priced and billed as `observe` is — the same
+   * read by id, returning the post rather than only its counts. An id the source did not
+   * answer is absent from `items`, never invented.
+   */
+  lookup?(sourceItemIds: readonly string[], budget: Budget): Promise<Metered<Discovered>>;
+
+  /**
+   * A link a person pasted — a coin creator's, say — read without a request: a post on this
+   * source and its id, an account or community on it, or null when it is not this source's
+   * link at all. Optional; a source without it simply recognises no links. `handle` is the
+   * account the link names, when it names one: a source that reads a post by its address needs
+   * it, and a pasted link is the one place we hold it before the post is stored.
+   */
+  parseLink?(url: string): { readonly kind: 'post'; readonly sourceItemId: string; readonly handle?: string } | { readonly kind: 'account' } | null;
+
+  /** When a post was made, from its id alone. Null when this source's ids carry no time. */
+  postTimeFromId?(sourceItemId: string): Millis | null;
+
+  /**
+   * The source's own list of rising words (tags), by region, when it publishes one: what the
+   * finders search besides the owner's list (Policy.finders.trends). Optional and paid, metered
+   * inside like every other call; `estimateTrendWords` is what `ask` costs. A region the source
+   * does not cover is refused, never answered with another region's list.
+   */
+  trendWords?(ask: TrendAsk, budget: Budget): Promise<Metered<readonly TrendWord[]>>;
+  estimateTrendWords?(ask: TrendAsk): CostEstimate;
+
+  /**
+   * What the source's own recommendation feed shows a stranger right now, one page a region,
+   * taking no word: the one way to reach a post tagged with nothing a search could ask for
+   * (Policy.finders.trending). Optional and paid, metered inside; a region that is not two capitals
+   * is refused, never sent. The page is whatever the feed returned, old posts included: what to
+   * credit is the caller's choice, by age.
+   */
+  trendingFeed?(ask: FeedAsk, budget: Budget): Promise<Metered<Discovered>>;
+  estimateTrendingFeed?(ask: FeedAsk): CostEstimate;
+
+  /**
+   * The posts that use one sound, one page, as the source orders them (not newest first): how a
+   * sound the coined posts shared is searched, since the word search takes words and a sound is an
+   * id (Policy.finders.sounds). `sound` is the format id the source's Items carry. Optional and paid,
+   * metered inside; old posts come back too, and what to credit is the caller's choice, by age.
+   */
+  soundPosts?(sound: string, budget: Budget): Promise<Metered<Discovered>>;
+  estimateSoundPosts?(sound: string): CostEstimate;
+
+  /**
+   * A post's replies and reproductions, newest first, capped by `ask` — read for the facts in
+   * core/src/qualify/attention.ts. Optional: a source that cannot read a post's conversation has
+   * none to read, and its posts carry no such facts rather than empty ones. Priced per response
+   * returned, with the source's per-request floor; `estimateResponses` is the most `ask` can cost.
+   */
+  responses?(sourceItemId: string, ask: ResponseAsk, budget: Budget): Promise<Metered<PostResponses>>;
+  estimateResponses?(ask: ResponseAsk): CostEstimate;
 
   /**
    * The ONLY function permitted to know this source's field names.

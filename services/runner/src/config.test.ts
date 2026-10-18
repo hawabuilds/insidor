@@ -104,12 +104,12 @@ test('discovery has to be declared, exactly like the heartbeat', () => {
   assert.throws(() => loadRunnerConfig(missing), ConfigError);
 });
 
-test('discovery on with nothing to look for is refused', () => {
-  assert.throws(() => loadRunnerConfig({ ...complete, DISCOVER: 'on' }), ConfigError);
-  assert.throws(
-    () => loadRunnerConfig({ ...complete, DISCOVER: 'on', DISCOVER_TERMS: ' , , ' }),
-    ConfigError,
-  );
+test('★ discovery on needs no terms: the catch-all search is the default, terms are extra', () => {
+  for (const extra of [{}, { DISCOVER_TERMS: '' }, { DISCOVER_TERMS: ' , , ' }]) {
+    const cfg = loadRunnerConfig({ ...complete, DISCOVER: 'on', ...extra });
+    assert.equal(cfg.discovery.kind, 'on');
+    if (cfg.discovery.kind === 'on') assert.deepEqual(cfg.discovery.terms, []);
+  }
 });
 
 test('discovery on parses its terms and trims them', () => {
@@ -234,22 +234,26 @@ test('★ .env.example ships SILENT AND FREE, and the first run costs nothing', 
   assert.equal(cfg.discovery.kind, 'off', '.env.example ships a runner that calls vendors');
 });
 
-test('★ the shipped budget is inside the policy ceiling, and small enough to bind', () => {
-  /* Both halves matter. Above the ceiling it would not boot at all; at the ceiling it
-     would never bind, and a cap that cannot bind is a door frame. The measured worst
-     case for one paid source is $4.31/day, so a shipped value at or below that is one
-     that actually stops something. */
+test('★ the shipped budget is the owner\'s cap, and the lines inside it are what bind', () => {
+  /* The owner's day: $23.25 with a line per supplier, set 2026-10-13 from the measured full-speed
+     cost, then $21, then $21.50 with pictures raised to $1 (before that a $3 starter cap, and a $1 default in .env.example that held discovery
+     to a dollar a day). Above the ceiling it would not boot; at the ceiling it is the owner's
+     number. The lines are brakes, not a pace: each is below the day, so no single supplier can
+     take the whole day. */
   const cfg = loadRunnerConfig(shippedEnv());
-
-  assert.ok(
-    cfg.spend.dailyBudgetUsd <= DEFAULT_POLICY.budget.dailyUsd,
-    'the shipped budget exceeds the policy ceiling and would fail the boot',
-  );
-  assert.ok(cfg.spend.dailyBudgetUsd > 0);
-  assert.ok(
-    cfg.spend.dailyBudgetUsd < 4.31,
-    'the shipped budget is above the measured worst case, so it can never bind',
-  );
+  const B = DEFAULT_POLICY.budget;
+  assert.equal(cfg.spend.dailyBudgetUsd, B.dailyUsd, 'shipped at the owner\'s cap');
+  /* $43.50 from 2026-10-16 18:20 UTC: the two new search lanes and the view readings (the owner's option 1). */
+  assert.equal(B.dailyUsd, 43.5);
+  /* The books' caps sum to $54.50 on 2026-10-16: the readings' $3 as headroom over the measured ~$49 day, and the owner's +$1.50 for the evening re-tune. */
+  assert.equal(B.dailyUsd + B.learningLines.dailyUsd + B.jobLines.dailyUsd, 54.5, "the books' caps");
+  /* actors $2 from 2026-10-14: the owner's +$1 a day for searches every 15 minutes and young re-reads. */
+  /* pictures $4.50 from 2026-10-14: the owner's +$2.50, over the $2.94 they spent the day before. */
+  /* secondVideo $2.50 from 2026-10-16: the short-video source's second vendor (re-reads, creator pages, the feed). */
+  /* posts $14 and video $4.50 from 2026-10-16: the middle lane and the learned-tag lane, as warnings. */
+  assert.deepEqual(B.supplierLines, { posts: 17, judge: 10.5, video: 4.5, actors: 2, embeddings: 4.5, secondVideo: 2.5 });
+  for (const [role, line] of Object.entries(B.supplierLines)) assert.ok(line < B.dailyUsd, `${role}'s line binds before the day does`);
+  assert.ok(!('paceAheadMs' in B), 'the live runner is not paced: the lines are brakes');
 });
 
 test('★ .env.example carries no key, so a copy of it cannot spend even set to live', () => {
@@ -275,4 +279,23 @@ test('★ a judge key with no model fails the boot: there is no default model', 
 test('★ a dry run can price the judge with only a model, and a live run cannot run on one', () => {
   assert.equal(loadRunnerConfig({ ...complete, SPEND: 'dry', JUDGE_MODEL: 'claude-haiku-4-5' }).judge.state, 'priced');
   assert.throws(() => loadRunnerConfig({ ...complete, SPEND: 'live', JUDGE_MODEL: 'claude-haiku-4-5' }), /ANTHROPIC_API_KEY/);
+});
+
+test('★ with the open model configured, a model and no main key boots live: the main judge is simply off', () => {
+  const c = loadRunnerConfig({ ...complete, SPEND: 'live', JUDGE_MODEL: 'claude-haiku-4-5', OPENROUTER_API_KEY: 'sk-or-test' });
+  assert.equal(c.judge.state, 'priced');
+  assert.equal(c.openJudge.state, 'configured');
+});
+
+test('★ RANK is off unless switched on, so an unbuilt stage does not throw every pass', () => {
+  assert.equal(loadRunnerConfig(complete).rank, 'off');
+  assert.equal(loadRunnerConfig({ ...complete, RANK: 'on' }).rank, 'on');
+  assert.equal(loadRunnerConfig({ ...complete, RANK: 'yes' }).rank, 'off');
+});
+
+test('★ OWNER_WALLET keeps only wallet addresses: a "*" copied from the trade allowlist is no owner, not everyone', () => {
+  const owner = 'A1e82D9Lw4irgKMpXRpJbvLw8c7xCCyA42NdcxzKvvdL';
+  assert.deepEqual(loadRunnerConfig({ ...complete, OWNER_WALLET: owner }).ownerWallets, [owner]);
+  assert.deepEqual(loadRunnerConfig({ ...complete, OWNER_WALLET: '*' }).ownerWallets, []);
+  assert.deepEqual(loadRunnerConfig({ ...complete, OWNER_WALLET: `*, ${owner}` }).ownerWallets, [owner]);
 });

@@ -9,8 +9,9 @@
  * ★ THE POOL IS OPENED WITH cfg.databaseUrl, WHICH IS DATABASE_URL_APP AND NOTHING
  * ELSE. See config.ts: the app role has no USAGE on `internal` or `raw` and no
  * SELECT on `public.observation`, so the safety of this service is enforced by
- * Postgres rather than by review. There is no second connection string in this file
- * and there must never be one — the moment this process can also open a service-role
+ * Postgres rather than by review. There is no second credential in this file and
+ * there must never be one (the LISTEN connection's URL is the same app login on the
+ * session pooler, and config.ts refuses anything else) — the moment this process can also open a service-role
  * pool, every guarantee above becomes a claim about code that could be edited, and
  * the leak this whole architecture is arranged to make impossible becomes a leak
  * that is merely unlikely.
@@ -18,9 +19,24 @@
 
 import { Client, Pool } from 'pg';
 
+import { DEFAULT_POLICY } from '@insidor/contracts';
+import { portfolioReader } from '@insidor/chain-portfolio';
+import { dexscreenerProfiles, dexscreenerQuotes, dexscreenerSearch, type CoinProfile } from '@insidor/market-dexscreener';
+import { unclaimedCreatorFees } from '@insidor/venue-solana-pumpfun/curve-trade.ts';
+import { geckoterminal } from '@insidor/market-geckoterminal';
+import { geckoterminalHolders, keyHeaders } from '@insidor/market-geckoterminal/holders.ts';
+import { chainClient, curveProgressOf } from '@insidor/venue-solana-pumpfun';
+
 import { loadReadConfig } from './config.ts';
 import { BOARD_CHANNEL, createNotifier, type ListenSocket } from './listen.ts';
 import { createLogger, errorText } from './log.ts';
+import { createPostSheet } from './post-sheet.ts';
+import { createPrepared, type PreparedAnswers } from './prepared.ts';
+import { handle } from './routes.ts';
+import { createNarrativeLists } from './narrative-sorts.ts';
+import { createSorts } from './post-sorts.ts';
+import { createSearch } from './search.ts';
+import { createWallet } from './wallet.ts';
 import { createReadServer } from './server.ts';
 import { createBoardStream } from './stream.ts';
 
@@ -33,8 +49,30 @@ const log = createLogger();
  * has already failed as far as they are concerned. Better to release the connection
  * than to hold it for an answer nobody is still watching for.
  */
-const POOL_MAX = 5;
+/* Three, not five: the pool sits behind the transaction pooler and a page's reads are short,
+   and every process's pool adds up against the same pooler (store/src/client.ts counts it). */
+const POOL_MAX = 3;
+/**
+ * An unused client is closed after this long. Two minutes, not ten seconds: opening a connection to
+ * the database costs several round trips (TCP, TLS, the login exchange), about half a second from
+ * another continent, and paying that on the first read after every ten quiet seconds was most of a
+ * cold request. Three connections held is the most this pool can ever hold anyway (POOL_MAX).
+ */
+const IDLE_CLIENT_MS = 120_000;
+/** A market data request is abandoned after this long: a person is waiting on the token page. */
+const MARKET_TIMEOUT_MS = 6_000;
+/** A curve account read is kept this long; the page polls, and a curve moves trade by trade. */
+const CURVE_KEEP_MS = 15_000;
+/** A coin's profile (links, day volume) is kept this long: a page polls, and links rarely change. */
+const PROFILE_KEEP_MS = 60_000;
+/** Profiles held at once; past it the oldest-kept go, so a day of opened coins cannot grow the process. */
+const PROFILES_KEPT = 2_000;
 const STATEMENT_TIMEOUT_MS = 5_000;
+/**
+ * Built at boot and kept current from then on (prepared.ts): For You, the board, and the Narratives
+ * tab's first page in its default sort and the next most used, exactly as the phone asks for them.
+ */
+const WARM_URLS = ['/rising/fyp', '/rising/fyp/tick', '/board/default', '/narratives/default/all?sort=new&offset=0', '/narratives/default/all?sort=trending&offset=0'];
 const IDLE_IN_TRANSACTION_TIMEOUT_MS = 30_000;
 
 /**
@@ -54,8 +92,10 @@ const SAFE_CHANNEL = /^[a-z_][a-z0-9_]{0,62}$/;
  * with no error and no event. One `Client`, held for the process lifetime, reopened by the
  * notifier's reconnect loop whenever it dies.
  *
- * It uses cfg.databaseUrl — the SAME app credential as the pool. There is no second
- * connection string in this process and there must never be one; config.ts is the argument.
+ * It uses cfg.listenUrl — the SAME app credential as the pool, on the session pooler,
+ * because the pool may be on the transaction pooler where a LISTEN silently does nothing.
+ * There is no second credential in this process and there must never be one; config.ts
+ * refuses a listen URL with a different login, and is the argument.
  */
 function pgListenSocket(connectionString: string): ListenSocket {
   const client = new Client({
@@ -114,6 +154,7 @@ async function main(): Promise<void> {
     max: POOL_MAX,
     statement_timeout: STATEMENT_TIMEOUT_MS,
     idle_in_transaction_session_timeout: IDLE_IN_TRANSACTION_TIMEOUT_MS,
+    idleTimeoutMillis: IDLE_CLIENT_MS,
     keepAlive: true,
   });
 
@@ -133,21 +174,121 @@ async function main(): Promise<void> {
      socket, the database going away is an outage that every attached browser has to be told
      about — and the telling is what makes a dead board look different from a quiet one. */
   const stream = createBoardStream(deps);
+  /* Made below, once every route's dependency exists; a frame announced before then has nothing kept to rebuild. */
+  let kept: PreparedAnswers | null = null;
   const notifier = createNotifier({
-    open: () => pgListenSocket(cfg.databaseUrl),
+    open: () => pgListenSocket(cfg.listenUrl),
     log,
     /* The tick is not used to decide anything: the frame is re-read from the table through
        the same statements the polled route uses. Acting on a number from a payload anyone
        can forge is the one thing this must not do. */
-    onFrame: (viewId) => stream.publish(viewId),
+    onFrame: (viewId) => {
+      stream.publish(viewId);
+      kept?.changed();
+    },
     onListening: () => stream.linkUp(),
     onLost: () => stream.linkDown(),
   });
 
-  const server = createReadServer({ ...deps, allowedOrigins: cfg.allowedOrigins, stream });
+  /* A coin's market data, read when a token page opens (market.ts). The curve reader needs an
+     RPC; without one, curve progress is a dash. Each curve read is kept fifteen seconds. */
+  const chain = cfg.rpcUrl === null ? null : chainClient({ launchpadBaseUrl: '', rpcUrl: cfg.rpcUrl, fetch: globalThis.fetch });
+  const curves = new Map<string, { at: number; progress: number | null }>();
+  const marketData = geckoterminal({
+    plan: cfg.marketData.plan,
+    ...(cfg.marketData.apiKey === null ? {} : { apiKey: cfg.marketData.apiKey }),
+    baseUrl: cfg.marketData.baseUrl,
+    fetch: globalThis.fetch,
+    timeoutMs: MARKET_TIMEOUT_MS,
+    now: Date.now,
+  });
+  const market = {
+    market: marketData,
+    curveProgress:
+      chain === null
+        ? null
+        : async (address: string) => {
+            const kept = curves.get(address);
+            if (kept !== undefined && Date.now() - kept.at < CURVE_KEEP_MS) return kept.progress;
+            const account = await chain.curveAccount(address);
+            const progress = account === null ? null : curveProgressOf(account);
+            curves.set(address, { at: Date.now(), progress });
+            return progress;
+          },
+  };
+
+  /* The Search tab: our own rows plus two market data sources, searched live (search.ts). */
+  const search = createSearch({
+    ...deps,
+    policy: DEFAULT_POLICY.search,
+    sources: [
+      { name: 'dexscreener', source: dexscreenerSearch({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }) },
+      { name: 'geckoterminal', source: marketData },
+    ],
+    curveProgress: market.curveProgress,
+    images: chain === null ? null : (mints) => chain.imageUris(mints),
+    market: marketData,
+    now: Date.now,
+  });
+
+  /* The Portfolio tab: public chain data for a wallet, read-only, no key (wallet.ts). */
+  const rpcUrl = cfg.rpcUrl;
+  const wallet = createWallet({
+    ...deps,
+    policy: DEFAULT_POLICY.wallet,
+    reader: rpcUrl === null ? null : portfolioReader({ rpcUrl, parseUrl: cfg.parseUrl, fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }),
+    quotes: dexscreenerQuotes({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }),
+    images: chain === null ? null : (mints) => chain.imageUris(mints),
+    creatorFees: rpcUrl === null ? null : (creator) => unclaimedCreatorFees(rpcUrl, creator),
+    now: Date.now,
+  });
+
+  /* The token page's Info tab and link buttons (coin-about.ts): the market source's profile of the
+     coin, kept a minute per coin, and the holder count, on its own small budget. */
+  const profiles = dexscreenerProfiles({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS });
+  const keptProfiles = new Map<string, { at: number; profile: CoinProfile | null }>();
+  const holders = geckoterminalHolders({
+    baseUrl: cfg.marketData.baseUrl,
+    headers: keyHeaders(cfg.marketData.plan, cfg.marketData.apiKey),
+    fetch: globalThis.fetch,
+    timeoutMs: MARKET_TIMEOUT_MS,
+    now: Date.now,
+  });
+  const about = {
+    profile: async (address: string) => {
+      const kept = keptProfiles.get(address);
+      if (kept !== undefined && Date.now() - kept.at < PROFILE_KEEP_MS) return kept.profile;
+      const profile = (await profiles.profiles([address])).get(address) ?? null;
+      if (keptProfiles.size >= PROFILES_KEPT) keptProfiles.delete(keptProfiles.keys().next().value ?? '');
+      keptProfiles.set(address, { at: Date.now(), profile });
+      return profile;
+    },
+    holders: (address: string) => holders.holders(address),
+  };
+
+  /* The phone's post sheet (post-sheet.ts): the post, its author and its coins by market cap,
+     priced by the same keyless token read the Portfolio tab uses, kept a minute per post. */
+  const postSheet = createPostSheet({
+    ...deps,
+    quotes: dexscreenerQuotes({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }),
+    images: chain === null ? null : (mints) => chain.imageUris(mints),
+    keepMs: DEFAULT_POLICY.search.keepMs,
+    now: Date.now,
+  });
+
+  const routeDeps = { ...deps, market, search, wallet, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists() };
+  /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
+     request runs, so a kept reply and a live one say the same thing. The notifier above tells it
+     when a board frame lands. */
+  const prepared = createPrepared({ db: deps.db, log, build: (url) => handle('GET', url, routeDeps, '') });
+  kept = prepared;
+  const server = createReadServer({ ...routeDeps, allowedOrigins: cfg.allowedOrigins, stream, prepared });
 
   server.listen(cfg.port, () => log.info('listening', { port: cfg.port, origins: cfg.allowedOrigins }));
   notifier.start();
+  prepared.start();
+  /* The first screens of the app, built at boot so the first phone after a deploy does not wait. */
+  prepared.warm(WARM_URLS);
 
   const stop = async (signal: string): Promise<void> => {
     log.info('shutting down', { signal, streams: stream.size() });
@@ -155,6 +296,7 @@ async function main(): Promise<void> {
        `server.close()` ahead of this would wait for connections that are designed not to
        end and the process would hang until the platform killed it. */
     stream.close();
+    prepared.close();
     await notifier.close();
     server.close();
     await pool.end();

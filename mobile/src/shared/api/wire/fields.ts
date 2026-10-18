@@ -57,10 +57,69 @@ export const STORY_FIELDS = [
   'spark',
   'momentum',
   'firstSeenAt',
+  'earliestPost',
   'coins',
   'evidence',
+  'stage',
   'discussion',
   'provenance',
+  /* Views the narrative gained over about the last hour, when the projector sends it (the Narratives tab's order). */
+  'viewsGained1h',
+  /* The page's own sums (services/project): views across its posts, the day's total every ten minutes, its posts and when we found it. */
+  'viewsGained1hPosts',
+  'viewsTotal',
+  'viewsTotalPosts',
+  'viewsGained',
+  'postViews',
+  /* The page's "All" line, and the tab's orders per window (services/project narrative-trend.ts). */
+  'viewsGainedAll',
+  'inWindow',
+  'topCoin',
+  'postIds',
+  'postCount',
+  'foundAt',
+  /* No post in 48 hours (services/project narrative-frame.ts): out of Trending, still everywhere else. */
+  'dead',
+  'lastPostAt',
+  /* The tab's Trending and Most viewed Today and Week (services/project narrative-frame.ts). */
+  'viewsPerMinute',
+  'viewsGainedDay',
+  'viewsGainedWeek',
+] as const;
+
+/** A single post on the For You or Popular feed. See wire/rising.ts. */
+export const RISING_POST_FIELDS = [
+  'id',
+  'sourceLabel',
+  'authorLabel',
+  'permalink',
+  'excerpt',
+  'thumbUrl',
+  'thumbIsVideo',
+  'postedAt',
+  'reach',
+  'readAt',
+  'spark',
+  'storyId',
+  'coins',
+  'runningOlder',
+  'authorPictureUrl',
+  'authorPictureFile',
+  'translation',
+  /* The real narrative the post is part of (services/read story-tags.ts): For You's narrative tag. */
+  'inStory',
+] as const;
+
+/** An older coin trading since a post (`RisingPost.runningOlder`): facts, and an address to open. */
+export const OLDER_COIN_FIELDS = [
+  'address',
+  'name',
+  'ticker',
+  'launchedAt',
+  'hourBeforeUsd',
+  'peakHourUsd',
+  'priceChangeSincePost',
+  'readAt',
 ] as const;
 
 export const COIN_FIELDS = [
@@ -77,6 +136,7 @@ export const COIN_FIELDS = [
   'liquidityUsd',
   'priceChange24h',
   'tradable',
+  'origin',
 ] as const;
 
 /**

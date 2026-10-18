@@ -54,7 +54,7 @@
  * exactly what an edge is for.
  */
 
-import type { Counter, CounterSet, Fingerprint, Item, MediaRef, Millis } from '@insidor/contracts';
+import type { Author, Counter, CounterSet, Fingerprint, Item, MediaRef, Millis } from '@insidor/contracts';
 import { authorKey, itemId } from '@insidor/contracts/ids.ts';
 import { arr, bool, num, rec, secondsToMillis, shingles, str } from '@insidor/vendor-kit';
 import type { Rec } from '@insidor/vendor-kit';
@@ -445,7 +445,9 @@ function fingerprints(text: string): readonly Fingerprint[] {
   for (const key of shingles(text)) {
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ kind: 'textShingle', key, bits: 64 });
+    // Phrases, not a hash: the runner folds them into one SimHash (core/group/text-carrier.ts)
+    // before storing, because the hash's weights come from a corpus no adapter can see.
+    out.push({ kind: 'textShingle', key });
   }
   return out;
 }
@@ -497,6 +499,7 @@ export function toItem(raw: unknown, at: Millis): Item {
     itemId: id,
     source: SOURCE,
     sourceItemId: fullname,
+    origin: 'observed',
     authorKey: authorKey(SOURCE, stableAuthorId(r)),
 
     // Unix SECONDS on this source, milliseconds in our vocabulary. Null rather
@@ -527,5 +530,23 @@ export function toItem(raw: unknown, at: Millis): Item {
     formatIds: [],
 
     rawRef: rawRefFor(community, fullname),
+  };
+}
+
+/**
+ * The account behind one post. On this source the username is both the stable id and the
+ * handle (see `stableAuthorId`), so the two fields carry the same string. A deleted or
+ * unnamed account has no row: the shared unknown sentinel is not anybody's handle.
+ */
+export function toAuthor(raw: unknown, at: Millis): Author | null {
+  const id = stableAuthorId(rec(raw));
+  if (id === UNKNOWN_AUTHOR) return null;
+  return {
+    authorKey: authorKey(SOURCE, id),
+    source: SOURCE,
+    firstSeenAt: at,
+    handle: id,
+    audience: null,
+    rosterTier: null,
   };
 }

@@ -12,7 +12,21 @@
  * amount of prop-drilling can produce a buy panel from it: there is nothing to buy with.
  */
 
-import type { Delta, Instant, Measured } from '../../format/measure.ts';
+import type { Delta, Instant, Measured, PendingReason } from '../../format/measure.ts';
+
+/**
+ * Where a coin came from, said only with how we know it. `afterLaunch` is the post that went
+ * viral AFTER the coin existed — shown as "Went viral after launch", never as the origin.
+ * `offset` is the post's time minus the coin's launch: negative before, positive after.
+ * `unknown` is a dash with its reason: not checked, or nothing confident — never "no origin".
+ */
+export type CoinOrigin =
+  | { readonly kind: 'unknown'; readonly pending: PendingReason }
+  | {
+      readonly kind: 'linkedByCreator' | 'matchedByInsidor' | 'foundByTeam' | 'influencer' | 'afterLaunch';
+      readonly post: { readonly authorLabel: string; readonly permalink: string | null; readonly postedAt: Instant };
+      readonly offset: Measured;
+    };
 
 /** What the market says the cap is measured against. The venue tells us; we never guess. */
 export type MarketCapBasis = 'fully-diluted' | 'circulating';
@@ -63,6 +77,8 @@ export interface Coin {
    * is not tradable renders its market numbers and no buy affordance.
    */
   readonly tradable: boolean;
+  /** Where the coin came from, with how we know. See `CoinOrigin`. */
+  readonly origin: CoinOrigin;
 }
 
 /**
@@ -76,6 +92,12 @@ export interface Coin {
 export type CoinLink =
   /** Nothing minted from this story yet. The user can be the one to mint it. */
   | { readonly kind: 'none' }
+  /**
+   * No coin found yet, and the story's name has not been searched for one. A dash, with no
+   * button: "no coin yet" would be a claim we have not checked, and Create would invite minting
+   * a name that may already be taken.
+   */
+  | { readonly kind: 'pending' }
   /**
    * Coins claiming this story exist; none of them is confidently the one. NO coin is
    * exposed here, and the number is a fact rather than our arithmetic: it counts coins

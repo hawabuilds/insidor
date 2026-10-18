@@ -21,6 +21,7 @@
  * the ingredients, and what it leaves behind is the finished answer.
  */
 
+import type { OriginStatus } from '@insidor/contracts/origin.ts';
 import { DEFAULT_POLICY, OBSERVED_ASSET_ORIGINS } from '@insidor/contracts';
 import type {
   CensorReason,
@@ -35,12 +36,15 @@ import type {
 import { coinOriginsVisibleTo } from '@insidor/contracts/story.ts';
 import type { MatchEvidence, StoryOrigin } from '@insidor/contracts/story.ts';
 import type { Db } from '@insidor/store';
+import type { PostCoinCalls } from '@insidor/core';
+import { loadCoinCalls } from './owner-calls.ts';
 
-import { coinCandidates, corpusStats } from './coins.ts';
+import { coinCandidates, corpusStats, holdSearchFound, orderedOnly } from './coins.ts';
 import type { CorpusStats } from './coins.ts';
 import { permalinkFor } from './permalinks.ts';
 import type {
   CoinFacts,
+  CoinOriginFacts,
   CoinMarket,
   LaunchFacts,
   MarketNumber,
@@ -60,9 +64,10 @@ import type {
   WirePair,
   WirePairHead,
   WireSourceHealth,
+  WireInstant,
   WireStory,
 } from './wire.ts';
-import { coinWindow } from './window.ts';
+import { coinWindow, windowIsOrdered } from './window.ts';
 import type { CoinWindow, StoryClocks } from './window.ts';
 
 /* ── the frame ────────────────────────────────────────────────────────── */
@@ -117,14 +122,14 @@ interface StoryRow {
 }
 
 /**
- * Stories still open, newest activity first.
+ * Promoted stories still open, newest activity first.
  *
- * `state in ('candidate','promoted')` and not the tighter `state = 'promoted'` alone,
- * because the promote stage does not run yet and the tighter clause would render an
- * empty board on every database that exists today. That is a TEMPORARY widening and it
- * belongs on the same list as order.ts: when promotion is live this clause narrows to
- * promoted rows only, because promotion is precisely the decision about what downstream
- * — including this board — is allowed to look at.
+ * `state = 'promoted'` and nothing wider. This used to read `state in ('candidate',
+ * 'promoted')` because nothing promoted a story and the tighter clause would have rendered
+ * an empty board. GROUP now promotes, so the widening is gone: a candidate is a single post,
+ * or several from one account, and promotion is precisely the decision about what
+ * downstream — including this board — is allowed to look at. The seeded stories are written
+ * promoted, so the sample board is unchanged.
  *
  * `merged_into is null` is not temporary. A merged story points at the story it was
  * folded into; showing both would put the same moment on the board twice.
@@ -135,7 +140,7 @@ async function loadStories(db: Db, sinceMs: Millis, limit: number): Promise<read
             member_count, distinct_authors, distinct_sources
        from public.story
       where merged_into is null
-        and state in ('candidate', 'promoted')
+        and state = 'promoted'
         and last_member_at >= $1
       order by last_member_at desc
       limit $2`,
@@ -167,6 +172,10 @@ interface MemberRow {
   evidence_kind: MatchEvidence['kind'];
   carrier_kind: string | null;
   lineage_via: string | null;
+  /** The post a lineage join points at — what proves a post was quoted by a later one. */
+  lineage_to_item: string | null;
+  /** Which space a representation join was read in: the image space means the same picture, edited. */
+  representation_space: string | null;
 }
 
 /**
@@ -199,7 +208,7 @@ async function loadMembers(db: Db, storyIds: readonly string[]): Promise<readonl
     `select m.story_id, m.item_id, i.source, i.source_item_id, i.posted_at, i.first_seen_at,
             i.body, i.media,
             a.handle, a.display_name, a.source_author_id,
-            m.evidence_kind, m.carrier_kind, m.lineage_via
+            m.evidence_kind, m.carrier_kind, m.lineage_via, m.lineage_to_item, m.representation_space
        from public.story_member m
        join public.item i using (item_id)
        join public.author a on a.author_key = i.author_key
@@ -218,6 +227,7 @@ interface ObservationRow {
   rate_over_ms: number | null;
   rate_level: number | null;
   rate_last_level: number | null;
+  value: number | string | null;
 }
 
 /**
@@ -233,7 +243,7 @@ interface ObservationRow {
  * reason is set, so the two states arrive distinguishable and the mapping below keeps
  * them that way.
  */
-async function loadReach(
+export async function loadReach(
   db: Db,
   itemIds: readonly string[],
   sinceMs: Millis,
@@ -243,7 +253,7 @@ async function loadReach(
 
   const rows = await db.query<ObservationRow>(
     `select item_id, captured_at, fidelity_kind,
-            rate_per_min, censored, rate_over_ms, rate_level, rate_last_level
+            rate_per_min, censored, rate_over_ms, rate_level, rate_last_level, value
        from public.observation
       where item_id = any($1::text[])
         and kind = 'reach'
@@ -258,6 +268,7 @@ async function loadReach(
       atMs: toMillis(row.captured_at),
       fidelity: row.fidelity_kind,
       rate: toRate(row),
+      count: row.fidelity_kind === 'absent' || row.value === null ? null : Number(row.value),
     });
     byItem.set(row.item_id, series);
   }
@@ -400,6 +411,8 @@ interface AssetRow {
   name: string | null;
   image_uri: string | null;
   minted_at: Date | string | null;
+  /** How the row came to exist: `backfill` is a coin found by search, held to proof (coins.ts). */
+  origin?: string;
 }
 
 /**
@@ -579,14 +592,14 @@ async function loadCoinsForOrigin(
 
   return db.query<AssetRow>(
     `select w.story_id,
-            c.asset_key, c.address, c.venue_id, c.symbol, c.name, c.image_uri, c.minted_at
+            c.asset_key, c.address, c.venue_id, c.symbol, c.name, c.image_uri, c.minted_at, c.origin
        from unnest($1::text[], $2::timestamptz[], $3::timestamptz[], $4::timestamptz[])
               as w(story_id, anchor_at, from_at, to_at)
        cross join lateral (
          select a.asset_key, a.address, a.venue_id,
                 left(a.symbol, $6::int) as symbol,
                 left(a.name, $6::int)   as name,
-                a.image_uri, a.minted_at
+                a.image_uri, a.minted_at, a.origin
            from public.asset a
           where a.origin = any($7::text[])
             and (a.minted_at is null
@@ -747,10 +760,24 @@ function corpusFor(
   return corpus;
 }
 
-/** The retrieved coins, bucketed by story, each carrying whatever reading we hold. */
+/** Pure: each story's coins the owner called wrong on one of its posts. */
+export function storyWrongCoins(members: readonly { readonly story_id: string; readonly item_id: string }[], calls: ReadonlyMap<string, PostCoinCalls>): ReadonlyMap<string, ReadonlySet<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const m of members) {
+    const wrong = calls.get(m.item_id)?.wrong;
+    if (wrong === undefined || wrong.size === 0) continue;
+    const set = out.get(m.story_id) ?? new Set<string>();
+    for (const a of wrong.keys()) set.add(a);
+    out.set(m.story_id, set);
+  }
+  return out;
+}
+
+/** The retrieved coins, bucketed by story, each carrying whatever reading and origin we hold. */
 function coinsByStory(
   rows: readonly AssetRow[],
   markets: ReadonlyMap<string, CoinMarket>,
+  origins: ReadonlyMap<string, CoinOriginFacts> = new Map(),
 ): ReadonlyMap<string, readonly CoinFacts[]> {
   const byStory = new Map<string, CoinFacts[]>();
   for (const row of rows) {
@@ -759,10 +786,58 @@ function coinsByStory(
        public.market_reading has not been read, which is OUR state; an empty reading
        would say the venue answered and had nothing, which is the world's. Those are
        different sentences and projectCoin gives them different reasons. */
-    bucket.push(toCoinFacts(row, markets.get(row.asset_key) ?? null));
+    bucket.push({ ...toCoinFacts(row, markets.get(row.asset_key) ?? null), origin: origins.get(row.asset_key) ?? null, foundBySearch: row.origin === 'backfill' });
     byStory.set(row.story_id, bucket);
   }
   return byStory;
+}
+
+/** The stories whose names have been searched for coins at least once. */
+async function loadLookedUp(db: Db, storyIds: readonly string[]): Promise<ReadonlySet<string>> {
+  if (storyIds.length === 0) return new Set();
+  const rows = await db.query<{ subject_id: string }>(
+    `select subject_id from internal.coin_lookup where subject_kind = 'story' and subject_id = any($1::text[])`,
+    [[...storyIds]],
+  );
+  return new Set(rows.map((r) => r.subject_id));
+}
+
+/* ── where a coin came from ───────────────────────────────────────────── */
+
+/**
+ * Each coin's origin status (internal.coin_origin) and the post it is about, as a display
+ * handle and a link built from what we hold. The status's reason is NOT selected: it is our
+ * reasoning, and a column not in the result set cannot reach a payload. A coin with no row
+ * is absent — not checked — and projects as a dash, never as "no origin".
+ */
+async function loadCoinOrigins(db: Db, assetKeys: readonly string[]): Promise<ReadonlyMap<string, CoinOriginFacts>> {
+  const out = new Map<string, CoinOriginFacts>();
+  if (assetKeys.length === 0) return out;
+  const rows = await db.query<{
+    asset_key: string; status: OriginStatus; post_item_id: string | null; post_offset_ms: string | number | null;
+    source: string | null; source_item_id: string | null; posted_at: Date | string | null; handle: string | null;
+  }>(
+    `select o.asset_key, o.status, o.post_item_id, o.post_offset_ms, i.source, i.source_item_id, i.posted_at, a.handle
+       from internal.coin_origin o
+       left join public.item i on i.item_id = o.post_item_id
+       left join public.author a on a.author_key = i.author_key
+      where o.asset_key = any($1::text[])`,
+    [[...assetKeys]],
+  );
+  for (const r of rows) {
+    const handle = (r.handle ?? '').trim();
+    out.set(r.asset_key, {
+      status: r.status,
+      postItemId: r.post_item_id,
+      post: r.source === null ? null : {
+        authorLabel: handle === '' ? r.source : handle.startsWith('@') ? handle : `@${handle}`,
+        permalink: permalinkFor(r.source, r.handle, r.source_item_id),
+        postedAt: r.posted_at === null ? null : toMillis(r.posted_at),
+      },
+      postOffsetMs: r.post_offset_ms === null ? null : Number(r.post_offset_ms),
+    });
+  }
+  return out;
 }
 
 /* ── the market, which is a reading and not a property ────────────────── */
@@ -1054,9 +1129,12 @@ function toRelation(row: MemberRow): MemberRelation {
       return {
         kind: 'lineage',
         via: row.lineage_via === 'rebroadcast' ? 'rebroadcast' : 'reproduction',
+        toItem: row.lineage_to_item,
       };
     case 'representation':
-      return { kind: 'representation' };
+      return row.representation_space === DEFAULT_POLICY.group.image.space ? { kind: 'picture' } : { kind: 'representation' };
+    case 'nameImage':
+      return { kind: 'nameImage' };
     case 'adjudicated':
       return { kind: 'adjudicated' };
     case 'seed':
@@ -1074,22 +1152,53 @@ function isFingerprintKind(value: string | null): value is FingerprintKind {
 }
 
 /**
- * The first image attached to a post, if it has one.
+ * The picture to show for a post, and whether that picture is a video's preview.
+ *
+ * ★ A VIDEO'S PREVIEW IS A PICTURE TOO. Platforms spell "a still of a video" three ways (the
+ * judge's `frameUriFor` says the same): X sends `video` whose uri IS the preview image (on
+ * pbs.twimg.com), TikTok sends the cover as an `image` that carries a duration, and Reddit sends
+ * `video` whose uri is the video file, with its preview stills as separate `image` entries. So:
+ * a plain `image` first; failing that, a `video` whose uri is not a video file. Reading only
+ * `image`, as this did before, dropped every X video's preview and showed the empty-picture tile
+ * on a post that has a perfectly good picture.
+ *
+ * `isVideo` is a fact about the post — it has a video — and is what draws the play icon. It is
+ * true when any entry is a `video`, or an `image` with a duration (a cover).
  *
  * `media` is jsonb written from MediaRef[], and it is read defensively rather than
  * asserted: everything in it came from a source, and a shape assertion over a source's
  * payload is trusting the source to have sent what we hoped for.
  */
-function firstImageUri(media: unknown): string | null {
+export interface PostPicture {
+  readonly uri: string;
+  readonly isVideo: boolean;
+}
+
+/** A uri that is the video itself rather than a still of it: an `<img>` cannot show it. */
+const VIDEO_FILE = /\.(mp4|m3u8|mpd|mov|webm)(?:$|[?#])/i;
+
+export function pictureOf(media: unknown): PostPicture | null {
   if (!Array.isArray(media)) return null;
-  for (const entry of media) {
-    if (typeof entry !== 'object' || entry === null) continue;
-    const record = entry as Record<string, unknown>;
-    if (record['kind'] !== 'image') continue;
-    const uri = record['uri'];
-    if (typeof uri === 'string' && uri.trim() !== '') return uri;
+  const entries = media.filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null);
+  const uriOf = (e: Record<string, unknown>): string | null => {
+    const uri = e['uri'];
+    return typeof uri === 'string' && uri.trim() !== '' ? uri : null;
+  };
+  const isVideo = entries.some((e) => e['kind'] === 'video' || (e['kind'] === 'image' && typeof e['durationMs'] === 'number'));
+  for (const e of entries) {
+    const uri = e['kind'] === 'image' ? uriOf(e) : null;
+    if (uri !== null) return { uri, isVideo };
+  }
+  for (const e of entries) {
+    const uri = e['kind'] === 'video' ? uriOf(e) : null;
+    if (uri !== null && !VIDEO_FILE.test(uri)) return { uri, isVideo };
   }
   return null;
+}
+
+/** The picture's uri alone, for the surfaces that draw no play icon (a narrative's members). */
+export function firstImageUri(media: unknown): string | null {
+  return pictureOf(media)?.uri ?? null;
 }
 
 /**
@@ -1119,6 +1228,8 @@ function toStoryFacts(
   coins: readonly CoinFacts[],
   corpus: CorpusStats,
   wasOnPreviousBoard: boolean,
+  windowOrdered: boolean,
+  coinsLookedUp = true,
 ): StoryFacts {
   const memberFacts: MemberFacts[] = members.map((row) => ({
     itemId: row.item_id,
@@ -1141,7 +1252,8 @@ function toStoryFacts(
     distinctAuthors: story.distinct_authors,
     distinctSources: story.distinct_sources,
     members: memberFacts,
-    coins: coinCandidates(spans, coins, corpus),
+    coins: holdSearchFound(orderedOnly(coinCandidates(spans, coins, corpus), windowOrdered), new Set(members.map((m) => m.item_id))),
+    coinsLookedUp,
     wasOnPreviousBoard,
   };
 }
@@ -1293,13 +1405,22 @@ export async function loadStoryFacts(db: Db, window: LoadWindow): Promise<StoryL
   const storyOrigins = new Map<string, StoryOrigin>(
     storyRows.map((row) => [row.story_id, row.origin]),
   );
-  const coinRows = await loadCoinsInWindow(db, coinWindows, storyOrigins);
+  /* ★ THE OWNER'S "WRONG COIN", LIVE (2026-10-14): a coin the owner called wrong on any post of a
+     story is not that story's coin, whatever its name and window say (owner-calls.ts). One more
+     round trip, over the members already read. */
+  const wrongByStory = storyWrongCoins(memberRows, await loadCoinCalls(db, [...new Set(memberRows.map((row) => row.item_id))]));
+  const coinRows = (await loadCoinsInWindow(db, coinWindows, storyOrigins)).filter((row) => wrongByStory.get(row.story_id)?.has(row.address) !== true);
   const corpora = await loadCorpusStats(db, new Set(storyOrigins.values()));
   /* Deduplicated: one coin can be in several stories' windows, and asking for its
      reading once per story would multiply the largest statement here by the number of
      rows on the board for no new information. */
-  const markets = await loadMarketReadings(db, [...new Set(coinRows.map((row) => row.asset_key))]);
-  const coins = coinsByStory(coinRows, markets);
+  const coinKeys = [...new Set(coinRows.map((row) => row.asset_key))];
+  const markets = await loadMarketReadings(db, coinKeys);
+  const coins = coinsByStory(coinRows, markets, await loadCoinOrigins(db, coinKeys));
+  /* Which stories' names have been searched for coins (internal.coin_lookup). An observed story
+     not yet searched projects a dash where "no coin" would be; a seeded one is never searched,
+     so it keeps its own answer. */
+  const lookedUp = await loadLookedUp(db, storyIds);
 
   const byStory = new Map<string, MemberRow[]>();
   for (const row of memberRows) {
@@ -1307,6 +1428,10 @@ export async function loadStoryFacts(db: Db, window: LoadWindow): Promise<StoryL
     bucket.push(row);
     byStory.set(row.story_id, bucket);
   }
+
+  /* The stories whose window starts at or after their first post. Only these may link a coin
+     with confidence — see `orderedOnly`. */
+  const ordered = new Set([...coinWindows].filter(([, w]) => windowIsOrdered(w)).map(([id]) => id));
 
   return {
     stories: storyRows.map((row) =>
@@ -1318,6 +1443,8 @@ export async function loadStoryFacts(db: Db, window: LoadWindow): Promise<StoryL
         coins.get(row.story_id) ?? [],
         corpusFor(corpora, row.origin),
         window.previousBoard.has(row.story_id),
+        ordered.has(row.story_id),
+        row.origin !== 'observed' || lookedUp.has(row.story_id),
       ),
     ),
     coinWindows,
@@ -1556,15 +1683,32 @@ export async function writeBoard(
  * remove.
  */
 export async function writeStories(db: Db, pages: readonly WireStory[]): Promise<number> {
+  /* ★ 0106: the page's own facts copied beside it, in the same statement, for the All time list's order. */
+  const [has] = pages.length === 0 ? [] : await db.query<{ ok: boolean }>(
+    `select exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'story_view' and column_name = 'views_total') as ok`,
+  );
   let written = 0;
   for (const page of pages) {
-    await db.query(
-      `insert into public.story_view (story_id, payload, projected_at)
-       values ($1, $2::jsonb, now())
-       on conflict (story_id) do update
-         set payload = excluded.payload, projected_at = excluded.projected_at`,
-      [page.id, JSON.stringify(page)],
-    );
+    if (has?.ok === true) {
+      const at = (x: WireInstant | undefined) => (x === undefined || x.at === null ? null : new Date(x.at).toISOString());
+      const views = page.viewsTotal === undefined || page.viewsTotal.v === null ? null : Math.round(page.viewsTotal.v);
+      await db.query(
+        `insert into public.story_view (story_id, payload, projected_at, found_at, views_total, newest_post_at, dead)
+         values ($1, $2::jsonb, now(), $3, $4, $5, $6)
+         on conflict (story_id) do update
+           set payload = excluded.payload, projected_at = excluded.projected_at, found_at = excluded.found_at,
+               views_total = excluded.views_total, newest_post_at = excluded.newest_post_at, dead = excluded.dead`,
+        [page.id, JSON.stringify(page), at(page.foundAt), views, at(page.lastPostAt), page.dead ?? null],
+      );
+    } else {
+      await db.query(
+        `insert into public.story_view (story_id, payload, projected_at)
+         values ($1, $2::jsonb, now())
+         on conflict (story_id) do update
+           set payload = excluded.payload, projected_at = excluded.projected_at`,
+        [page.id, JSON.stringify(page)],
+      );
+    }
     written += 1;
   }
   return written;
@@ -2060,4 +2204,29 @@ export async function writeSources(
     [viewId, tick, JSON.stringify(sources)],
   );
   return sources.length;
+}
+
+/**
+ * The coins a feed post's own match names, by address, as the board's coins are loaded: the
+ * asset row, its newest market reading and its origin. Observed origins only (OBSERVED_ORIGINS):
+ * a post asserts a live coin, so a fixture can never be one. A coin we do not hold is absent.
+ * Used by post-match.ts; a separate reader because the board's is per story and time-windowed.
+ */
+export async function loadCoinFactsByAddress(db: Db, addresses: readonly string[]): Promise<ReadonlyMap<string, CoinFacts>> {
+  const out = new Map<string, CoinFacts>();
+  if (addresses.length === 0) return out;
+  const rows = await db.query<AssetRow>(
+    `select '' as story_id, a.asset_key, a.address, a.venue_id,
+            left(a.symbol, $2::int) as symbol, left(a.name, $2::int) as name, a.image_uri, a.minted_at, a.origin
+       from public.asset a
+      where a.address = any($1::text[]) and a.origin = any($3::text[])`,
+    [[...addresses], TRANSPORT_TEXT_CAP, OBSERVED_ORIGINS],
+  );
+  const keys = rows.map((r) => r.asset_key);
+  const markets = await loadMarketReadings(db, keys);
+  const origins = await loadCoinOrigins(db, keys);
+  for (const row of rows) {
+    out.set(row.address, { ...toCoinFacts(row, markets.get(row.asset_key) ?? null), origin: origins.get(row.asset_key) ?? null, foundBySearch: row.origin === 'backfill' });
+  }
+  return out;
 }

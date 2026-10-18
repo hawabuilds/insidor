@@ -38,7 +38,7 @@ import type { Rendered } from '../../shared/format/rendered.ts';
 import { Delta, Num, Sparkline, Thumb } from '../../shared/ui/index.ts';
 import { Coins } from './Coins.tsx';
 import { Discussion } from './Discussion.tsx';
-import { EvidenceList } from './Evidence.tsx';
+import { EarliestPost, EvidenceList } from './Evidence.tsx';
 import { storyNotice } from './story-provenance.ts';
 import styles from './story.module.css';
 
@@ -79,6 +79,8 @@ function coinFigure(coins: CoinLink, read: (coin: Coin) => Measured): Measured {
       return read(coins.coin);
     case 'none':
       return pending('not_minted');
+    case 'pending':
+      return pending('not_read_yet');
     case 'unsure':
     case 'several':
       return pending('not_reported');
@@ -120,6 +122,7 @@ function marketNote(coins: CoinLink, figures: readonly Measured[]): string | nul
   switch (coins.kind) {
     /* The cells already read "— no coin yet". Glossing that would be noise. */
     case 'none':
+    case 'pending':
       return null;
     case 'unsure':
       return 'no price here: we are not naming a coin for this story, so there is no figure that would be ours to report';
@@ -168,6 +171,8 @@ function CoinChip({ coins }: { coins: CoinLink }) {
       return <span className={`${styles['chip']} ${styles['chipNone']}`}>no coin settled</span>;
     case 'none':
       return <span className={`${styles['chip']} ${styles['chipNone']}`}>no coin yet</span>;
+    case 'pending':
+      return <span className={`${styles['chip']} ${styles['chipNone']}`}>—</span>;
   }
 }
 
@@ -188,7 +193,12 @@ export function Story({ storyId, onBuy, isWatched, onToggleWatch }: StoryProps) 
       .then((story) => setLoad({ kind: 'ready', story }))
       .catch((e: unknown) => {
         if (ac.signal.aborted) return;
-        setLoad({ kind: 'failed', message: e instanceof Error ? e.message : 'could not load' });
+        /* ★ A FAILED READ IS SAID AS ONE, never filled in with an invented page. The
+           transport's own message rides along as the reason, so "it does not hold this
+           story" and "it did not answer" stay distinguishable without this component
+           branching on a status code. */
+        const why = e instanceof Error ? e.message : 'no answer';
+        setLoad({ kind: 'failed', message: `Couldn’t read this story (${why}). Reopen the page to try again.` });
       });
     return () => ac.abort();
   }, [storyId]);
@@ -377,7 +387,10 @@ export function Story({ storyId, onBuy, isWatched, onToggleWatch }: StoryProps) 
 
           <div className={styles['tpTabbody']}>
             {tab === 'evidence' ? (
-              <EvidenceList items={story.evidence} now={now} />
+              <>
+                <EarliestPost post={story.earliestPost} now={now} />
+                <EvidenceList items={story.evidence} now={now} />
+              </>
             ) : (
               <Discussion posts={story.discussion} now={now} />
             )}

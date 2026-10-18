@@ -28,7 +28,7 @@ import type { StoryOrigin } from '@insidor/contracts/story.ts';
  */
 const OBSERVED_STORY = { kind: 'observed' } as const;
 
-import { coinCandidates, deriveCoinLink, NO_CORPUS, normalise } from './coins.ts';
+import { coinCandidates, deriveCoinLink, NO_CORPUS, normalise, orderedOnly } from './coins.ts';
 import { orderByRecency } from './order.ts';
 import { permalinkFor } from './permalinks.ts';
 import {
@@ -39,6 +39,8 @@ import {
   projectCoin,
   projectCoins,
   projectEvidence,
+  projectCoinOrigin,
+  projectEarliestPost,
   projectFirstSeenAt,
   projectLaunch,
   projectMarketCap,
@@ -64,7 +66,7 @@ import type {
   StoryFacts,
 } from './project.ts';
 import { FORBIDDEN_KEYS, FORBIDDEN_SUBSTRINGS, WireLeakError } from './wire.ts';
-import type { PendingReason } from './wire.ts';
+import type { PendingReason, WireEarliestPost } from './wire.ts';
 
 const T0 = 1_755_079_200_000;
 const MIN = 60_000;
@@ -324,6 +326,40 @@ test('first-seen is the earliest member that reported a time, ignoring the ones 
     member({ itemId: 'it_c', postedAt: T0 - 5 * HOUR }),
   ];
   assert.deepEqual(projectFirstSeenAt(members), { at: T0 - 5 * HOUR });
+});
+
+const startedBy = (e: WireEarliestPost): string | null | undefined => (e.at === null ? undefined : e.startedBy);
+
+test('★ the earliest post found is shown with its author; "started by" needs a quote or the same picture', () => {
+  const root = member({ itemId: 'it_root', authorLabel: '@firstpost', postedAt: T0 - 5 * HOUR, permalink: 'https://x.com/firstpost/status/1' });
+  const later = member({ itemId: 'it_later', postedAt: T0 - 2 * HOUR });
+
+  /* A shared name, a carrier, the same subject: the earliest post we found, nothing more. */
+  assert.deepEqual(projectEarliestPost([later, { ...root, relation: { kind: 'nameImage' } }]), {
+    at: T0 - 5 * HOUR,
+    authorLabel: '@firstpost',
+    permalink: 'https://x.com/firstpost/status/1',
+    startedBy: null,
+  });
+  assert.equal(startedBy(projectEarliestPost([later, root])), null, 'being the seed is not proof');
+
+  /* Proof: a later post quotes it, or it reached the story because one did. */
+  const quoting = member({ itemId: 'it_quote', postedAt: T0 - HOUR, relation: { kind: 'lineage', via: 'reproduction', toItem: 'it_root' } });
+  assert.equal(startedBy(projectEarliestPost([later, root, quoting])), 'quoted');
+  assert.equal(startedBy(projectEarliestPost([later, { ...root, relation: { kind: 'lineage', via: 'reproduction', toItem: 'it_later' } }])), 'quoted');
+  assert.equal(
+    startedBy(projectEarliestPost([later, root, { ...quoting, relation: { kind: 'lineage', via: 'rebroadcast', toItem: 'it_root' } }])),
+    null,
+    'a repost is not a version, and proves nothing about who began it',
+  );
+
+  /* Proof: the same picture, edited at most. */
+  assert.equal(startedBy(projectEarliestPost([later, { ...root, relation: { kind: 'picture' } }])), 'samePicture');
+});
+
+test('the earliest post is a dash with a reason when no member has a time', () => {
+  assert.deepEqual(projectEarliestPost([member({ postedAt: null })]), { at: null, why: 'not_reported' });
+  assert.deepEqual(projectEarliestPost([]), { at: null, why: 'not_read_yet' });
 });
 
 test('a story with no members at all reports not_read_yet rather than not_reported', () => {
@@ -787,6 +823,28 @@ const SOUP_COINS: readonly CoinFacts[] = [
   asset('LADLE', 'silent kitchen'),
 ];
 
+test('★ a coin with no mint time is never the one coin we name: the row says unsure and offers nothing', () => {
+  /* Its name equals the span, but nothing proves it was launched after the first post — the
+     retrieval let it through without a time test. Buy on it could be Buy on an older coin
+     that happens to share the word. */
+  const candidates = coinCandidates(['refuses to dock', 'dock'], [asset('DOCK', 'refuses to dock', null)], NO_CORPUS);
+  assert.equal(projectCoins(candidates, OPTIONS).kind, 'one', 'the name alone would have named it');
+  assert.deepEqual(projectCoins(orderedOnly(candidates, true), OPTIONS), { kind: 'unsure', claimCount: 1 });
+});
+
+test('★ a story with no post time names no coin, because nothing can be ordered after it', () => {
+  const candidates = coinCandidates(['refuses to dock', 'dock'], [asset('DOCK', 'refuses to dock')], NO_CORPUS);
+  assert.equal(projectCoins(orderedOnly(candidates, true), OPTIONS).kind, 'one');
+  assert.deepEqual(projectCoins(orderedOnly(candidates, false), OPTIONS), { kind: 'unsure', claimCount: 1 });
+});
+
+test('demoting a coin never turns a known name into Create', () => {
+  /* A coin with this name exists; we just cannot say it came after. `none` would put Create
+     on the row and tell a user to make a coin that is already there. */
+  const candidates = coinCandidates(['dock'], [asset('DOCK', 'dock', null)], NO_CORPUS);
+  assert.notEqual(projectCoins(orderedOnly(candidates, false), OPTIONS).kind, 'none');
+});
+
 test('a story that shares no word with any coin in its window links to nothing', () => {
   /* st_pigeon. Its window contains another story's CHILL, minted two minutes ago, and a
      coin with no mint time at all — both of which a time-only rule would attach here and
@@ -1010,8 +1068,8 @@ test('every relation is a sentence and none of them is a number', () => {
     relationText({ kind: 'carrier', carrier: 'textShingle' }),
     relationText({ kind: 'carrier', carrier: 'formatId' }),
     relationText({ kind: 'carrier', carrier: 'entitySpan' }),
-    relationText({ kind: 'lineage', via: 'reproduction' }),
-    relationText({ kind: 'lineage', via: 'rebroadcast' }),
+    relationText({ kind: 'lineage', via: 'reproduction', toItem: null }),
+    relationText({ kind: 'lineage', via: 'rebroadcast', toItem: null }),
     relationText({ kind: 'representation' }),
     relationText({ kind: 'adjudicated' }),
   ];
@@ -1036,7 +1094,7 @@ test('a member with a link becomes checkable evidence', () => {
   );
   const first = page?.evidence[0];
   assert.equal(first?.permalink, 'https://example.com/p/1');
-  assert.equal(first?.relation, 'The earliest post we found with this in it.');
+  assert.equal(first?.relation, 'The first post we found with this in it.');
   assert.deepEqual(first?.postedAt, { at: T0 - 3 * HOUR });
 });
 
@@ -1149,16 +1207,21 @@ test('the row carries exactly the twelve public fields and no thirteenth', () =>
   ]);
 });
 
-test('the story page is the row minus isNew, plus the change, the evidence, the discussion and its provenance', () => {
+test('the story page is the row minus isNew, plus the change, the evidence, the discussion, its earliest post and its provenance', () => {
   /* An exact list, because a field that exists gets rendered eventually. `provenance` was
      added deliberately and is the only field here that is not a fact about the story's
      subject — it is the fact about whether the subject happened, which a reader needs
-     before believing any of the others. Anything else appearing in this list is a leak
-     until somebody argues otherwise in this comment. */
+     before believing any of the others. `earliestPost` is a post and its time, which are
+     facts; its one claim, "started by", is made only on a quote or the same picture.
+     `stage` is a name for two counts on the page itself — the posts listed and the top
+     post's views — under bars in policy, so it says nothing the page does not already show.
+     Anything else appearing in this list is a leak until somebody argues otherwise in
+     this comment. */
   const page = projectStory(story(), OPTIONS, OBSERVED_STORY);
   assert.deepEqual(Object.keys(page ?? {}).sort(), [
     'coins',
     'discussion',
+    'earliestPost',
     'evidence',
     'firstSeenAt',
     'id',
@@ -1167,6 +1230,7 @@ test('the story page is the row minus isNew, plus the change, the evidence, the 
     'reach',
     'reachDelta24h',
     'spark',
+    'stage',
     'summary',
     'thumbUrl',
     'title',
@@ -1790,4 +1854,25 @@ test('a story whose origin never arrived is not stamped as a fiction', () => {
      new origin silently putting "this is made up" over every real story. The opposite
      mistake is caught by STORY_ORIGINS being pinned to the schema in migrations.test.ts. */
   assert.deepEqual(projectStoryProvenance(undefined, 'Reddit'), { kind: 'observed' });
+});
+
+test('★ a coin\'s origin is shown only with how we know it; a post after launch says so, and nothing else becomes a line', () => {
+  const post = { authorLabel: '@pusholder', permalink: 'https://x.com/pusholder/status/1', postedAt: T0 };
+  assert.deepEqual(projectCoinOrigin({ status: 'viral_after_launch', post, postOffsetMs: 20 * 86_400_000 }), {
+    kind: 'afterLaunch',
+    post: { authorLabel: '@pusholder', permalink: 'https://x.com/pusholder/status/1', postedAt: { at: T0 } },
+    offset: { v: 20 * 86_400_000 },
+  });
+  assert.equal(projectCoinOrigin({ status: 'matched_by_insidor', post, postOffsetMs: -HOUR }).kind, 'matchedByInsidor');
+  assert.equal(projectCoinOrigin({ status: 'linked_by_creator', post, postOffsetMs: -HOUR }).kind, 'linkedByCreator');
+  for (const status of ['unlinked', 'promo_only', 'account_only'] as const) {
+    assert.deepEqual(projectCoinOrigin({ status, post: null, postOffsetMs: null }), { kind: 'unknown', why: 'not_reported' }, `${status} is a dash, never "no origin"`);
+  }
+  assert.deepEqual(projectCoinOrigin(null), { kind: 'unknown', why: 'not_read_yet' });
+  assert.deepEqual(projectCoinOrigin({ status: 'not_checked_yet', post: null, postOffsetMs: null }), { kind: 'unknown', why: 'not_read_yet' });
+});
+
+test('★ no coin and the name not yet searched is a dash (pending), never "none" with its Create', () => {
+  assert.deepEqual(projectCoins([], OPTIONS, false), { kind: 'pending' });
+  assert.deepEqual(projectCoins([], OPTIONS, true), { kind: 'none' });
 });

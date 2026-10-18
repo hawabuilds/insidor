@@ -16,11 +16,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VendorShapeError, VendorUnavailable } from '@insidor/vendor-kit';
+import { OutOfCredit, VendorShapeError, VendorUnavailable, onOutOfCredit } from '@insidor/vendor-kit';
 
 import {
+  billingReason,
   decodeDataset,
   decodeRun,
+  requireSearchFinished,
   httpClient,
   isPathSegment,
   isTerminal,
@@ -203,7 +205,7 @@ test('a run is created, waited on server-side, and its dataset read', async () =
   assert.equal(paramsOf(create.url).get('waitForFinish'), '60');
   // ★ And it is told to KILL the run at a timeout, because a run we walk away from
   // keeps billing and would never appear in our ledger at all.
-  assert.equal(paramsOf(create.url).get('timeout'), '360');
+  assert.equal(paramsOf(create.url).get('timeout'), '600');
 
   // The credential is a header, never a query parameter: the vendor's own docs call
   // `?token=` less secure because URLs are stored in histories and server logs.
@@ -329,6 +331,33 @@ test('★ 402 and 403 are outages — an exhausted plan is not a quiet internet'
       return true;
     });
   }
+});
+
+test('★ an exhausted plan is a billing refusal, heard by the listener, with none of the body in it', async () => {
+  const heard: string[] = [];
+  const off = onOutOfCredit({ refused: (e) => heard.push(e.reason) });
+  try {
+    for (const respond of [
+      /* The platform's recorded error shapes, ids and amounts made up. */
+      () => json({ error: { type: 'not-enough-usage-to-run-paid-actor', message: 'You do not have enough usage left to run this paid Actor (user abc123).' } }, 402),
+      () => json({ error: { type: 'platform-feature-disabled', message: 'You have exceeded your monthly usage limit of $19.00. Upgrade your plan.' } }, 403),
+      () => new Response('<html>plan exhausted</html>', { status: 402, headers: { 'content-type': 'text/html' } }),
+      (url: string) => (isDataset(url) ? json([]) : json(run('FAILED', { statusMessage: 'Monthly usage hard limit exceeded' }))),
+    ]) {
+      const h = harness(respond);
+      await assert.rejects(httpClient(h.config).runDiscovery({ hashtags: ['x'] }), (error: unknown) => {
+        assert.ok(error instanceof OutOfCredit && error instanceof VendorUnavailable);
+        assert.doesNotMatch(error.message, /abc123|\$19/);
+        return true;
+      });
+    }
+    assert.deepEqual(heard, ['not enough credit for a paid run', 'monthly usage limit reached', 'payment required', 'monthly usage limit reached']);
+  } finally {
+    off();
+  }
+  assert.equal(billingReason(403, JSON.stringify({ error: { type: 'insufficient-permissions', message: 'token cannot run this actor' } })), null);
+  assert.equal(billingReason(401, 'usage limit'), null);
+  assert.equal(billingReason(429, 'usage limit'), null);
 });
 
 test('404 says a mistyped actor id looks exactly like this', async () => {
@@ -488,4 +517,15 @@ test('★ a header that is present and BLANK reads as no reading, never as zero'
   // rather than a defect.
   assert.equal(seen.reading.used, null);
   assert.equal(seen.reading.resetSeconds, null);
+});
+
+test('★ a search run that SUCCEEDED without finishing its search is an outage, not a quiet word', () => {
+  // What the scraper's mobile route said four times running on 2026-10-13, 13:20–13:56 UTC.
+  const failed = decodeRun({ data: { id: RUN_ID, status: 'SUCCEEDED', defaultDatasetId: DATASET_ID, statusMessage: 'Scraped 0/1 search queries' } }, 'endpoint');
+  assert.throws(() => requireSearchFinished(failed), VendorUnavailable);
+  const done = decodeRun({ data: { id: RUN_ID, status: 'SUCCEEDED', defaultDatasetId: DATASET_ID, statusMessage: 'Scraped 1/1 search queries' } }, 'endpoint');
+  assert.doesNotThrow(() => requireSearchFinished(done));
+  // A message in another shape says nothing either way, and is let through.
+  assert.doesNotThrow(() => requireSearchFinished(decodeRun({ data: { id: RUN_ID, status: 'SUCCEEDED', statusMessage: 'Finished!' } }, 'endpoint')));
+  assert.doesNotThrow(() => requireSearchFinished(decodeRun({ data: { id: RUN_ID, status: 'SUCCEEDED' } }, 'endpoint')));
 });

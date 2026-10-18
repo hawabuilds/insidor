@@ -1,0 +1,155 @@
+/**
+ * The alert service, assembled. The routes always answer. With NOTIFY=on, these loops run:
+ * deliver what is queued and push the held groups of follows and likes (seconds), check the
+ * watched posts (seconds, watch.ts), check prices, curves and created coins' first buyers
+ * (minutes), check the pipeline, what is blowing up on For You and the starred narratives, the owner's outage alarm (each minute, alarm.ts) and his
+ * Not-a-meme alarm (every five minutes, junk.ts) — each pass independent, a failed pass logged
+ * and tried again next time.
+ *
+ * Every answer a push service gives is logged (host and status, never the device's address) and
+ * kept per device for the routes and the deliverer to write on its row (devices.ts).
+ */
+
+import pg from 'pg';
+
+import { DEFAULT_POLICY } from '@insidor/contracts';
+import { portfolioReader, positionsFrom, tradesFromTx } from '@insidor/chain-portfolio';
+import { privyIdentity } from '@insidor/identity-privy';
+import { dexscreenerQuotes } from '@insidor/market-dexscreener';
+import { webPushSender } from '@insidor/push-webpush';
+import { curveOf } from '@insidor/venue-solana-pumpfun/curve-facts.ts';
+
+import { ALARM_LOOP_MS, alarmMemory, checkAlarms, JUDGE_VENDOR_OF_ROLE } from './alarm.ts';
+import { checkJunk, JUNK_LOOP_MS, junkMemory } from './junk.ts';
+import { loadNotifyConfig } from './config.ts';
+import { checkBlowingUp } from './blowing-up.ts';
+import { checkCreatorBuyers, type CreatorState } from './creator-buyers.ts';
+import { deliverGroups, deliverQueued } from './deliver.ts';
+import { checkStarred } from './starred.ts';
+import { pacer, serve } from './http.ts';
+import { checkMarket, type MarketPorts } from './market.ts';
+import type { Answer } from './devices.ts';
+import { checkPipeline } from './pipeline.ts';
+import { handle } from './routes.ts';
+import { checkWatched, type WatchState } from './watch.ts';
+
+const P = DEFAULT_POLICY.notify;
+const cfg = loadNotifyConfig(process.env);
+/* The people role's pool. Every statement here is one standalone query — no LISTEN, no lock, no
+   SET, no transaction held across calls — so DATABASE_URL_PEOPLE may be the transaction-mode
+   pooler (6543), and is on Railway. Three clients and closed after ten idle seconds: each
+   process's pool adds up against the same pooler, and a request here is short. */
+const POOL_MAX = 3;
+const IDLE_CLIENT_MS = 10_000;
+const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: POOL_MAX, idleTimeoutMillis: IDLE_CLIENT_MS, application_name: 'insidor-notify' });
+const db = { query: async <R>(sql: string, params?: readonly unknown[]) => (await pool.query(sql, params as unknown[])).rows as R[] };
+const log = (level: 'info' | 'error', msg: string, f: Record<string, unknown> = {}) => (level === 'error' ? console.error : console.log)(JSON.stringify({ level, msg, ...f }));
+/* The push service's last answer per device, filed by endpoint for devices.ts; each one logged by host. */
+const answers = new Map<string, Answer>();
+const push = webPushSender(cfg.vapid, undefined, (r) => {
+  answers.set(r.endpoint, { status: r.status, reason: r.reason, host: r.host });
+  if (answers.size > 5_000) answers.clear();
+  log(r.ok ? 'info' : 'error', r.ok ? 'push taken' : 'push refused', { host: r.host, status: r.status, ...(r.reason === '' ? {} : { reason: r.reason }) });
+});
+/* The market source's quotes (free), for the cap a coin push says. */
+const dex = dexscreenerQuotes({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: 6_000 });
+const quotes = async (mints: readonly string[]) => new Map([...(await dex.quotes(mints))].map(([mint, q]) => [mint, { marketCapUsd: q.marketCapUsd, change: { h24: q.change.h24 } }]));
+/* A new coin's metadata document, for a watched post's link (watch.ts): a short, bounded, free read. */
+const METADATA_TIMEOUT_MS = 2_500;
+const METADATA_MAX_BYTES = 64 * 1024;
+const fetchText = async (url: string): Promise<string | null> => {
+  const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(METADATA_TIMEOUT_MS) });
+  if (!r.ok) return null;
+  const text = await r.text();
+  return text.slice(0, METADATA_MAX_BYTES);
+};
+
+const deps = {
+  db,
+  identity: privyIdentity({ appId: cfg.appId }),
+  push,
+  pushOn: cfg.notifyOn,
+  policy: P,
+  now: Date.now,
+  pace: pacer(P.perClient, P.windowMs),
+  answers,
+  log: (msg: string, fields: Record<string, unknown>) => log('info', msg, fields),
+};
+
+serve(cfg.allowedOrigins, async (req) => {
+  try {
+    return await handle(req, deps);
+  } catch (e) {
+    log('error', 'request failed', { path: req.url.split('?')[0], err: e instanceof Error ? e.message : String(e) });
+    return { status: 500, body: '{"error":"server error"}' };
+  }
+}).listen(cfg.port, () => log('info', 'listening', { port: cfg.port, notify: cfg.notifyOn ? 'on' : 'off', push: push.configured ? 'configured' : 'no keys', chain: cfg.rpcUrl === null ? 'none' : 'on' }));
+
+function every(ms: number, name: string, work: () => Promise<unknown>): void {
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const r = await work();
+      if (typeof r === 'number' && r > 0) log('info', name, { queued: r });
+    } catch (e) {
+      log('error', `${name} failed`, { err: e instanceof Error ? e.message : String(e) });
+    } finally {
+      running = false;
+    }
+  };
+  void tick();
+  setInterval(() => void tick(), ms);
+}
+
+if (cfg.notifyOn) {
+  every(P.deliverLoopMs, 'delivered', async () => (await deliverQueued(deps)).length);
+  /* New followers and likes, pushed as one group (deliver.ts `deliverGroups`). */
+  every(P.deliverLoopMs, 'grouped pushes', async () => (await deliverGroups(deps)).length);
+  /* The notification design (2026-10-18): For You posts and new narratives blowing up, starred narratives' speed and big accounts. */
+  every(P.pipelineLoopMs, 'blowing up alerts', () => checkBlowingUp(db, DEFAULT_POLICY, Date.now()));
+  every(P.pipelineLoopMs, 'starred narrative alerts', () => checkStarred(db, P, Date.now()));
+  /* The owner's outage alarm (alarm.ts): For You stalled, no judge answering, the backup failing too, the database unreadable —
+     watched from here because this service is neither the runner nor the projector. */
+  const alarm = alarmMemory();
+  every(ALARM_LOOP_MS, 'outage alarms', () => checkAlarms({ db, now: Date.now, ownerWallets: DEFAULT_POLICY.owner.wallets, primaryJudgeVendor: JUDGE_VENDOR_OF_ROLE[DEFAULT_POLICY.judge.primary], push, ttlS: P.pushTtlS, log }, alarm));
+  /* The owner's Not-a-meme alarm (junk.ts): his taps per 100 For You posts shown, clearly above the 3 days before. */
+  const junk = junkMemory();
+  every(JUNK_LOOP_MS, 'not a meme alarms', () => checkJunk({ db, now: Date.now, ownerWallets: DEFAULT_POLICY.owner.wallets, log }, junk));
+  every(P.pipelineLoopMs, 'pipeline alerts', () => checkPipeline(db, { quotes, ownerWallets: DEFAULT_POLICY.owner.wallets, policy: P }));
+  const watchState: WatchState = { cursor: null };
+  every(P.watchLoopMs, 'watched post alerts', () => checkWatched(db, { policy: P, now: Date.now, quotes, fetchText }, watchState));
+  if (cfg.rpcUrl !== null) {
+    const rpcUrl = cfg.rpcUrl;
+    const reader = portfolioReader({ rpcUrl, parseUrl: cfg.parseUrl, fetch: globalThis.fetch, timeoutMs: 10_000 });
+    const bases = new Map<string, { at: number; value: ReadonlyMap<string, number> }>();
+    const ports: MarketPorts = {
+      async balances(wallet) {
+        const b = await reader.balances(wallet);
+        return new Map(b.tokens.map((t) => [t.mint, Number(t.amount) / 10 ** t.decimals]));
+      },
+      async costBasis(wallet) {
+        const kept = bases.get(wallet);
+        if (kept !== undefined && Date.now() - kept.at < P.positionsKeepMs) return kept.value;
+        const txs = await reader.parse(await reader.signatures(wallet, DEFAULT_POLICY.wallet.signaturesRead));
+        const positions = positionsFrom(txs.flatMap((tx) => tradesFromTx(tx, wallet)));
+        const value = new Map([...positions].filter(([, p]) => p.qty > 0 && p.costSol > 0).map(([mint, p]) => [mint, p.costSol / p.qty]));
+        bases.set(wallet, { at: Date.now(), value });
+        return value;
+      },
+      async quotes(mints) {
+        const q = await dex.quotes(mints);
+        return new Map([...q].map(([mint, c]) => [mint, { ticker: c.ticker ?? '', priceUsd: c.priceUsd, priceSol: c.priceSol }]));
+      },
+      curve: (mint) => curveOf(rpcUrl, mint),
+    };
+    every(P.marketLoopMs, 'market alerts', () => checkMarket(db, ports, P));
+    /* A coin you made getting its first buyers (creator-buyers.ts): its newest transactions, parsed. */
+    const creatorState: CreatorState = { next: 0 };
+    const recentTxs = async (address: string, limit: number) => reader.parse(await reader.signatures(address, limit));
+    every(P.marketLoopMs, 'creator alerts', () => checkCreatorBuyers(db, { recentTxs, quotes }, P, creatorState));
+  } else {
+    log('info', 'market alerts off: no HELIUS_API_KEY for the chain');
+  }
+}

@@ -38,6 +38,19 @@
 /** Port 8787 by default: the app's dev server is on 5173 and the two must not collide. */
 const DEFAULT_PORT = 8787;
 
+/** The market data hosts, by plan. A wrong URL fails loudly on the first token page. */
+const MARKET_DATA_URLS = {
+  free: 'https://api.geckoterminal.com/api/v2',
+  demo: 'https://api.coingecko.com/api/v3/onchain',
+  pro: 'https://pro-api.coingecko.com/api/v3/onchain',
+} as const;
+
+function marketDataFrom(env: Env): ReadConfig['marketData'] {
+  const apiKey = trimmed(env, 'COINGECKO_API_KEY');
+  const plan = apiKey === null ? 'free' : trimmed(env, 'COINGECKO_API_PLAN') === 'demo' ? 'demo' : 'pro';
+  return { plan, apiKey, baseUrl: trimmed(env, 'MARKET_DATA_URL') ?? MARKET_DATA_URLS[plan] };
+}
+
 /** The Vite dev server's origin. See app/vite.config.ts, which pins `server.port`. */
 const DEFAULT_ORIGIN = 'http://localhost:5173';
 
@@ -47,6 +60,15 @@ export interface ReadConfig {
    * only, and denied `public.observation`. Never DATABASE_URL.
    */
   readonly databaseUrl: string;
+  /**
+   * The SAME app credential for the one dedicated LISTEN connection, from
+   * DATABASE_URL_APP_SESSION, or DATABASE_URL_APP when that is unset. It exists because the
+   * pool may sit behind the transaction-mode pooler (port 6543), where a LISTEN is dropped
+   * with no error, while the listener must hold a session (5432). It is not a second
+   * credential: a different login than DATABASE_URL_APP's, or the transaction pooler, or
+   * DATABASE_URL itself, is refused at boot — so rule 1 above still holds for both.
+   */
+  readonly listenUrl: string;
   readonly port: number;
   /**
    * Exact origins allowed to read this surface, matched whole — never a prefix and
@@ -54,6 +76,20 @@ export interface ReadConfig {
    * "http://localhost:51731.evil.example", which is a real registrable host.
    */
   readonly allowedOrigins: readonly string[];
+  /**
+   * Where a coin's price history and trades are read from (market.ts). With
+   * `COINGECKO_API_KEY`, CoinGecko's on-chain API — the pro host, or the public one when
+   * `COINGECKO_API_PLAN=demo` — under that plan's request cap; without it, GeckoTerminal's
+   * free API under the free cap. `MARKET_DATA_URL` overrides the host.
+   */
+  readonly marketData: { readonly plan: 'free' | 'demo' | 'pro'; readonly apiKey: string | null; readonly baseUrl: string };
+  /**
+   * The Solana RPC a coin's bonding curve is read through, built from `HELIUS_API_KEY`. Null
+   * when unset: the token page then shows curve progress as a dash, never a guess.
+   */
+  readonly rpcUrl: string | null;
+  /** The parsed-transactions endpoint for a wallet's buy history; null when no key is set. */
+  readonly parseUrl: string | null;
 }
 
 export class ConfigError extends Error {
@@ -64,6 +100,17 @@ export class ConfigError extends Error {
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** The transaction-mode pooler's port: a LISTEN cannot live there. */
+const TRANSACTION_POOLER_PORT = '6543';
+
+function parsedUrl(raw: string): URL | null {
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
+}
 
 function trimmed(env: Env, key: string): string | null {
   const raw = env[key];
@@ -91,6 +138,26 @@ export function loadReadConfig(env: Env): ReadConfig {
         'the internal role under the app role\'s name. Create a separate LOGIN user granted ' +
         'insidor_app and point DATABASE_URL_APP at that.',
     );
+  }
+
+  const listenUrl = trimmed(env, 'DATABASE_URL_APP_SESSION') ?? databaseUrl;
+  if (databaseUrl !== null && listenUrl !== null) {
+    const pooled = parsedUrl(databaseUrl);
+    const session = parsedUrl(listenUrl);
+    if (pooled === null || session === null) {
+      problems.push('DATABASE_URL_APP or DATABASE_URL_APP_SESSION is not a valid connection URL.');
+    } else if (session.port === TRANSACTION_POOLER_PORT) {
+      problems.push(
+        `The LISTEN connection would use the transaction-mode pooler (port ${TRANSACTION_POOLER_PORT}), ` +
+          'which drops a LISTEN with no error, so the live board would never hear a frame. Set ' +
+          'DATABASE_URL_APP_SESSION to the same app login on the session pooler (5432).',
+      );
+    } else if (session.username !== pooled.username || (internalUrl !== null && listenUrl === internalUrl)) {
+      problems.push(
+        'DATABASE_URL_APP_SESSION must be the same app login as DATABASE_URL_APP, on the session ' +
+          'pooler. A different login here is a second credential in a browser-facing process.',
+      );
+    }
   }
 
   let port = DEFAULT_PORT;
@@ -121,5 +188,14 @@ export function loadReadConfig(env: Env): ReadConfig {
   /* Non-null by construction: `problems` is non-empty whenever databaseUrl is null,
      and the throw above is unconditional. Stated rather than asserted, because a
      non-null assertion here would be the one place a misconfigured URL could pass. */
-  return { databaseUrl: databaseUrl ?? '', port, allowedOrigins };
+  const heliusKey = trimmed(env, 'HELIUS_API_KEY');
+  return {
+    databaseUrl: databaseUrl ?? '',
+    listenUrl: listenUrl ?? '',
+    port,
+    allowedOrigins,
+    marketData: marketDataFrom(env),
+    rpcUrl: heliusKey === null ? null : `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`,
+    parseUrl: heliusKey === null ? null : `https://api.helius.xyz/v0/transactions?api-key=${heliusKey}`,
+  };
 }

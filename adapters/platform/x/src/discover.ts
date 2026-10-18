@@ -57,15 +57,27 @@
  *      extra OLD items, and old items cannot know about anything that happened
  *      later. Being too narrow would silently hide real posts, which is why the
  *      rendering rounds outward.
+ *
+ * ── ★ ONE LANGUAGE A SEARCH (2026-10-18) ──────────────────────────────────
+ *
+ * Several languages used to be one OR group, `(lang:en OR lang:zxx OR lang:pt …)`. From about
+ * 23:15 UTC on 2026-10-16 the supplier honours only the LAST `lang:` of such a group, still
+ * answering 200 with full pages: our English finds fell from 8,811 a day (16 Oct) to 46 (18 Oct)
+ * while Japanese, last in the list, rose from 0 to 5,335. Nothing failed, so nothing said so for
+ * two days — the undetectable withdrawal the cutoff section above is about. A paid probe that
+ * night confirmed one language alone still works (`lang:en` 20 English posts, `lang:pt` 5, each
+ * with more to come). So a filter carrying more than one language is now REFUSED here, and the
+ * runner asks each language as its own search with its own cursor (work/languages.ts). An empty
+ * list still means every language and sends no operator at all.
  */
 
-import type { Item, Millis } from '@insidor/contracts';
+import type { Author, Item, Millis } from '@insidor/contracts';
 import type { DiscoveryQuery } from '@insidor/contracts/ports/platform.ts';
 import { NotImplemented } from '@insidor/vendor-kit';
 
 import { billedUnits, CAPABILITIES, SOURCE } from './capabilities.ts';
-import type { XClient } from './client.ts';
-import { toItem } from './to-item.ts';
+import { isPostId, type XClient } from './client.ts';
+import { toAuthor, toItem } from './to-item.ts';
 
 /**
  * The vendor's own warning, honoured: "please don't use
@@ -124,6 +136,53 @@ export class CutoffNotHonoured extends Error {
 }
 
 /**
+ * The catch-all search: no keyword, only what bounds it. Ported from the earlier build's
+ * query builder: `min_faves:<floor> [filter:media] lang:<code> -filter:retweets`, with the
+ * time window appended by the caller below. The earlier build also sent `-filter:replies`; it
+ * is no longer sent (2026-10-13), so replies and quote posts come back and only plain reposts
+ * are left out. `-filter:retweets` does not match a quote post on this vendor: quotes have been
+ * arriving under it all along.
+ *
+ * Refuses rather than guesses. A catch-all query without a floor would ask for every post in
+ * the language — the one query this vendor bills enough for to matter — so a missing or
+ * non-whole floor is an error, not a default. A term on a catch-all query is refused too: it
+ * would quietly turn the catch-all back into a keyword search.
+ */
+function feedOperators(query: DiscoveryQuery): string[] {
+  if (query.term.trim() !== '') {
+    throw new NotImplemented('x:discover:catchall', 'a catch-all search takes no term');
+  }
+  return filterOperators(query, 'x:discover:catchall', 'a catch-all search');
+}
+
+/**
+ * The floor, media, language and repost operators of a `FeedFilter`, refused rather than guessed
+ * on a missing or non-whole floor, an unknown language code, or more than one language. Shared by the catch-all and by a
+ * keyword search that carries a filter (`narrowedSearch.filter`): one rendering, so the two cannot
+ * drift into two spellings of the same floor.
+ */
+function filterOperators(query: DiscoveryQuery, feature: string, what: string): string[] {
+  const filter = query.filter;
+  if (filter === undefined || !Number.isInteger(filter.minApproval) || filter.minApproval < 1) {
+    throw new NotImplemented(feature, `${what} needs a whole approval floor of at least 1`);
+  }
+  const out = [`min_faves:${filter.minApproval}`];
+  if (filter.mediaOnly) out.push('filter:media');
+  for (const lang of filter.langs) {
+    if (!/^[a-z]{2,3}$/.test(lang)) throw new NotImplemented(feature, `no such language code: ${lang}`);
+  }
+  /* ★ ONE LANGUAGE A SEARCH, NEVER AN OR GROUP (see the header): several languages are several
+     searches, the caller's to ask (work/languages.ts in the runner). Refused, not rendered, so a
+     caller that sends a group again fails loudly instead of quietly getting only the last one. */
+  if (filter.langs.length > 1) {
+    throw new NotImplemented(feature, `${what} takes one language a search; asked ${filter.langs.join(', ')} (the supplier answers only the last of an OR group since 2026-10-16)`);
+  }
+  if (filter.langs.length === 1) out.push(`lang:${filter.langs[0]}`);
+  if (filter.excludeRebroadcasts) out.push('-filter:retweets');
+  return out;
+}
+
+/**
  * Renders a query into this vendor's search syntax, or refuses.
  *
  * Exported and pure so every refusal above is unit-testable with no network at all —
@@ -135,15 +194,34 @@ export function toSearchQuery(query: DiscoveryQuery): string {
     throw new NotImplemented(`x:discover:${query.mode}`, 'this source has no such entry point');
   }
 
-  const term = query.term.trim();
-  if (term.length === 0) {
-    throw new NotImplemented('x:discover', 'this source has no "everything" feed');
-  }
-
   const parts: string[] = [];
-  parts.push(query.mode === 'account' ? `from:${term}` : term.includes(' ') ? `"${term}"` : term);
-  // A language filter is expressible and deliberately NOT applied: pinning it to one
-  // language is what made every non-English story invisible.
+  if (query.reproductionsOf !== undefined) {
+    /* ★ ONLY ONE POST'S QUOTES: `quoted_tweet_id:` (the same operator responses.ts reads quote posts
+       with, measured working 2026-10-13), on a keyword ask with no term — a term beside it would
+       narrow the quotes to the ones that repeat it, which no caller means. */
+    if (query.mode !== 'keyword' || query.term.trim() !== '') {
+      throw new NotImplemented('x:discover:quotes', "a post's quotes are asked as a keyword search with no term");
+    }
+    if (!isPostId(query.reproductionsOf)) {
+      throw new NotImplemented('x:discover:quotes', `'${query.reproductionsOf.slice(0, 64)}' is not a post id on this source`);
+    }
+    parts.push(`quoted_tweet_id:${query.reproductionsOf}`);
+    if (query.filter !== undefined) parts.push(...filterOperators(query, 'x:discover:quotes', "a post's quotes"));
+  } else if (query.mode === 'catchall') {
+    parts.push(...feedOperators(query));
+  } else {
+    const term = query.term.trim();
+    if (term.length === 0) {
+      throw new NotImplemented('x:discover', 'a keyword or account search needs a term');
+    }
+    parts.push(query.mode === 'account' ? `from:${term}` : term.includes(' ') ? `"${term}"` : term);
+    /* A keyword ask that carries a filter (the narrative-name search) is held to its floor and
+       languages, exactly as the catch-all renders them. An account ask never carries one. */
+    if (query.mode === 'keyword' && query.filter !== undefined) parts.push(...filterOperators(query, 'x:discover:keyword', 'a filtered keyword search'));
+  }
+  // A keyword search applies no language filter unless its caller sent one (above): pinning one
+  // language is what made every non-English story invisible. The catch-all search takes its language from policy, where
+  // that cost is written beside the setting.
   //
   // The lower bound rounds DOWN to the second, which widens it. Wide is safe here for
   // the reason in the header, and `since_time:` is used rather than the day-granularity
@@ -186,6 +264,7 @@ export async function searchPage(
   at: Millis,
 ): Promise<{
   readonly items: readonly Item[];
+  readonly authors: readonly Author[];
   readonly cursor: string | null;
   readonly hasMore: boolean;
   readonly units: number;
@@ -193,7 +272,9 @@ export async function searchPage(
   const page = await client.search(toSearchQuery(query), query.cursor);
   // A client-side slice, which is safe because it caps how much of an already-paid-for
   // page we translate rather than filtering for correctness.
-  const items = page.items.slice(0, query.limit).map((raw) => toItem(raw, at));
+  const raws = page.items.slice(0, query.limit);
+  const items = raws.map((raw) => toItem(raw, at));
+  const authors = raws.flatMap((raw) => toAuthor(raw, at) ?? []);
 
   /* Checked on the translated items rather than the raw payloads, because `toItem` is
      the only file allowed to know which field carries the timestamp — and checking a
@@ -210,6 +291,7 @@ export async function searchPage(
 
   return {
     items,
+    authors,
     cursor: page.cursor,
     // The vendor said so, or it did not. We never infer it from a page size — this
     // vendor documents that a page can be short without being last.

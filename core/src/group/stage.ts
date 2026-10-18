@@ -40,12 +40,13 @@ import type { FeatureSetId, FeatureVector } from '@insidor/contracts/features.ts
 import { pairId } from '@insidor/contracts/ids.ts';
 import type { Policy } from '@insidor/contracts/policy.ts';
 import type { ReasonCode } from '@insidor/contracts/reasons.ts';
-import type { Story } from '@insidor/contracts/story.ts';
+import type { MatchEvidence, Story } from '@insidor/contracts/story.ts';
 import type { Item, Millis } from '@insidor/contracts/vocabulary.ts';
 
 import { decide as makeDecision } from '../decide.ts';
 import { MS_PER_MINUTE } from '../math.ts';
 import type { CarrierCorpus } from './carriers.ts';
+import { readPicture, type PictureInputs } from './picture.ts';
 import {
   adjudicate,
   carrierChannel,
@@ -54,10 +55,12 @@ import {
   representationConsulted,
   timeGapMs,
   timeProximity,
+  type EvidencedMatch,
   type LineageLink,
   type MatchOutcome,
   type MatchResult,
   type PairContext,
+  withoutDeniedNames,
 } from './match.ts';
 
 export const NAME = 'group' as const;
@@ -69,8 +72,8 @@ export const NAME = 'group' as const;
  * than the key quietly repurposed because a feature set that changes shape under a name
  * it already used poisons every training row that shares its label window.
  */
-export const FEATURE_SET: FeatureSetId = 'pair.group.v2';
-export const DECIDER = 'rule:group@1';
+export const FEATURE_SET: FeatureSetId = 'pair.group.v3';
+export const DECIDER = 'rule:group@2';
 
 const PRESENT = 1;
 const ABSENT = 0;
@@ -104,13 +107,19 @@ export interface GroupInput {
    * A zero default would mean nothing joins until fourteen days of history exist.
    */
   readonly corpus: CarrierCorpus;
+  /**
+   * The names and same-subject answers the picture evidence reads (picture.ts), resolved by
+   * the runner: the judge's names for this post and for each candidate story's posts, and
+   * which borderline pictures the judge confirmed. Empty degrades to no picture evidence.
+   */
+  readonly picture: PictureInputs;
   readonly costUsd: number;
 }
 
 /* ── scoring the block ────────────────────────────────────────────────── */
 
 function contextOf(input: GroupInput): PairContext {
-  return { lineage: input.lineage, corpus: input.corpus };
+  return { lineage: input.lineage, corpus: input.corpus, picture: input.picture };
 }
 
 function scoreBlock(input: GroupInput, p: Policy): readonly MatchResult[] {
@@ -194,6 +203,9 @@ function vector(
       representationPresent: null,
       representationSimilarity: null,
       representationObserved: null,
+      pictureSimilarity: null,
+      pictureNameShared: null,
+      pictureConfirmed: null,
       sourceAgreement: null,
       timeProximity: null,
       timeGapMin: null,
@@ -206,13 +218,14 @@ function vector(
   }
 
   const story = best.story;
-  const channel = carrierChannel(item, story, p, input.corpus);
+  const channel = carrierChannel(withoutDeniedNames(item, story, contextOf(input)), story, p, input.corpus);
   const image = channel.byKind.imageHash;
   const text = channel.byKind.textShingle;
   const format = channel.byKind.formatId;
   const entity = channel.byKind.entitySpan;
 
   const representation = readRepresentation(input.similarity[story.storyId] ?? {}, p);
+  const picture = readPicture(story.storyId, input.similarity[story.storyId] ?? {}, input.picture, p);
   const consulted = representationConsulted(item, story, p, contextOf(input));
 
   const hasPointer = item.rebroadcastOf !== null || item.reproductionOf !== null;
@@ -264,6 +277,12 @@ function vector(
        indistinguishable from a healthy read in an uncalibrated space, since both are
        `present: 0, similarity: null`. Here they are `null` and a number. */
     representationObserved: representation.observed,
+
+    /* v3: the picture evidence (picture.ts) — the similarity in the image space, whether a
+       name was shared, and whether the judge confirmed a borderline picture. */
+    pictureSimilarity: picture.similarity,
+    pictureNameShared: picture.name !== null ? PRESENT : ABSENT,
+    pictureConfirmed: picture.confirmed ? PRESENT : ABSENT,
 
     sourceAgreement: story.distinctSources > 1 ? PRESENT : ABSENT,
     timeProximity: timeProximity(item, story, p),
@@ -420,10 +439,24 @@ export function group(input: GroupInput, p: Policy, ctx: StageContext): Decision
   );
 }
 
+/**
+ * The story and evidence a `pass` joined, recomputed from the same input.
+ *
+ * The decision row records the pair and the vector but not the evidence object a member
+ * row needs, and the runner may not score anything itself. Recomputing is safe because
+ * `group` is pure: the same input under the same policy gives the same block, the same
+ * order and the same best. Null when the block did not produce a join, which the caller
+ * checks against the decision it was handed rather than trusting either alone.
+ */
+export function joinTarget(input: GroupInput, p: Policy): EvidencedMatch | null {
+  const outcome = adjudicate(scoreBlock(input, p), p);
+  return outcome.kind === 'join' ? outcome.best : null;
+}
+
 /** Which free tier settled it, as the reason code that names the tier. */
-function joinReason(kind: 'seed' | 'carrier' | 'lineage' | 'representation' | 'adjudicated'): ReasonCode {
+function joinReason(kind: MatchEvidence['kind']): ReasonCode {
   if (kind === 'lineage') return 'M1_lineage_join';
-  if (kind === 'representation') return 'M2_semantic_join';
+  if (kind === 'representation' || kind === 'nameImage') return 'M2_semantic_join';
   return 'M0_carrier_join';
 }
 

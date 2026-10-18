@@ -14,7 +14,9 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { Budget } from '@insidor/contracts/ports/meter.ts';
 import type { JudgeSubject } from '@insidor/contracts/ports/judge.ts';
 import { inMemoryMeter } from '@insidor/meter';
-import { BudgetRefused, VendorUnavailable } from '@insidor/vendor-kit';
+import { BudgetRefused, OutOfCredit, VendorUnavailable, onOutOfCredit } from '@insidor/vendor-kit';
+
+import { billingReason } from './client.ts';
 
 import {
   JudgeNotConfigured,
@@ -117,9 +119,11 @@ test('the prompt files go in exactly as loaded, and only a video story carries a
       frames: new Map([[String(storyId('b')), { mediaType: 'image/jpeg' as const, base64: 'AAAA' }]]),
     },
   );
-  assert.equal(body['system'], PROMPTS.system.text);
-  const content = (body['messages'] as { content: { type: string; text?: string }[] }[])[0]?.content ?? [];
+  assert.deepEqual(body['system'], [{ type: 'text', text: PROMPTS.system.text }]);
+  const content = (body['messages'] as { content: { type: string; text?: string; cache_control?: unknown }[] }[])[0]?.content ?? [];
   assert.equal(content[0]?.text, PROMPTS['coinability-core'].text);
+  assert.deepEqual(content[0]?.cache_control, { type: 'ephemeral' }, 'the fixed prefix ends at the instructions, marked for the cache');
+  assert.equal(content.filter((c) => c.cache_control !== undefined).length, 1, 'nothing that varies per call carries the mark');
   assert.equal(content.filter((c) => c.type === 'image').length, 1);
   for (const key of ['"views"', '"likes"', '"reach"', '"shares"']) {
     assert.equal(content[1]?.text?.includes(key), false, `no attention counts are sent (${key})`);
@@ -127,13 +131,28 @@ test('the prompt files go in exactly as loaded, and only a video story carries a
   assert.equal('effort' in ((body['output_config'] as Record<string, unknown>) ?? {}), false, 'Haiku takes no effort field');
 });
 
+test('★ temperature 0 for the live model, so the same post gets the same answer; none beside an effort field', () => {
+  const req = { system: 's', instructions: 'i', subjects: [subject('a')], frames: new Map() };
+  assert.equal(buildRequestBody({ model: 'claude-haiku-4-5', maxOutputTokens: P.maxOutputTokens, effort: null }, req)['temperature'], 0);
+  assert.equal('temperature' in buildRequestBody({ model: 'claude-sonnet-5-5', maxOutputTokens: P.maxOutputTokens, effort: 'low' }, req), false);
+});
+
 /* ── replies ──────────────────────────────────────────────────────────── */
+
+test('cache writes and reads are read off the usage apart from fresh input', () => {
+  const res = decodeReply({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: '{"answers": []}' }],
+    usage: { input_tokens: 700, output_tokens: 40, cache_creation_input_tokens: 0, cache_read_input_tokens: 1_600 },
+  });
+  assert.deepEqual(res.usage, { inputTokens: 700, outputTokens: 40, cacheWriteTokens: 0, cacheReadTokens: 1_600 });
+});
 
 test('a good reply is decoded, with the usage the vendor reported', async () => {
   const { fetch, calls } = fakeFetch([() => json(200, reply([{ storyId: 'x', coinable: true }]))]);
   const res = await httpClient(config(fetch)).judge(REQUEST);
   assert.equal(res.answers.length, 1);
-  assert.deepEqual(res.usage, { inputTokens: 1_200, outputTokens: 90 });
+  assert.deepEqual(res.usage, { inputTokens: 1_200, outputTokens: 90, cacheWriteTokens: 0, cacheReadTokens: 0 });
   const headers = calls[0]?.init?.headers as Record<string, string>;
   assert.equal(headers['x-api-key'], 'sk-test-not-a-real-key');
   assert.equal(calls[0]?.url, 'https://judge.invalid/v1/messages');
@@ -174,6 +193,42 @@ test('retries are bounded: past maxAttempts it is unavailable, and a 400 is neve
   assert.equal(bad.calls.length, 1);
 });
 
+/* The 400 the vendor sent on the day the account ran dry, in its recorded shape (message cut). */
+const OUT_OF_CREDIT = {
+  type: 'error',
+  error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.' },
+};
+
+test('★ an empty account is a billing refusal, told to the listener once, never retried, with no body in the message', async () => {
+  const heard: string[] = [];
+  const off = onOutOfCredit({ refused: (e) => heard.push(`${e.vendor}: ${e.reason}`) });
+  try {
+    const dry = fakeFetch([() => json(400, OUT_OF_CREDIT)]);
+    const err = await httpClient(config(dry.fetch)).judge(REQUEST).then(
+      () => assert.fail('should refuse'),
+      (e: unknown) => e,
+    );
+    assert.ok(err instanceof OutOfCredit && err instanceof VendorUnavailable);
+    assert.equal(err.reason, 'credit balance too low');
+    assert.equal(err.status, 400);
+    assert.doesNotMatch(err.message, /Plans & Billing|sk-test/);
+    assert.equal(dry.calls.length, 1);
+    assert.deepEqual(heard, ['anthropic: credit balance too low']);
+  } finally {
+    off();
+  }
+});
+
+test('billing is read from the error type and message, never from a 400 alone', () => {
+  assert.equal(billingReason(400, JSON.stringify(OUT_OF_CREDIT)), 'credit balance too low');
+  assert.equal(billingReason(402, JSON.stringify({ type: 'error', error: { type: 'billing_error', message: 'x' } })), 'billing refused');
+  assert.equal(billingReason(403, JSON.stringify({ error: { type: 'permission_error', message: 'Your organization has a billing issue' } })), 'billing refused');
+  assert.equal(billingReason(402, 'not json'), 'payment required');
+  assert.equal(billingReason(400, JSON.stringify({ error: { type: 'invalid_request_error', message: 'max_tokens: field required' } })), null);
+  assert.equal(billingReason(429, JSON.stringify({ error: { type: 'rate_limit_error', message: 'billing period rate' } })), null);
+  assert.equal(billingReason(500, JSON.stringify(OUT_OF_CREDIT)), null);
+});
+
 test('a timeout is a transport failure, retried and then unavailable', async () => {
   const timeout = (): never => {
     throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
@@ -194,6 +249,19 @@ test('a frame is only ever a picture: a video file or a failed fetch is no frame
   assert.equal(await client.frame('https://cdn.invalid/a.mp4'), null);
   assert.equal(await client.frame('https://cdn.invalid/gone.jpg'), null);
   assert.equal(await client.frame('not a url'), null);
+});
+
+test('with a picture size set, the smaller picture is asked for first and the full one is the fallback', async () => {
+  const { fetch, calls } = fakeFetch([
+    () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } }),
+    () => new Response('gone', { status: 404, headers: { 'content-type': 'text/plain' } }),
+    () => new Response(new Uint8Array([2]), { headers: { 'content-type': 'image/jpeg' } }),
+  ]);
+  const client = httpClient(config(fetch, { pictureSize: 'small' }));
+  assert.ok(await client.frame('https://pbs.twimg.com/media/A.jpg'));
+  assert.equal(calls[0]?.url, 'https://pbs.twimg.com/media/A.jpg?format=jpg&name=small');
+  assert.ok(await client.frame('https://pbs.twimg.com/media/B.jpg'), 'a size that does not load is not a missing picture');
+  assert.deepEqual(calls.slice(1).map((c) => c.url), ['https://pbs.twimg.com/media/B.jpg?format=jpg&name=small', 'https://pbs.twimg.com/media/B.jpg']);
 });
 
 /* ── money ────────────────────────────────────────────────────────────── */
@@ -258,4 +326,64 @@ test('an error the vendor answered is recorded at $0; a lost reply is charged th
   const b = await judgeB.judge([subject('a')], BUDGET);
   assert.equal(b.value[0]?.kind, 'unavailable');
   assert.ok(meterB.spentUsd() > 0, 'a reply that may have been billed is booked at the estimate');
+});
+
+/* ── the batch path, for jobs ─────────────────────────────────────────── */
+
+const batchJudge = (fetch: typeof globalThis.fetch, meter = inMemoryMeter({ dailyCapUsd: 1, softStop: 1, now: () => AT }), over: Partial<JudgeClientConfig> = {}) =>
+  anthropicJudge({ client: httpClient(config(fetch, over)), meter, now: () => AT, model: 'claude-haiku-4-5', policy: P, maxBatch: 1, batch: true });
+
+const answer = (token: string, coinable: boolean) => ({ storyId: String(storyId(token)), coinable, proposedName: coinable ? 'gerald' : null, confidence: 0.8, alternateNames: [], subjectSpans: [] });
+const resultLine = (customId: string, body: unknown) => JSON.stringify({ custom_id: customId, result: { type: 'succeeded', message: body } });
+
+test('a batch is one create, polled until it ends, its results matched by id and billed at half', async () => {
+  const { fetch, calls } = fakeFetch([
+    () => json(200, { id: 'msgbatch_1', processing_status: 'in_progress' }),
+    () => json(200, { id: 'msgbatch_1', processing_status: 'in_progress' }),
+    () => json(200, { id: 'msgbatch_1', processing_status: 'ended' }),
+    /* Out of order, as the vendor may send them. */
+    () => new Response(`${resultLine('r1', reply([answer('b', false)]))}\n${resultLine('r0', reply([answer('a', true)]))}\n`, { status: 200 }),
+  ]);
+  const meter = inMemoryMeter({ dailyCapUsd: 1, softStop: 1, now: () => AT });
+  const res = await batchJudge(fetch, meter).judge([subject('a'), subject('b')], BUDGET);
+  assert.deepEqual(res.value.map((o) => (o.kind === 'judged' ? o.judgement.coinable : o.kind)), [true, false]);
+  assert.equal(calls[0]?.url, 'https://judge.invalid/v1/messages/batches');
+  const sent = JSON.parse(String(calls[0]?.init?.body)) as { requests: { custom_id: string; params: { messages: unknown[] } }[] };
+  assert.deepEqual(sent.requests.map((r) => r.custom_id), ['r0', 'r1']);
+  assert.equal(calls[3]?.url, 'https://judge.invalid/v1/messages/batches/msgbatch_1/results');
+  const full = 2 * ((1_200 / 1e6) * 1 + (90 / 1e6) * 5);
+  assert.ok(Math.abs(meter.spentUsd() - full / 2) < 1e-12, 'half the direct price');
+});
+
+test('a batch request that errored is unavailable and unbilled; the others keep their answers', async () => {
+  const { fetch } = fakeFetch([
+    () => json(200, { id: 'msgbatch_2', processing_status: 'ended' }),
+    () => new Response(`${resultLine('r0', reply([answer('a', true)]))}\n${JSON.stringify({ custom_id: 'r1', result: { type: 'errored', error: { type: 'overloaded_error' } } })}\n`, { status: 200 }),
+  ]);
+  const res = await batchJudge(fetch).judge([subject('a'), subject('b')], BUDGET);
+  assert.equal(res.value[0]?.kind, 'judged');
+  assert.equal(res.value[1]?.kind, 'unavailable');
+  assert.ok(Math.abs(res.spend.usd - ((1_200 / 1e6) * 1 + (90 / 1e6) * 5) / 2) < 1e-12);
+});
+
+test('a lost reply to the create is never retried, and is charged the estimate', async () => {
+  const { fetch, calls } = fakeFetch([() => { throw new DOMException('timeout', 'TimeoutError'); }]);
+  const meter = inMemoryMeter({ dailyCapUsd: 1, softStop: 1, now: () => AT });
+  const res = await batchJudge(fetch, meter).judge([subject('a')], BUDGET);
+  assert.equal(calls.length, 1, 'a second create could be billed twice');
+  assert.equal(res.value[0]?.kind, 'unavailable');
+  assert.ok(meter.spentUsd() > 0);
+});
+
+test('a batch still running at the wait limit is cancelled, and what finished is kept', async () => {
+  const { fetch, calls } = fakeFetch([
+    () => json(200, { id: 'msgbatch_3', processing_status: 'in_progress' }),
+    () => json(200, { id: 'msgbatch_3', processing_status: 'in_progress' }),
+    () => json(200, { id: 'msgbatch_3', processing_status: 'canceling' }),
+    () => json(200, { id: 'msgbatch_3', processing_status: 'ended' }),
+    () => new Response(`${resultLine('r0', reply([answer('a', true)]))}\n${JSON.stringify({ custom_id: 'r1', result: { type: 'canceled' } })}\n`, { status: 200 }),
+  ]);
+  const res = await batchJudge(fetch, undefined, { batchPollMs: 10, batchMaxWaitMs: 10 }).judge([subject('a'), subject('b')], BUDGET);
+  assert.equal(calls[2]?.url, 'https://judge.invalid/v1/messages/batches/msgbatch_3/cancel');
+  assert.deepEqual(res.value.map((o) => o.kind), ['judged', 'unavailable']);
 });

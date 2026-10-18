@@ -22,7 +22,11 @@ import { join } from 'node:path';
 const PROMPT_DIR = join(import.meta.dirname, '..', 'prompts');
 
 export const PROMPT_NAMES = ['system', 'coinability-core', 'subject-vs-story'] as const;
-export type PromptName = (typeof PROMPT_NAMES)[number];
+/** The single-post question the feed asks: a set of its own, hashed apart. See POST_PROMPT_SET_SHA. */
+export const POST_PROMPT_NAMES = ['post-system', 'post-coinability'] as const;
+/** The feed's second question: which kind of post this is, so marketing, sport, fandom and showbiz are held back. */
+export const VETO_PROMPT_NAMES = ['post-veto-system', 'post-veto'] as const;
+export type PromptName = (typeof PROMPT_NAMES)[number] | (typeof POST_PROMPT_NAMES)[number] | (typeof VETO_PROMPT_NAMES)[number];
 
 export interface Prompt {
   readonly name: PromptName;
@@ -42,6 +46,10 @@ export const PROMPTS: Readonly<Record<PromptName, Prompt>> = Object.freeze({
   system: load('system'),
   'coinability-core': load('coinability-core'),
   'subject-vs-story': load('subject-vs-story'),
+  'post-system': load('post-system'),
+  'post-coinability': load('post-coinability'),
+  'post-veto-system': load('post-veto-system'),
+  'post-veto': load('post-veto'),
 });
 
 /**
@@ -52,3 +60,46 @@ export const PROMPT_SET_SHA: string = createHash('sha256')
   .update(PROMPT_NAMES.map((n) => PROMPTS[n].sha).join('|'))
   .digest('hex')
   .slice(0, 8);
+
+/**
+ * ★ THE FEED'S OWN QUESTION, HASHED APART. The set above asks whether a GROUP of posts shares
+ * one subject, and leans hard on "no subject" — right for a narrative, wrong for one post, where
+ * it turned down most of the owner's real coined posts (4 of 41 passed). The feed asks of one post
+ * whether people could make a coin about it, from the owner's coined-post profile. A set of its
+ * own, so a post's answer names which question it answered and the narrative judge is untouched.
+ */
+export const POST_PROMPT_SET_SHA: string = createHash('sha256')
+  .update(POST_PROMPT_NAMES.map((n) => PROMPTS[n].sha).join('|'))
+  .digest('hex')
+  .slice(0, 8);
+
+/** The kind question's own hash: an answer to it is never mistaken for the coinability answer. */
+export const VETO_PROMPT_SET_SHA: string = createHash('sha256')
+  .update(VETO_PROMPT_NAMES.map((n) => PROMPTS[n].sha).join('|'))
+  .digest('hex')
+  .slice(0, 8);
+
+/**
+ * The same-subject question GROUP asks about a borderline pair of pictures. Kept OUT of the
+ * prompt set above, on purpose: the set's hash is in the id of every coinability judgement,
+ * and adding an unrelated prompt to it would make every judgement after this look like it
+ * came from a different instruction set. This one has its own hash, carried on every answer.
+ */
+const sameSubjectText = readFileSync(join(PROMPT_DIR, 'same-subject.txt'), 'utf8');
+export const SAME_SUBJECT_PROMPT = Object.freeze({
+  text: sameSubjectText,
+  sha: createHash('sha256').update(sameSubjectText).digest('hex').slice(0, 8),
+});
+
+/**
+ * The words that introduce the owner's labelled posts when they ride along with the post question
+ * as precedent (client.ts `buildRequestBody`). Kept out of the post prompt set, like the
+ * same-subject prompt: its hash is folded into the post question's id only when precedents are on
+ * (index.ts `promptFor`), so turning them on or editing these words files every answer after it
+ * under a new id, and turning them off returns to the rules' own id.
+ */
+const precedentsText = readFileSync(join(PROMPT_DIR, 'post-precedents.txt'), 'utf8');
+export const PRECEDENTS_PROMPT = Object.freeze({
+  text: precedentsText,
+  sha: createHash('sha256').update(precedentsText).digest('hex').slice(0, 8),
+});

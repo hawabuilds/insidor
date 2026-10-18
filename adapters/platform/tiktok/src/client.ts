@@ -58,7 +58,7 @@
  * a new integration.
  */
 
-import { arr, rec, str, VendorShapeError, VendorUnavailable } from '@insidor/vendor-kit';
+import { arr, outOfCredit, rec, str, vendorAnswered, VendorShapeError, VendorUnavailable } from '@insidor/vendor-kit';
 /* The transport half of the kit, imported by its own path rather than through the
    barrel. Two vendors need these predicates and neither may own a private copy. */
 import {
@@ -111,14 +111,16 @@ const DEFAULT_WAIT_FOR_FINISH_S = 60;
  * A COUNT rather than a deadline, deliberately: a count needs no clock, so this whole
  * file stays deterministic and a test can exhaust the loop instantly.
  */
-const DEFAULT_MAX_STATUS_POLLS = 4;
+/* 8 since 2026-10-13: a most-liked, past-day search of 20 took 223 s live, and at 4 (five
+   minutes) a slower run was given up on while the vendor finished and billed it anyway. */
+const DEFAULT_MAX_STATUS_POLLS = 8;
 
 /**
  * What we tell the VENDOR to stop the run at. Slightly beyond our own waiting
  * ceiling, so that a run we are still waiting on is not killed underneath us, and a
  * run we have given up on is killed rather than left billing.
  */
-const DEFAULT_RUN_TIMEOUT_S = 360;
+const DEFAULT_RUN_TIMEOUT_S = 600;
 
 /**
  * The most dataset items we will pull in one read.
@@ -140,14 +142,25 @@ export interface RunResult {
 }
 
 export interface TikTokClient {
-  /** Hashtag / feed / account actor. No keyword search exists on this source. */
+  /** Keyword search / hashtag / account actor. The input is rendered by `discover.ts`. */
   runDiscovery(input: {
+    readonly searchQueries?: readonly string[];
+    readonly searchSection?: string;
     readonly hashtags?: readonly string[];
-    readonly accounts?: readonly string[];
+    readonly profiles?: readonly string[];
     readonly resultsPerPage?: number;
+    readonly videoSearchSorting?: string;
+    readonly videoSearchDateFilter?: string;
   }): Promise<RunResult>;
   /** Re-read by URL, batched. The actor takes a list, not an id list. */
   runObserve(urls: readonly string[]): Promise<RunResult>;
+  /**
+   * The newest-first keyword search on its own actor (search-actor.ts), one word a run (discover.ts).
+   * Absent when `TIKTOK_SEARCH_ACTOR_ID` is not set: keyword asks then go to `runDiscovery`.
+   */
+  runSearch?(input: object & { readonly keywords: readonly string[] }): Promise<RunResult>;
+  /** The trend list's actor (trends.ts); absent on a client built without one. */
+  runTrends?(input: Record<string, unknown>): Promise<RunResult>;
 }
 
 export interface TikTokClientConfig {
@@ -155,6 +168,10 @@ export interface TikTokClientConfig {
   readonly baseUrl: string;
   readonly discoveryActorId: string;
   readonly observeActorId: string;
+  /** The newest-first search actor; empty or absent for none. */
+  readonly searchActorId?: string;
+  /** The trend list's actor; empty or absent for none. */
+  readonly trendsActorId?: string;
   readonly fetch: typeof globalThis.fetch;
   /** Seconds the vendor holds one request open. Its documented ceiling is 60. */
   readonly waitForFinishSeconds?: number;
@@ -201,7 +218,7 @@ const QUOTA_HEADERS = {
  * first is a person editing a file, the second is a retry.
  *
  * ★ AND THIS IS THE SOURCE WHERE IT MATTERS MOST, BECAUSE IT IS THE ONLY ONE WITH
- * THREE SECRETS. A token with no actor ids, or actor ids with no token, is somebody
+ * FOUR SECRETS. A token with no actor ids, or actor ids with no token, is somebody
  * who turned this on and got it wrong — which the credential reader already reports
  * as `misconfigured` rather than as dormant. This class covers the half of that
  * judgement the reader cannot make: whether the values somebody DID supply are
@@ -216,14 +233,14 @@ export class TikTokNotConfigured extends Error {
   constructor(variable: string, note: string) {
     super(
       `tiktok adapter is not configured: ${variable} ${note}. ` +
-        'This source needs THREE values, not one: APIFY_TOKEN, TIKTOK_DISCOVERY_ACTOR_ID and ' +
-        'TIKTOK_OBSERVE_ACTOR_ID. None of them has a default — the token because a defaulted ' +
+        'This source needs FOUR values, not one: APIFY_TOKEN, TIKTOK_DISCOVERY_ACTOR_ID, ' +
+        'TIKTOK_OBSERVE_ACTOR_ID and TIKTOK_SEARCH_ACTOR_ID. None of them has a default — the token because a defaulted ' +
         'credential authenticates as somebody else, and the actor ids because a plausible wrong ' +
         'id constructs happily, runs, IS BILLED, and returns a dataset in a shape we cannot read. ' +
         'The token comes from the scraper platform console; the actor ids identify which ' +
         'third-party scraper we run and are written in the API form "username~actor-name" or as ' +
         'the bare generated id. TIKTOK_API_BASE is optional and defaults to the public host. ' +
-        'Put the three secrets in .env.local, which is gitignored.',
+        'Put the four secrets in .env.local, which is gitignored.',
     );
     this.name = 'TikTokNotConfigured';
     this.variable = variable;
@@ -316,6 +333,8 @@ export interface RunRecord {
   readonly status: string;
   /** Absent until the run has one. Only read once the run has SUCCEEDED. */
   readonly datasetId: string | null;
+  /** The actor's own last word on the run ("Scraped 1/1 search queries"), or null. */
+  readonly statusMessage?: string | null;
 }
 
 export const isTerminal = (status: string): boolean => (TERMINAL as readonly string[]).includes(status);
@@ -363,7 +382,57 @@ export function decodeRun(body: unknown, endpoint: string): RunRecord {
     );
   }
 
-  return { id, status: bounded(status, 32), datasetId };
+  const message = str(data.statusMessage);
+  return { id, status: bounded(status, 32), datasetId, statusMessage: message === null ? null : bounded(message, 200) };
+}
+
+/** The platform's own words for an account that cannot pay for more runs. */
+const USAGE_TEXT = /usage (hard )?limit|not[- ]enough[- ]usage|insufficient[- ](credit|fund|balance)|exceed(ed)? (your|the) (monthly )?(usage|limit|credit)/i;
+
+/**
+ * ★ A REFUSAL FOR BILLING, as a short reason we wrote, or null. 402 is "payment required"; any
+ * other 4xx (not a wrong token, not pacing) whose error type or message talks about the usage
+ * limit, usage to run a paid actor, credit or payment. A run that ended FAILED with that text is
+ * classified where the run is read.
+ */
+export function billingReason(status: number, text: string): string | null {
+  if (status === 401 || status === 429 || status < 400 || status >= 500) return null;
+  const head = text.slice(0, 2000);
+  if (/usage (hard )?limit|exceed(ed)? (your|the) (monthly )?(usage|limit)/i.test(head)) return 'monthly usage limit reached';
+  if (USAGE_TEXT.test(head) || /payment|billing|credit card/i.test(head)) return 'not enough credit for a paid run';
+  if (status === 402) return 'payment required';
+  return null;
+}
+
+/**
+ * ★ A SEARCH RUN THAT SUCCEEDED WITHOUT FINISHING ITS SEARCH IS AN OUTAGE.
+ *
+ * The scraper's sorted and date-filtered search goes through a mobile route that fails for
+ * stretches at device registration, and the run still ends SUCCEEDED — with "Scraped 0/1
+ * search queries" as its last word and nothing, or one stale post from a first page, in its
+ * dataset. Read as an answer, that is a word nobody posted under all day; on 2026-10-13 it was
+ * four runs in a row from 13:20 to 13:56 UTC. So a discovery run whose own message says it
+ * scraped fewer queries than it was given is refused here as unavailability, before its
+ * dataset is read. A message in any other shape says nothing either way and is let through:
+ * this guards the one failure we have seen, and guessing at the actor's other phrasings would
+ * turn a wording change into an outage.
+ *
+ * Exported and pure so the rule is testable without a socket.
+ */
+export function requireSearchFinished(run: RunRecord): void {
+  const m = /Scraped (\d+)\/(\d+) (?:search queries|hashtags|profiles)/.exec(run.statusMessage ?? '');
+  if (m === null) return;
+  const done = Number(m[1]);
+  const asked = Number(m[2]);
+  if (done < asked) {
+    throw new VendorUnavailable(
+      VENDOR,
+      RUN_ENDPOINT,
+      `run ${run.id} ended ${run.status} but scraped ${done} of its ${asked} queries; its dataset is not a ` +
+        'measurement of anything and is not read',
+      200,
+    );
+  }
 }
 
 /**
@@ -436,6 +505,9 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
   const token = requireToken(config.token);
   const discoveryActorId = requireActorId(config.discoveryActorId, 'TIKTOK_DISCOVERY_ACTOR_ID');
   const observeActorId = requireActorId(config.observeActorId, 'TIKTOK_OBSERVE_ACTOR_ID');
+  /* Optional: unset means keyword asks stay on the discovery actor. Set, it is held to the same gate. */
+  const searchActorId = (config.searchActorId ?? '').trim() === '' ? null : requireActorId(config.searchActorId ?? '', 'TIKTOK_SEARCH_ACTOR_ID');
+  const trendsActorId = (config.trendsActorId ?? '').trim() === '' ? null : requireActorId(config.trendsActorId ?? '', 'the trend list actor');
   const baseUrl = requireBaseUrl(config.baseUrl);
 
   const waitForFinish = config.waitForFinishSeconds ?? DEFAULT_WAIT_FOR_FINISH_S;
@@ -522,6 +594,12 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
       );
     }
 
+    /* ★ AN EXHAUSTED PLAN IS ITS OWN ERROR (`OutOfCredit`, still an outage to every caller): 402,
+       or a refusal whose error type or text is about the usage limit, usage or payment. The owner's
+       account has a monthly cap, and reaching it looks exactly like this. Matched, never quoted. */
+    const billing = billingReason(response.status, response.text);
+    if (billing !== null) throw outOfCredit(VENDOR, endpoint, billing, response.status);
+
     if (response.status === 402 || response.status === 403) {
       /* ★ AN OUTAGE, NOT AN EMPTY RESULT, AND THE BODY IS NEVER PARSED FOR CONTENT.
          On a platform billed per run this is the shape an exhausted plan or a revoked
@@ -577,7 +655,9 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
     }
 
     try {
-      return JSON.parse(response.text) as unknown;
+      const parsed = JSON.parse(response.text) as unknown;
+      vendorAnswered(VENDOR);
+      return parsed;
     } catch {
       /* ★ 200 WITH A BODY THAT IS NOT JSON IS AN OUTAGE WEARING A SUCCESS CODE.
          Calling it a shape error would send the next person hunting a schema change;
@@ -595,10 +675,10 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
   /**
    * Create the run, wait for it to reach a terminal state, then read its dataset.
    *
-   * The only function in this file that costs money, and it costs the same whether it
-   * returns a thousand items or none.
+   * The only function in this file that costs money: a start fee whatever it returns, plus
+   * a fee per post, which is why the caller caps the posts a run may ask for.
    */
-  const runActor = async (actorId: string, input: unknown): Promise<RunResult> => {
+  const runActor = async (actorId: string, input: unknown, search = false): Promise<RunResult> => {
     let run = decodeRun(
       await json(
         RUN_ENDPOINT,
@@ -637,6 +717,11 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
       );
     }
 
+    /* A run the platform ended because the account hit its usage limit is the billing error too. */
+    if (run.status !== SUCCEEDED && USAGE_TEXT.test(run.statusMessage ?? '')) {
+      throw outOfCredit(VENDOR, RUN_ENDPOINT, 'monthly usage limit reached', 200);
+    }
+
     if (run.status !== SUCCEEDED) {
       /* ★ THE LINE THIS CLIENT'S WHOLE SHAPE EXISTS TO MAKE POSSIBLE. FAILED,
          TIMED-OUT and ABORTED all leave a dataset that is empty or partial, and under
@@ -651,6 +736,8 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
         200,
       );
     }
+
+    if (search) requireSearchFinished(run);
 
     if (run.datasetId === null) {
       throw new VendorShapeError(
@@ -677,7 +764,7 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
   };
 
   return {
-    runDiscovery: async (input) => runActor(discoveryActorId, input),
+    runDiscovery: async (input) => runActor(discoveryActorId, input, true),
     runObserve: async (urls) => {
       if (urls.length === 0) {
         // A run of nothing still costs a run. Refusing is a caller bug with a stack
@@ -686,5 +773,15 @@ export function httpClient(config: TikTokClientConfig): TikTokClient {
       }
       return runActor(observeActorId, { postURLs: urls });
     },
+    ...(searchActorId === null
+      ? {}
+      : {
+          runSearch: async (input: { readonly keywords: readonly string[] }) => {
+            /* A run of no words still costs a start fee; refused like an empty re-read. */
+            if (input.keywords.length === 0) throw new RangeError('tiktok client: asked to search no words; a run of nothing is a caller bug');
+            return runActor(searchActorId, input, true);
+          },
+        }),
+    ...(trendsActorId === null ? {} : { runTrends: async (input: Record<string, unknown>) => runActor(trendsActorId, input) }),
   };
 }

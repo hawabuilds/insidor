@@ -45,11 +45,20 @@ import type { CredentialSpec, CredentialValues } from '@insidor/vendor-kit';
 
 import { SOURCE } from './capabilities.ts';
 import type { TikTokClientConfig } from './client.ts';
+import { DEFAULT_TRENDS_ACTOR_ID } from './trends.ts';
+import { DEFAULT_FEED_BASE_URL, trendingFeedClient, type TrendingFeedClient } from './trending-feed.ts';
+import { scClient, type ScClient } from './scrapecreators.ts';
 
 export const TOKEN = 'APIFY_TOKEN';
 export const BASE_URL = 'TIKTOK_API_BASE';
 export const DISCOVERY_ACTOR = 'TIKTOK_DISCOVERY_ACTOR_ID';
 export const OBSERVE_ACTOR = 'TIKTOK_OBSERVE_ACTOR_ID';
+export const SEARCH_ACTOR = 'TIKTOK_SEARCH_ACTOR_ID';
+/* The second vendor's key, for the recommendation feed only (trending-feed.ts). Deliberately NOT in
+   CREDENTIALS: it is optional, a secret may carry no fallback, and a required one would make every
+   deploy without it a misconfigured source. The registry reads it on its own (`feedClient`); unset,
+   this source runs every other ask and simply has no feed. */
+export const FEED_KEY = 'SCRAPECREATORS_API_KEY';
 
 /** The scraper platform's public host. Not a credential; see the header. */
 export const DEFAULT_BASE_URL = 'https://api.apify.com';
@@ -59,17 +68,22 @@ export const CREDENTIALS: CredentialSpec = {
   requires: [
     {
       variable: TOKEN,
-      note: 'the scraper platform API token. Billed per RUN, so a run that returns nothing still costs.',
+      note: 'the scraper platform API token. Billed per run started and per post returned, so a run that returns nothing still costs.',
       fallback: null,
     },
     {
       variable: DISCOVERY_ACTOR,
-      note: 'the actor id run for hashtag, feed and account discovery. This source has no keyword search.',
+      note: 'the actor id run for keyword, hashtag and account discovery. Its input keys are one scraper family\'s (searchQueries, hashtags, profiles).',
       fallback: null,
     },
     {
       variable: OBSERVE_ACTOR,
       note: 'the actor id run to re-read known posts. Takes post URLs rather than ids.',
+      fallback: null,
+    },
+    {
+      variable: SEARCH_ACTOR,
+      note: 'the actor id run for newest-first keyword search, one run a word (search-actor.ts). Its input keys are another scraper family\'s (keywords, sortType, publishTime).',
       fallback: null,
     },
     {
@@ -92,6 +106,20 @@ export function clientConfig(values: CredentialValues, runtime: ClientRuntime): 
     baseUrl: values(BASE_URL),
     discoveryActorId: values(DISCOVERY_ACTOR),
     observeActorId: values(OBSERVE_ACTOR),
+    searchActorId: values(SEARCH_ACTOR),
+    /* Not an environment variable: the trend list's actor is a vendor choice made in trends.ts, and
+       a required variable would leave the whole source misconfigured on a deploy that lacks it. */
+    trendsActorId: DEFAULT_TRENDS_ACTOR_ID,
     fetch: runtime.fetch,
   };
+}
+
+/** The recommendation feed's client from the environment, or null when its key is unset (trending-feed.ts). */
+export function feedClient(env: Readonly<Record<string, string | undefined>>, runtime: ClientRuntime): TrendingFeedClient | null {
+  return trendingFeedClient({ apiKey: env[FEED_KEY] ?? '', baseUrl: DEFAULT_FEED_BASE_URL, fetch: runtime.fetch });
+}
+
+/** The same vendor's re-read, creator and sound client (scrapecreators.ts), or null when its key is unset. */
+export function secondVendorClient(env: Readonly<Record<string, string | undefined>>, runtime: ClientRuntime): ScClient | null {
+  return scClient({ apiKey: env[FEED_KEY] ?? '', baseUrl: DEFAULT_FEED_BASE_URL, fetch: runtime.fetch });
 }

@@ -34,6 +34,17 @@ import { withRuntime } from './wiring.ts';
 import { admitLoop } from './loops/admit.ts';
 import { detectLoop } from './loops/detect.ts';
 import { discoverLoop } from './loops/discover.ts';
+import { universeLoop } from './loops/universe.ts';
+import { missedLoop } from './loops/missed.ts';
+import { coinModelLoop } from './loops/coin-model.ts';
+import { narrativesLoop } from './loops/narratives.ts';
+import { refillLoop } from './loops/refill.ts';
+import { findersLoop } from './loops/finders.ts';
+import { middleLoop } from './loops/middle.ts';
+import { readingsLoop } from './loops/readings.ts';
+import { nameSearchLoop } from './loops/name-search.ts';
+import { quotesLoop } from './loops/quotes.ts';
+import { earlyLoop } from './loops/early.ts';
 import { groupLoop } from './loops/group.ts';
 import { qualifyLoop } from './loops/qualify.ts';
 import { rankLoop } from './loops/rank.ts';
@@ -160,13 +171,81 @@ async function main(): Promise<void> {
         discovery: cfg.discovery,
         policy: runtime.loopDeps.policy,
         meter: runtime.meter,
-        /* ★ THE ONE PLACE `SPEND` IS TURNED INTO BEHAVIOUR, and it reaches exactly the
-           loop that can contact a vendor. Handing it to the other seven would suggest
-           they have a paid path to switch off, which they do not — every one of them
-           reads rows we already hold. */
+        /* `SPEND` reaches the loops that can contact a vendor: this one, and — through
+           `storeWork` in wiring.ts — QUALIFY's judge and TRACK's re-read. The other stages
+           read rows we already hold and have no paid path to switch off. */
         mode: cfg.spend.kind,
         log,
         watch: runtime.watch,
+        floors: runtime.feedFloors,
+        /* The same ledger as the middle lane's: a search reading past short pages keeps its day there. */
+        ledger: runtime.middleLane.ledger,
+        afterPass: [
+          ['score-posts', runtime.scorePosts],
+          ['name-guesses', runtime.guessNames],
+          ['crypto-attention', runtime.cryptoAttention],
+          ['embed-images', runtime.embedImages],
+          ['backfill', runtime.backfill],
+        ],
+        /* The catch-all's targets are set from the posts supplier's line — search and re-reads
+           share it — never above the day's cap. */
+        dailyCapUsd: Math.min(
+          cfg.spend.dailyBudgetUsd,
+          runtime.loopDeps.policy.budget.dailyUsd,
+          runtime.loopDeps.policy.budget.supplierLines.posts,
+        ),
+      }),
+      /* The middle lane (`feed.middle`): its own loop and its own daily cap, kept in the database
+         (0088). Out of the discover pass, whose last steps judge new posts (loops/middle.ts). */
+      middleLoop({
+        platforms: runtime.platforms,
+        store: runtime.store,
+        policy: runtime.loopDeps.policy,
+        meter: runtime.meter,
+        mode: cfg.spend.kind,
+        log,
+        floors: runtime.feedFloors,
+        dailyCapUsd: Math.min(
+          cfg.spend.dailyBudgetUsd,
+          runtime.loopDeps.policy.budget.dailyUsd,
+          runtime.loopDeps.policy.budget.supplierLines.posts,
+        ),
+        middle: runtime.middleLane,
+      }),
+      /* Every new coin's metadata, and where it came from. Its own loop so a slow gateway
+         never holds up the search. */
+      universeLoop(runtime.universe, runtime.lookUpCoins, runtime.keepCoins),
+      /* The owner's pasted missed posts, on the learning book: its own loop so a paste is worked
+         within a minute whether discovery is on or not (loops/missed.ts). */
+      missedLoop(runtime.missedPosts),
+      /* The posts the judge passed, regrouped into narratives: its own loop so the owner's calls on a
+         narrative take effect within a pass whatever discovery is doing (loops/narratives.ts). */
+      narrativesLoop(runtime.loopDeps.policy.narrative.everyMs, runtime.narratives),
+      /* Our own coin model, the safety net behind the judge: the posts it said no to scored once each,
+         in its own loop so the discover pass and the judge never wait on it (loops/coin-model.ts). */
+      coinModelLoop(runtime.coinModel),
+      /* Older feed posts' video files, read again on the posts line: its own loop so a post opened
+         in the sheet with no playable file gets one within a minute (loops/refill.ts). */
+      refillLoop(runtime.refillPosts),
+      /* For You's view readings and opened sheets (`feed.readings`, off until the owner approves the
+         cost): its own loop, deadline and daily cap, so it can never hold up discovery, the judge or
+         TRACK (loops/readings.ts). */
+      readingsLoop(runtime.loopDeps.policy.feed.readings.everyMs, runtime.readings),
+      /* The narrative-name and quote searches (`feed.narrativeNames`, `feed.reproductions`, the owner 2026-10-18):
+         each its own loop, deadline and daily cap, so neither can hold up discovery or the judge. */
+      nameSearchLoop(runtime.loopDeps.policy.feed.narrativeNames.everyMs, runtime.nameSearch),
+      quotesLoop(runtime.loopDeps.policy.feed.reproductions.everyMs, runtime.quoteSearch),
+      /* Early judging (`judge.early`, work/early-judge.ts): the likeliest catch-all posts judged before
+         their views clear For You's bar. Its own loop, cadence and daily cap, never in the discovery
+         pass, so a slow judge here cannot hold up the normal judging or the feed. */
+      earlyLoop(runtime.loopDeps.policy.judge.early.everyMs, runtime.earlyJudge),
+      /* The ways to find a post besides the searches: a new coin's links within seconds of its
+         launch, reposts, trend and learned words (loops/finders.ts). Every switch off: a pass does nothing. */
+      findersLoop({
+        everyMs: runtime.loopDeps.policy.finders.coinLinks.everyMs,
+        repostsEveryMs: runtime.loopDeps.policy.finders.reposts.everyMs,
+        ...runtime.finders,
+        log,
       }),
       admitLoop(runtime.loopDeps),
       trackLoop(runtime.loopDeps),
@@ -174,8 +253,11 @@ async function main(): Promise<void> {
       groupLoop(runtime.loopDeps),
       qualifyLoop(runtime.loopDeps),
       resolveLoop(runtime.loopDeps),
-      rankLoop(runtime.loopDeps),
+      /* Off unless RANK=on — see RunnerConfig.rank. Said once at boot rather than thrown
+         every few minutes. */
+      ...(cfg.rank === 'on' ? [rankLoop(runtime.loopDeps)] : []),
     ];
+    if (cfg.rank === 'off') log.info('rank loop off; set RANK=on once the stage is built', {});
 
     /* ★ BEFORE THE LOOPS, AND AWAITED. See maintainPartitions: the first decision of a
        boot must not be able to precede the partition it belongs in. */

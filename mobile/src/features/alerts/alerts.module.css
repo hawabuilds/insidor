@@ -1,0 +1,815 @@
+/*
+ * The Feed tab, its Notifications and the Feed settings sheet: Trador's Feed, Notifications and
+ * notification settings, measured from its Tailwind classes and written in Insidor's tokens (the
+ * same purple, washes and shadows). Kept in one module because the three screens share the
+ * header, the faces and the rows. What breaks if changed carelessly: the sticky header must stay
+ * opaque, or rows scroll visibly through the title.
+ */
+
+.page {
+  position: relative;
+  padding: 0 var(--gutter) var(--tabbar-space);
+}
+
+/* Trador's StickyPageHeader: the safe area plus 26px, opaque, a soft shadow under it. */
+.sticky {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin: 0 calc(-1 * var(--gutter));
+  padding: calc(26px + var(--safe-top)) var(--gutter) 0;
+  background: var(--bg);
+  box-shadow: 0 8px 24px -20px rgb(0 0 0 / 68%);
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+/* Notifications has no tabs under its title, so nothing to leave room for. */
+.titleOnly {
+  margin-bottom: 0;
+}
+
+/* Notifications' Back, flush with the page edge like every other Back; the title takes the middle. */
+.backButton {
+  margin-left: -10px;
+  color: var(--text-1);
+}
+
+.titleGrow {
+  flex: 1;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-1);
+}
+
+.iconButton {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--text-2);
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.iconButton:hover {
+  background: var(--overlay-wash);
+  color: var(--text-1);
+}
+
+/* The bell's count: Trador's 18px brand pill at the top right, 9+ past nine. */
+.count {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Trador's PanelTabs at md, start: labels together, 24px apart, a 2px brand rule under the current one. */
+.tabs {
+  display: flex;
+  gap: 24px;
+}
+
+.tab {
+  position: relative;
+  padding: 4px 0 10px;
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--text-3);
+  transition: color 0.15s;
+}
+
+.tab:hover {
+  color: var(--text-2);
+}
+
+.tabOn {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.tabOn::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--brand);
+}
+
+.windowRow {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 0 4px;
+}
+
+/* Trador's SegmentedToggle. */
+.segment {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 16px;
+  background: var(--segment-track);
+  box-shadow: var(--shadow-inset-soft);
+}
+
+.segment button {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-3);
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.segment .segmentOn {
+  background: var(--input);
+  color: var(--text-1);
+  box-shadow: var(--shadow-tab-active);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The row's face when it is not a coin or a rank: Trador's brand-wash circle. */
+.face {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--brand-wash);
+  color: var(--brand);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* A Feed row, Trador's FeedTradeRow: no box, the whole row opens it. */
+.feedRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 0;
+  color: var(--text-1);
+  text-decoration: none;
+  transition: background-color 0.15s;
+}
+
+.feedRow:hover {
+  background: var(--overlay-wash);
+}
+
+.feedText {
+  min-width: 0;
+  flex: 1;
+}
+
+.feedLine {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.feedTitle {
+  min-width: 0;
+  flex: 1;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--text-1);
+}
+
+.feedTitle b,
+.noteHead b {
+  font-weight: 600;
+}
+
+.age {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.feedDetail {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+/* Trador's loading rows. */
+.skeletonRow {
+  display: flex;
+  gap: 12px;
+  padding: 16px 0;
+}
+
+.skeletonRow > div {
+  flex: 1;
+}
+
+.skeletonFace,
+.skeletonBar {
+  display: block;
+  background: var(--hover);
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.skeletonFace {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+
+.skeletonBar {
+  height: 14px;
+  border-radius: 4px;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.centred {
+  margin: 0;
+  padding: 64px 8px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.emptyBox {
+  padding: 64px 8px;
+  text-align: center;
+}
+
+.emptyText {
+  max-width: 30ch;
+  margin: 0 auto;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.emptyAction {
+  margin-top: 12px;
+  height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--overlay-wash);
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.emptyAction:hover {
+  background: var(--overlay-wash-hover);
+}
+
+.end {
+  margin: 0;
+  padding: 32px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+/* A poster's picture in the face's place: the same 40px circle. */
+.picture {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--card);
+}
+
+/* Trador's Follow back on a follow row: a 36px brand pill, centred on the row, in a 44px tap area. */
+.followBack {
+  align-self: center;
+  flex-shrink: 0;
+  height: 44px;
+  padding: 0;
+  background: none;
+}
+
+.followBack span {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.following {
+  align-self: center;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+/* Trador's LoadMore: a soft pill under the last row, 24px above and below. */
+.more {
+  display: flex;
+  justify-content: center;
+  padding: 24px 0;
+}
+
+.moreButton {
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--overlay-wash);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.moreButton:hover {
+  color: var(--text-1);
+}
+
+/* Notifications: Trador's group headings and rows. */
+.section {
+  margin: 0;
+  padding: 20px 16px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.note {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  color: var(--text-1);
+  text-decoration: none;
+  transition: background-color 0.15s;
+}
+
+.note:hover {
+  background: var(--hover);
+}
+
+/* What is new: a small purple dot on the app's dark rows. */
+.note {
+  border: 1px solid transparent;
+  border-radius: 16px;
+}
+
+/* Unread: the app's own dark look with a small purple dot (the owner, 2026-10-18: the purple card was too loud). */
+.note.unread {
+  position: relative;
+}
+
+.note.unread::after {
+  content: '';
+  position: absolute;
+  top: 16px;
+  right: 12px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+/* The settings button on Notifications: round. */
+.roundButton {
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.noteText {
+  min-width: 0;
+  flex: 1;
+}
+
+.noteHead {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--text-1);
+}
+
+.noteBody {
+  display: -webkit-box;
+  margin: 2px 0 0;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.noteAge {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+/* The spinner that follows a pull down: Trador's 32px popup chip under the status bar. */
+.pull {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: calc(10px + var(--safe-top));
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pull > span {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgb(13 13 16 / 85%);
+  color: var(--text-2);
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+}
+
+.spinning svg {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Feed settings, inside the shared sheet (shared/ui/Sheet.tsx): Trador's cards on its popup ground. */
+.sheetNote {
+  margin: 8px 4px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.guide {
+  margin: 8px 0 12px;
+  padding: 14px 16px;
+  border-radius: var(--r-card);
+  background: var(--card);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.guide ol {
+  margin: 8px 0;
+  padding-left: 20px;
+  color: var(--text-2);
+}
+
+.guide span {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.set {
+  margin-top: 12px;
+  padding: 4px 16px;
+  border-radius: var(--r-card);
+  background: var(--card);
+}
+
+.setRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.setRow + .setRow,
+.set > div + div .setRow {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.setRow b {
+  display: block;
+  font-size: 14.5px;
+}
+
+.setRow span {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.switch {
+  position: relative;
+  width: 46px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  background: var(--border);
+  transition: background 0.15s;
+}
+
+.switch span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+
+.switchOn {
+  background: var(--brand);
+}
+
+.switchOn span {
+  transform: translateX(18px);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 6px;
+  padding: 0 0 12px;
+}
+
+.chip,
+.chipOn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.chip {
+  background: var(--input);
+  color: var(--text-3);
+}
+
+.chipOn {
+  background: rgb(153 69 255 / 20%);
+  color: var(--text-1);
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: 32px 32px 32px;
+  align-items: center;
+  text-align: center;
+}
+
+.stepper button {
+  height: 32px;
+  border-radius: 16px;
+  background: var(--input);
+  color: var(--text-1);
+  font-size: 18px;
+}
+
+/* Each small control answers a 44px touch: an invisible edge around it, the look unchanged. */
+.chip,
+.chipOn,
+.stepper button {
+  position: relative;
+}
+
+.switch::before,
+.chip::before,
+.chipOn::before,
+.stepper button::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+.chip::before,
+.chipOn::before {
+  inset: -7px -3px;
+}
+
+.stepper button::before {
+  inset: -6px;
+}
+
+.times {
+  display: flex;
+  gap: 12px;
+  padding-bottom: 12px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.times input {
+  margin-left: 6px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--text-1);
+  font: inherit;
+}
+
+.link {
+  display: block;
+  padding: 0 0 12px;
+  color: var(--brand);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* The notifications ask after sign-in (PushAsk.tsx), in the shared sheet: one line of what is sent, then its two buttons full width. */
+.askText {
+  margin: 4px 4px 8px;
+  color: var(--sheet-text);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.askButtons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.askButtons > button {
+  width: 100%;
+}
+
+/* A notification about a post or a narrative: a compact card, its reason on top (NoteCards.tsx). */
+.cardItem {
+  padding: 6px 0;
+}
+
+.noteCard {
+  display: block;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--text-1);
+  text-decoration: none;
+}
+
+/* Unread: the same dark card with a small purple dot, never a purple card. */
+.noteCardUnread {
+  position: relative;
+}
+
+.noteCardUnread::after {
+  content: '';
+  position: absolute;
+  top: 16px;
+  right: 14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.noteCardUnread .reasonAge {
+  margin-right: 14px;
+}
+
+.reason {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.reasonIcon {
+  display: inline-flex;
+  color: var(--brand);
+}
+
+.reasonText {
+  flex: 1;
+  min-width: 0;
+}
+
+.reasonAge {
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.cardRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.cardText {
+  flex: 1;
+  min-width: 0;
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cardMeta {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.cardUp {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--up);
+}
+
+.cardViews {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.cardViewsN {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--text-1);
+}
+
+.cardCoin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  font-size: 14px;
+}
+
+.cardCoinLabel {
+  color: var(--text-3);
+}

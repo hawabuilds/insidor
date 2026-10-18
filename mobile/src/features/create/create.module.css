@@ -1,11 +1,28 @@
+/*
+ * The Create sheet (CreateCoin.tsx, NameSuggestions.tsx), sized after Trador's CreateSheet: a
+ * 76px picture beside two 36px fields, one row of chips, a two-line description, the socials as
+ * one row of three 34px fields, one dev-buy row, two fixed lines (cost, creator fee) and a 52px
+ * button slot. The whole form is about 470px tall inside the modal, so it fits a 390×844 phone
+ * without scrolling.
+ *
+ * What breaks if changed carelessly: the sheet must not change height once it is open. The modal
+ * is centred, so a slot that grows or shrinks when its answer arrives moves every field on the
+ * sheet. Every slot that waits on a read has a fixed height (.tickerLine, .chips, .lines,
+ * .action); keep it fixed. What the person opens themselves — the ticker's coin list, the
+ * owner's name calls — has a max-height and scrolls inside itself, so it can never push the
+ * Create button off the screen. The why line is amber, not red: red means a price going down
+ * (tokens.css rule 1).
+ */
+
 .notice > div {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
 }
 
 .identity {
   display: flex;
-  gap: 14px;
-  align-items: center;
+  gap: 12px;
+  align-items: flex-start;
+  margin-top: 14px;
 }
 
 .picture {
@@ -13,17 +30,31 @@
   flex: none;
 }
 
+.picked {
+  display: block;
+  width: 76px;
+  height: 76px;
+  border-radius: 13px;
+  object-fit: cover;
+}
+
 .change {
   position: absolute;
   left: 50%;
-  bottom: -9px;
+  bottom: -8px;
   transform: translateX(-50%);
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 8px;
   background: var(--popup);
   box-shadow: inset 0 0 0 1px var(--border);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.file {
+  display: none;
 }
 
 .inputs {
@@ -31,23 +62,27 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
-.inputs input {
+.inputs input,
+.description,
+.socials input {
   width: 100%;
-  height: 40px;
+  height: 36px;
   padding: 0 12px;
   border: 0;
   border-radius: 11px;
   background: var(--input);
   box-shadow: inset 0 0 0 1px var(--border-subtle);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   outline: none;
 }
 
-.inputs input:focus {
+.inputs input:focus,
+.description:focus,
+.socials input:focus {
   box-shadow: inset 0 0 0 1px var(--brand);
 }
 
@@ -55,40 +90,135 @@
   text-transform: uppercase;
 }
 
-.check {
-  margin: 18px 0 0;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--card);
-  font-size: 13px;
+/* The one line under the ticker: Free, Taken by N coins (a link), Couldn't check. One line, fixed. */
+.tickerLine {
+  align-self: flex-start;
+  max-width: 100%;
+  height: 16px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 16px;
+  padding: 0 0 0 4px;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.free {
   color: var(--text-2);
+}
+
+.taken {
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.coins {
+  margin: 8px -18px 0;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.note {
+  margin: 6px 18px 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* The other name ideas: one row, scrolling sideways, never wrapping, always 26px tall. */
+.chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin: 12px -18px 0;
+  padding: 0 18px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.chips::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* A blank chip held in the row while the name ideas are read. */
+.chipHeld {
+  flex: none;
+  height: 26px;
+  border-radius: 13px;
+  background: var(--card);
+}
+
+.chipsNone {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.description {
+  display: block;
+  height: 52px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-1);
+  font-family: inherit;
+  resize: none;
+}
+
+/* The socials: one row of three short fields, so they cost one line of height, not three. */
+.socials {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.socials input {
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
 }
 
 .devBuy {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
-  margin-top: 16px;
+  gap: 8px;
+  margin-top: 12px;
 }
 
-.devBuy > div:first-child {
-  display: flex;
-  flex-direction: column;
-  font-size: 14px;
-}
-
-.devBuy span {
-  font-size: 11.5px;
-  color: var(--text-3);
-  line-height: 1.3;
+.label {
+  flex: none;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
 }
 
 .presets {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex: none;
+  gap: 4px;
 }
 
 .preset {
@@ -98,8 +228,8 @@
   border-radius: 14px;
   background: var(--card);
   color: var(--text-2);
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 800;
 }
 
 .presetOn {
@@ -107,49 +237,169 @@
   color: #fff;
 }
 
-.devBuy .amount {
-  margin-left: 4px;
-  font-size: 14px;
+.custom {
+  display: flex;
+  align-items: center;
+  width: 88px;
+  height: 28px;
+  padding-right: 8px;
+  border-radius: 14px;
+  background: var(--input);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.custom:focus-within {
+  box-shadow: inset 0 0 0 1px var(--brand);
+}
+
+.custom input {
+  width: 100%;
+  min-width: 0;
+  padding: 0 0 0 8px;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
   font-weight: 700;
+  text-align: right;
+  outline: none;
+}
+
+.custom small {
+  padding-left: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
+/* Cost, then the creator fee or why the last try failed: one fixed line each. */
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.cost,
+.fee,
+.failed {
+  height: 17px;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cost {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.failed {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.moreLink {
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
+.more {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 34vh;
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.fee {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.fee b {
   color: var(--text-1);
 }
 
-.amount small {
-  font-size: 10.5px;
-  color: var(--text-3);
+.call {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12.5px;
 }
 
-.terms {
-  margin: 14px 0 0;
-}
-
-.terms > div {
-  display: flex;
-  justify-content: space-between;
-  padding: 4px 0;
-  font-size: 13.5px;
-}
-
-.terms dt {
-  color: var(--text-3);
-}
-
-.terms dd {
+.why {
   margin: 0;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--amber);
 }
 
-.unknown {
-  color: var(--text-3);
+.working {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+/* The button's slot: always 52px, whatever it holds, so nothing above it moves. */
+.action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+  margin-top: 12px;
 }
 
 .create {
   width: 100%;
-  margin-top: 16px;
 }
 
-.foot {
-  margin: 10px 0 0;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-3);
+/* Trador's Launched: the logo, then View coin and Share on X. */
+.launched {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.view,
+.share {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  border-radius: var(--r-control);
+  font-weight: 800;
+}
+
+.view {
+  height: 46px;
+  margin-top: 6px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 14px;
+}
+
+.share {
+  height: 40px;
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12.5px;
 }

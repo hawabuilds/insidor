@@ -41,6 +41,7 @@
  * post count would, a match score would not.
  */
 
+import type { OriginStatus } from '@insidor/contracts/origin.ts';
 import type {
   Fidelity,
   FingerprintKind,
@@ -51,8 +52,10 @@ import type {
   SourceHealth,
 } from '@insidor/contracts';
 import type { StoryOrigin } from '@insidor/contracts/story.ts';
+import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import { sourceState } from '@insidor/core';
 
+import { narrativeStage } from './narrative-stage.ts';
 import { orderByRecency } from './order.ts';
 import type { Orderable } from './order.ts';
 import {
@@ -67,6 +70,7 @@ import {
   type WireStoryProvenance,
   type WireBoardRow,
   type WireCoin,
+  type WireCoinOrigin,
   type WireCoinLink,
   type WireEvidence,
   type WireFeedSource,
@@ -81,6 +85,7 @@ import {
   type WireSourceHealth,
   type WireSpark,
   type WireSparkPoint,
+  type WireEarliestPost,
   type WireStory,
 } from './wire.ts';
 
@@ -123,6 +128,13 @@ export interface ReachReading {
   readonly atMs: Millis;
   readonly fidelity: Fidelity['kind'];
   readonly rate: Rate;
+  /**
+   * The counter as read at `atMs`, whatever its rate: null when unreadable, absent when the
+   * caller did not load it. Only the feeds' views bars read it (`rising.feedBarCountsEveryReading`),
+   * to hold a post to the same readings the scorer did. It reaches the wire in one case only: a
+   * first reading's count (rising.ts `firstCount`), which has no difference to give away.
+   */
+  readonly count?: number | null;
 }
 
 /**
@@ -139,8 +151,13 @@ export interface ReachReading {
 export type MemberRelation =
   | { readonly kind: 'seed' }
   | { readonly kind: 'carrier'; readonly carrier: FingerprintKind }
-  | { readonly kind: 'lineage'; readonly via: 'reproduction' | 'rebroadcast' }
+  /** `toItem`: the post the lineage pointer joins — the quoted post, or the post quoting it. */
+  | { readonly kind: 'lineage'; readonly via: 'reproduction' | 'rebroadcast'; readonly toItem: string | null }
   | { readonly kind: 'representation' }
+  /** The same picture, edited — an image embedding so close it is the same image. */
+  | { readonly kind: 'picture' }
+  /** The same name, and likely the same subject in the picture. */
+  | { readonly kind: 'nameImage' }
   | { readonly kind: 'adjudicated' };
 
 /** One post inside a story, with everything needed to show it and nothing more. */
@@ -219,6 +236,25 @@ export interface CoinFacts {
   readonly mintedAt: Millis | null;
   /** The latest reading we hold for this coin. `null` means we hold none at all. */
   readonly market: CoinMarket | null;
+  /** Where it came from, as the coin universe found it. `null` means it has not been checked. */
+  readonly origin?: CoinOriginFacts | null;
+  /**
+   * Found by searching a market data source by name, not seen minted. Such a coin is named on a
+   * story only when its proven origin post is one of the story's posts (coins.ts `holdSearchFound`).
+   */
+  readonly foundBySearch?: boolean;
+}
+
+/**
+ * A coin's origin status and the post it is about — never the reasoning that got there.
+ * `postOffsetMs` is the post's time minus the coin's launch: negative before, positive after.
+ */
+export interface CoinOriginFacts {
+  readonly status: OriginStatus;
+  /** The post the status is about, by our id; null when it names none. */
+  readonly postItemId?: string | null;
+  readonly post: { readonly authorLabel: string; readonly permalink: string | null; readonly postedAt: Millis | null } | null;
+  readonly postOffsetMs: number | null;
 }
 
 /**
@@ -251,6 +287,8 @@ export interface StoryFacts extends Orderable {
   readonly distinctSources: number;
   readonly members: readonly MemberFacts[];
   readonly coins: readonly CoinCandidate[];
+  /** Whether the story's name has been searched for coins. False with no coins projects a dash. */
+  readonly coinsLookedUp?: boolean;
   /**
    * Whether this story was on the previous committed frame. `isNew` is that and nothing
    * else — an arrival on this board, which is a fact about the board rather than a
@@ -466,6 +504,40 @@ export function projectFirstSeenAt(members: readonly MemberFacts[]): WireInstant
   return instant(null, members.length === 0 ? 'not_read_yet' : 'not_reported');
 }
 
+/**
+ * ★ THE EARLIEST POST WE HOLD, AND — ONLY WHEN PROVEN — THAT IT STARTED THE STORY.
+ *
+ * The earliest member by posted time, with its author and link: "Earliest post found" is
+ * always a true sentence about what we found, whether or not anything earlier exists.
+ *
+ * `startedBy` is the stronger claim and is made only on proof:
+ *
+ *   quoted       a quote joins it to a later post in the story — it quotes nothing earlier
+ *                in the story, and the story's posts lead back to it
+ *   samePicture  it carries the same picture as the rest, edited at most
+ *
+ * Never from a shared name, a keyword or "the same subject": those say the posts are about
+ * one thing, not that this one came first. A dash with a reason when no member has a time.
+ */
+export function projectEarliestPost(members: readonly MemberFacts[]): WireEarliestPost {
+  let earliest: { readonly member: MemberFacts; readonly at: Millis } | null = null;
+  for (const member of members) {
+    if (member.postedAt === null) continue;
+    if (earliest === null || member.postedAt < earliest.at) earliest = { member, at: member.postedAt };
+  }
+  if (earliest === null) return { at: null, why: members.length === 0 ? 'not_read_yet' : 'not_reported' };
+  const first = earliest.member;
+  const quoted =
+    (first.relation.kind === 'lineage' && first.relation.via === 'reproduction') ||
+    members.some((m) => m !== first && m.relation.kind === 'lineage' && m.relation.via === 'reproduction' && m.relation.toItem === first.itemId);
+  return {
+    at: earliest.at,
+    authorLabel: first.authorLabel,
+    permalink: first.permalink,
+    startedBy: quoted ? 'quoted' : first.relation.kind === 'picture' ? 'samePicture' : null,
+  };
+}
+
 /* ── coins ────────────────────────────────────────────────────────────── */
 
 /**
@@ -545,8 +617,35 @@ export function projectCoin(facts: CoinFacts, options: ProjectOptions): WireCoin
        only evidence for it is a quote, and a quote taken twenty minutes ago is not
        evidence about now. Absence of a current quote is absence of the affordance. */
     tradable: market?.tradable ?? false,
+    origin: projectCoinOrigin(facts.origin ?? null),
   };
 }
+
+/**
+ * ★ WHERE A COIN CAME FROM, SAID ONLY WITH HOW WE KNOW. A status that names a post carries the
+ * post and how long before the coin (or, for `afterLaunch`, after) it was made. Every other
+ * status — not checked, nothing found, only promotion, only an account — is a dash with its
+ * reason: none of them is a fact about the world worth a line of its own, and none of them
+ * may read as "no origin exists".
+ */
+export function projectCoinOrigin(origin: CoinOriginFacts | null): WireCoinOrigin {
+  if (origin === null || origin.status === 'not_checked_yet') return { kind: 'unknown', why: 'not_read_yet' };
+  const named = ORIGIN_KIND[origin.status];
+  if (named === undefined || origin.post === null) return { kind: 'unknown', why: 'not_reported' };
+  return {
+    kind: named,
+    post: { authorLabel: origin.post.authorLabel, permalink: origin.post.permalink, postedAt: instant(origin.post.postedAt, 'not_reported') },
+    offset: measured(origin.postOffsetMs, 'not_reported'),
+  };
+}
+
+const ORIGIN_KIND: Partial<Record<OriginStatus, Exclude<WireCoinOrigin['kind'], 'unknown'>>> = {
+  linked_by_creator: 'linkedByCreator',
+  matched_by_insidor: 'matchedByInsidor',
+  found_by_team: 'foundByTeam',
+  influencer_origin: 'influencer',
+  viral_after_launch: 'afterLaunch',
+};
 
 /**
  * The row's button, as a closed union with nothing left for the client to decide.
@@ -566,8 +665,11 @@ export function projectCoin(facts: CoinFacts, options: ProjectOptions): WireCoin
 export function projectCoins(
   candidates: readonly CoinCandidate[],
   options: ProjectOptions,
+  lookedUp = true,
 ): WireCoinLink {
-  if (candidates.length === 0) return { kind: 'none' };
+  /* No coin, and nobody has searched for one yet: a dash, never "none", which puts Create on
+     the row and tells a user nothing exists. */
+  if (candidates.length === 0) return lookedUp ? { kind: 'none' } : { kind: 'pending' };
 
   const confident = candidates.filter((candidate) => candidate.confident);
   if (confident.length === 0) return { kind: 'unsure', claimCount: candidates.length };
@@ -675,6 +777,8 @@ function fromTheOneCoin(
       return read(coins.coin);
     case 'none':
       return measured(null, 'not_minted');
+    case 'pending':
+      return measured(null, 'not_read_yet');
     case 'unsure':
     case 'several':
       return measured(null, 'not_reported');
@@ -1172,7 +1276,7 @@ export function projectPairFeed(
 export function relationText(relation: MemberRelation): string {
   switch (relation.kind) {
     case 'seed':
-      return 'The earliest post we found with this in it.';
+      return 'The first post we found with this in it.';
     case 'carrier':
       return carrierText(relation.carrier);
     case 'lineage':
@@ -1181,6 +1285,10 @@ export function relationText(relation: MemberRelation): string {
         : 'A repost of an earlier post.';
     case 'representation':
       return 'Says much the same thing as the rest.';
+    case 'picture':
+      return 'Uses the same picture, edited.';
+    case 'nameImage':
+      return 'Names the same thing, with a picture of the same subject.';
     case 'adjudicated':
       return 'A person confirmed this belongs here.';
   }
@@ -1242,6 +1350,8 @@ function coinSentence(coins: WireCoinLink): string {
   switch (coins.kind) {
     case 'none':
       return 'Nothing has been minted from this yet.';
+    case 'pending':
+      return 'Whether a coin exists for this is still being checked.';
     case 'unsure':
       /* The count is a fact. Which of them is the real one is a judgement we have not
          made, and saying so plainly is the point of this branch. */
@@ -1319,7 +1429,7 @@ export function projectBoardRow(story: StoryFacts, options: ProjectOptions): Wir
   if (title === null) return null;
 
   const readings = representativeReach(story.members);
-  const coins = projectCoins(story.coins, options);
+  const coins = projectCoins(story.coins, options, story.coinsLookedUp ?? true);
 
   const row: WireBoardRow = {
     id: story.storyId,
@@ -1362,7 +1472,7 @@ export function projectStory(
   if (title === null) return null;
 
   const readings = representativeReach(story.members);
-  const coins = projectCoins(story.coins, options);
+  const coins = projectCoins(story.coins, options, story.coinsLookedUp ?? true);
 
   const page: WireStory = {
     id: story.storyId,
@@ -1374,8 +1484,12 @@ export function projectStory(
     spark: projectSpark(readings, options.sparkWindowMs),
     momentum: projectMomentum(readings),
     firstSeenAt: projectFirstSeenAt(story.members),
+    earliestPost: projectEarliestPost(story.members),
     coins,
     evidence: projectEvidence(story.members),
+    /* Early, Forming or Big: a name for the count of posts listed and its top post's views,
+       from the same members and readings this page shows (narrative-stage.ts). */
+    stage: narrativeStage(story.members.length, knownLevel(readings), DEFAULT_POLICY),
     /* There is no discussion table. An empty list says "nobody has said anything here",
        which is true, and it is the only honest thing to send until the table exists. */
     discussion: [],
@@ -1420,10 +1534,13 @@ export interface ProjectedBoard {
 export function projectBoard(
   stories: readonly StoryFacts[],
   options: ProjectOptions,
+  /* The board's order, when its caller has one (the narratives' gain in the last hour,
+     narrative-frame.ts); by default the newest activity first. */
+  order: (stories: readonly StoryFacts[]) => readonly StoryFacts[] = orderByRecency,
 ): ProjectedBoard {
   const rows: WireBoardRow[] = [];
   const withheld: string[] = [];
-  for (const story of orderByRecency(stories)) {
+  for (const story of order(stories)) {
     let row: WireBoardRow | null;
     try {
       row = projectBoardRow(story, options);

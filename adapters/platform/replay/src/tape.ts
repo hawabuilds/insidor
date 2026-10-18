@@ -11,7 +11,7 @@
  * edited by hand is the most likely source of a malformed one.
  */
 
-import type { Counter, CounterKind, CounterSet, Fidelity, Fingerprint, Item, MediaRef, Millis } from '@insidor/contracts';
+import type { Author, Counter, CounterKind, CounterSet, Fidelity, Fingerprint, Item, MediaRef, Millis } from '@insidor/contracts';
 import { sourceId } from '@insidor/contracts/ids.ts';
 import type { AuthorKey, ItemId, SourceId } from '@insidor/contracts/ids.ts';
 import type { Capabilities } from '@insidor/contracts/ports/platform.ts';
@@ -35,6 +35,12 @@ export interface Tape {
    */
   readonly capabilities: Capabilities;
   readonly items: readonly Item[];
+  /**
+   * The accounts behind `items`, as recorded. A tape recorded before authors were kept has
+   * none, and its posts replay with no handle — uncited on a story page, which is the
+   * honest result of not having recorded one.
+   */
+  readonly authors: readonly Author[];
   readonly readings: readonly TapeReading[];
 }
 
@@ -137,6 +143,19 @@ function decodeFingerprints(raw: unknown): readonly Fingerprint[] {
 }
 
 /**
+ * A tape says whether each post on it was recorded from a source or written by hand, and
+ * there is no default. A replay of a recording is still a post a person made; a tape
+ * somebody typed is not, and a decoder that guessed would put a typed post on a live board.
+ */
+function decodeOrigin(raw: unknown): Item['origin'] {
+  const origin = str(raw);
+  if (origin !== 'observed' && origin !== 'fixture') {
+    throw new VendorShapeError(VENDOR, 'origin', `is ${String(origin)}`);
+  }
+  return origin;
+}
+
+/**
  * @param at the instant the REPLAY read it. Everything else comes off the tape
  *           verbatim, including each counter's original observedAt — those are
  *           the readings kinetics is being replayed against and rewriting them
@@ -149,6 +168,7 @@ export function decodeItem(raw: unknown, at: Millis): Item {
     itemId: required(str(r.itemId), 'itemId') as ItemId,
     source: required(str(r.source), 'source') as SourceId,
     sourceItemId,
+    origin: decodeOrigin(r.origin),
     authorKey: required(str(r.authorKey), 'authorKey') as AuthorKey,
     postedAt: num(r.postedAt),
     firstSeenAt: at,
@@ -193,12 +213,27 @@ function decodeCapabilities(raw: unknown, source: SourceId): Capabilities {
   };
 }
 
+/** One recorded account. Its handle is whatever was recorded, or null; never derived. */
+export function decodeAuthor(raw: unknown, at: Millis, index = 0): Author {
+  const a = rec(raw);
+  const handle = str(a.handle);
+  return {
+    authorKey: required(str(a.authorKey), `authors[${index}].authorKey`) as AuthorKey,
+    source: sourceId(required(str(a.source), `authors[${index}].source`)),
+    firstSeenAt: at,
+    handle: handle === null || handle.trim() === '' ? null : handle.trim(),
+    audience: null,
+    rosterTier: null,
+  };
+}
+
 export function decodeTape(raw: unknown, at: Millis): Tape {
   const t = rec(raw);
   const source = sourceId(required(str(t.source), 'source'));
   const capabilities = decodeCapabilities(t.capabilities, source);
 
   const items = arr(t.items).map((i) => decodeItem(i, at));
+  const authors = arr(t.authors).map((a, i) => decodeAuthor(a, at, i));
   const readings = arr(t.readings).map((entry, i) => {
     const r = rec(entry);
     return {
@@ -213,6 +248,7 @@ export function decodeTape(raw: unknown, at: Millis): Tape {
     recordedAt: required(num(t.recordedAt), 'recordedAt'),
     capabilities,
     items,
+    authors,
     readings,
   };
   assertTapeHonoursCapabilities(tape);

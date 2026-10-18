@@ -51,9 +51,28 @@
  * not checkable from inside the database.
  */
 
-import { candidateId } from '@insidor/contracts/ids.ts';
-import type { ItemId } from '@insidor/contracts/ids.ts';
-import type { Decision, Item, Millis, Observation, Policy } from '@insidor/contracts';
+import { candidateId, pairId } from '@insidor/contracts/ids.ts';
+import type { ItemId, StoryId } from '@insidor/contracts/ids.ts';
+import type { CounterSet, Decision, Item, ItemOrigin, Millis, Observation, Policy } from '@insidor/contracts';
+import type { Meter } from '@insidor/contracts/ports/meter.ts';
+import type { PlatformRegistry } from '@insidor/platform-registry';
+import type { JudgementRepo } from '@insidor/contracts/ports/store.ts';
+import type { BackfilledPost, PgBackfillRepo, PgImageEmbeddingRepo, PgPostJudgementRepo } from '@insidor/store';
+import type { Story } from '@insidor/contracts/story.ts';
+import {
+  afterMembership,
+  joinMember,
+  joinTarget,
+  latestCounters,
+  observationsFrom,
+  owesASeed,
+  presentationFor,
+  nameKey,
+  rankByVelocity,
+  seedStory,
+  withNameCarriers,
+  type PictureInputs,
+} from '@insidor/core';
 import type {
   PgAssetRepo,
   PgAuthorRepo,
@@ -67,14 +86,24 @@ import type {
   AdmitInput,
   DetectInput,
   GroupInput,
+  Logged,
   QualifyInput,
   RankInput,
   ResolveInput,
   StageWork,
   TrackInput,
 } from '../loop.ts';
+import { errorText, type Logger } from '../log.ts';
 import { NotImplemented } from '../not-implemented.ts';
 import { judgeStories, type JudgingDeps } from './judge.ts';
+import { checkPair, type PairCheckDeps } from './image-pairs.ts';
+import { offFeedTooOld, staleUnpassed, worthRereading } from './track-gate.ts';
+import { pickPaidReads } from './paid-reads.ts';
+import { heldDecisionReads } from './decision-log-cache.ts';
+
+/** The source held to the short-video growth window (Policy.rising.shortVideoFastWindowMs), as score-posts.ts names it. */
+const SHORT_VIDEO_SOURCE = 'tiktok';
+import { sourceHandles } from './handle-cache.ts';
 
 /* ── operational constants ────────────────────────────────────────────────
    Cadences, page sizes and lookbacks — how much is fetched, never what is decided.
@@ -106,14 +135,39 @@ const PULL_OVERSCAN = 4;
  * policy would refuse — it only decides how much is read.
  */
 const ADMIT_LOOKBACK_MS = 2 * MS_PER_DAY;
-const TRACK_LOOKBACK_MS = 7 * MS_PER_DAY;
 const DETECT_LOOKBACK_MS = 2 * MS_PER_DAY;
 const GROUP_LOOKBACK_MS = 2 * MS_PER_DAY;
 /** The window the observation series is fetched over, for the stages that difference it. */
 const OBSERVATION_WINDOW_MS = 7 * MS_PER_DAY;
+/**
+ * Room left below a pull's first-seen floor when a decision-log read is bounded by it.
+ *
+ * No decision about a post predates its first sighting (`first_seen_at` is never
+ * overwritten), so a read bounded by the oldest first sighting in a pull returns what an
+ * unbounded one would. The hour covers a clock that disagrees with the database's; it
+ * only widens the read.
+ */
+const DECISION_FLOOR_SLACK_MS = MS_PER_HOUR;
 /** Open stories an arriving item is scored against. Bounded by recency, per StoryRepo. */
 const GROUP_CANDIDATE_WINDOW_MS = 12 * MS_PER_HOUR;
-const GROUP_CANDIDATE_LIMIT = 200;
+/**
+ * ★ SIZED TO HOLD THE WHOLE WINDOW, NOT A PAGE OF IT. This was 200, newest first — and
+ * since nearly every post starts a story, 200 stories were the last ~20 minutes of posts,
+ * so the 12h window above was 20 minutes in practice and a post an hour after the first one
+ * about the same moment never saw it. About 600 posts an hour arrive; 12h is ~7,000 stories.
+ * Scoring a pair is a pure in-memory step; the window, not this cap, should be the bound.
+ */
+const GROUP_CANDIDATE_LIMIT = 10_000;
+/**
+ * Posts that started a story on their own, re-asked per pass once the judge has named them
+ * (see `rehomes` in groupWork). Most posts are judged minutes after GROUP first saw them.
+ */
+const GROUP_REHOME_PER_PASS = 150;
+/**
+ * The prompt label of the judge's kind question (score-posts.ts `KIND_PROMPT_LABEL`). Its
+ * answers sit in the same table with the kind as the "name", and are never a post's name.
+ */
+const KIND_PROMPT_LABEL = 'post-kind';
 
 /**
  * The re-read budget one TRACK pass may spend.
@@ -132,6 +186,8 @@ const GROUP_CANDIDATE_LIMIT = 200;
  * makes the survivors a function of process order and destroys replay.
  */
 const TRACK_READ_BUDGET = 250;
+/** How long one source's batch of re-reads may take before the call is abandoned. */
+const TRACK_CALL_DEADLINE_MS = 2 * MS_PER_MINUTE;
 
 /* ── what this module needs from the store ────────────────────────────── */
 
@@ -142,6 +198,8 @@ export interface StageRepos {
   readonly stories: PgStoryRepo;
   readonly assets: PgAssetRepo;
   readonly decisions: PgDecisionRepo;
+  /** Posts fetched because of a story (0032). Absent: GROUP treats every post as an arrival. */
+  readonly backfill?: Pick<PgBackfillRepo, 'ofItems'>;
 }
 
 /* ── shared helpers ───────────────────────────────────────────────────── */
@@ -192,14 +250,12 @@ export interface StageRepos {
  * That is not a defect in the id scheme — the pair id is right, and `PairId`'s own
  * comment explains that deriving it from its two halves is what makes a re-decision
  * recognisable as a re-decision. It means the DURABLE filter for GROUP is membership
- * ("is this item already in a story") and for RESOLVE is the story→asset link, and
- * neither exists yet because neither stage's `apply` is wired. Matching on an id
- * PREFIX would work and is deliberately not done: it would couple this file to the
- * log's string format, which is exactly the coupling the label pipeline is warned off.
- *
- * Until those two writes land, GROUP re-decides on its cadence and its rows accumulate
- * — which is what a live runner would do anyway, and which is honest rather than
- * silently deduplicated against the wrong key.
+ * ("is this item already in a story") and for RESOLVE is the story→asset link. GROUP's
+ * is applied in `groupWork.pull`, now that its `apply` writes members. RESOLVE's link
+ * does not exist yet, so RESOLVE still re-decides on its cadence and its rows
+ * accumulate. Matching on an id PREFIX would work and is deliberately not done: it
+ * would couple this file to the log's string format, which is exactly the coupling the
+ * label pipeline is warned off.
  */
 const REDECIDE_AFTER_MS: Readonly<Record<string, number | null>> = {
   admit: null,
@@ -231,12 +287,14 @@ async function undecided<T>(
   idOf: (subject: T) => string,
   limit: number,
   now: Millis,
+  /** For a once-ever stage: no decision about these subjects can be older than this. */
+  floor: Millis | null = null,
 ): Promise<readonly T[]> {
   const after = REDECIDE_AFTER_MS[stage] ?? null;
   const decided = await repos.decisions.decidedSubjects(
     stage,
     subjects.map(idOf),
-    after === null ? null : now - after,
+    after === null ? floor : now - after,
   );
   const fresh: T[] = [];
   for (const subject of subjects) {
@@ -254,19 +312,40 @@ function lastReadAt(item: Item, observations: readonly Observation[]): Millis {
   return newest;
 }
 
+/** The newest measured views-per-minute on a post, or null when none has been measured. */
+function latestViewRate(observations: readonly Observation[]): number | null {
+  let newest: Observation | null = null;
+  for (const o of observations) {
+    if (o.kind !== 'reach' || o.rate.kind !== 'measured') continue;
+    if (newest === null || o.capturedAt > newest.capturedAt) newest = o;
+  }
+  return newest !== null && newest.rate.kind === 'measured' ? newest.rate.perMin : null;
+}
+
 /**
- * Consecutive newest-first readings that produced no usable rate.
+ * Consecutive newest-first READINGS that produced no usable rate.
  *
  * A streak, not a count: `flatReadsToDemote` is about a RUN of silence, because one
  * censored reading in the middle of a live series is a hiccup and three in a row is
  * the source having changed shape under us. Counting all of them instead would demote
  * an item for something that stopped happening an hour ago.
+ *
+ * ★ A READING IS EVERY COUNTER CAPTURED AT ONE INSTANT, not one observation row. This used
+ * to count rows, and a post's first read writes one row per counter — six on X — every one
+ * censored `no_prior` because there is nothing yet to difference against. That single read
+ * counted as six flat reads, past `flatReadsToDemote`, and every post was demoted a tier
+ * the moment it was first read. A reading with any measured rate ends the streak, and so
+ * does a first reading: `no_prior` is the absence of a past, not evidence of silence.
  */
 function censoredStreak(observations: readonly Observation[]): number {
+  const readings = new Map<number, Observation[]>();
+  for (const o of observations) readings.set(o.capturedAt, [...(readings.get(o.capturedAt) ?? []), o]);
+  const newestFirst = [...readings.entries()].sort((a, b) => b[0] - a[0]);
+
   let streak = 0;
-  for (let i = observations.length - 1; i >= 0; i -= 1) {
-    const o = observations[i];
-    if (o === undefined || o.rate.kind !== 'censored') break;
+  for (const [, rows] of newestFirst) {
+    if (rows.some((o) => o.rate.kind === 'measured')) break;
+    if (rows.some((o) => o.rate.kind === 'censored' && o.rate.reason === 'no_prior')) break;
     streak += 1;
   }
   return streak;
@@ -289,6 +368,8 @@ function censoredStreak(observations: readonly Observation[]): number {
  * happened before the decision is taken. See `apply` below.
  */
 function admitWork(repos: StageRepos, policy: Policy): StageWork<AdmitInput> {
+  /* The bar and the day's admission count, held ten minutes: see decision-log-cache.ts. */
+  const held = heldDecisionReads(repos.decisions);
   return {
     async pull(limit, ctx) {
       const now = ctx.now();
@@ -296,7 +377,10 @@ function admitWork(repos: StageRepos, policy: Policy): StageWork<AdmitInput> {
         now - ADMIT_LOOKBACK_MS,
         limit * PULL_OVERSCAN,
       );
-      const items = await undecided(repos, 'admit', page, (i) => i.itemId, limit, now);
+      /* "Ever admitted" bounded by the lookback: every post on this page was first seen
+         inside it, and nothing is decided about a post before it is seen. */
+      const items = await undecided(repos, 'admit', page, (i) => i.itemId, limit, now,
+        (now - ADMIT_LOOKBACK_MS - DECISION_FLOOR_SLACK_MS) as Millis);
       if (items.length === 0) return [];
 
       const authors = await repos.authors.byKeys(items.map((i) => i.authorKey));
@@ -308,7 +392,7 @@ function admitWork(repos: StageRepos, policy: Policy): StageWork<AdmitInput> {
          today — it falls to `quantileFloor`, which is a bar somebody chose rather
          than a zero that would admit everything. Clamped both ways so one strange
          night cannot open or shut the gate. */
-      const measured = await repos.decisions.scoreQuantile(
+      const measured = await held.scoreQuantile(
         'admit',
         now - MS_PER_DAY,
         policy.admit.quantile,
@@ -322,7 +406,7 @@ function admitWork(repos: StageRepos, policy: Policy): StageWork<AdmitInput> {
          decision log and not a counter in memory, because a counter in memory resets
          on every deploy and a counter in its own table is a second thing to keep in
          step with the first. */
-      const admittedToday = await repos.decisions.countSince(
+      const admittedToday = await held.countSince(
         'admit',
         'pass',
         now - MS_PER_DAY,
@@ -380,14 +464,79 @@ function admitWork(repos: StageRepos, policy: Policy): StageWork<AdmitInput> {
 
 /* ── TRACK ────────────────────────────────────────────────────────────── */
 
-function trackWork(repos: StageRepos, policy: Policy): StageWork<TrackInput> {
-  return {
+/**
+ * What TRACK needs to take a read: the sources, the meter, and whether money may be spent.
+ * The same shape as `JudgingDeps`, for the same reason — the effect is a paid call, and the
+ * budget is consulted before it, not discovered after.
+ */
+export interface TrackingDeps {
+  readonly platforms: Pick<PlatformRegistry, 'get' | 'has'>;
+  readonly meter: Meter;
+  readonly mode: 'dry' | 'live';
+  readonly log: Logger;
+  /** The clock for the call's deadline. The reading's own time comes from the adapter. */
+  readonly now: () => Millis;
+}
+
+function trackWork(repos: StageRepos, policy: Policy, tracking: TrackingDeps): StageWork<TrackInput> {
+  /* When each source that bills a re-read as a run was last given a batch: see the gate in `pull`. */
+  const lastPaidBatch = new Map<string, number>();
+  const work: StageWork<TrackInput> = {
     async pull(limit, ctx) {
       const now = ctx.now();
-      const page = await repos.items.admittedSince(
-        now - TRACK_LOOKBACK_MS,
+      /* The posts that are on screen, newest first — see `PgItemRepo.trackable`. */
+      /* Back as far as tracking lasts, and no further: a post past `maxTrackedHours` would
+         only be pulled to be told it is finished, every thirty seconds. */
+      /* And the new catch-all posts still young enough to clear a reach bar by growing, so the
+         judge ever sees them — see `rising.watchMinReachPerMinute`. */
+      /* ★ FRESH RE-READS (`feed.fresh`, off by default): unjudged catch-all posts keep being re-read
+         until `fresh.rereadMaxAgeMs` while their views average `fresh.rereadMinReachPerMinute`, so
+         the speed bar (30 to 90 minutes) has readings to fire on. Off: the first half hour at
+         `watchMinReachPerMinute`, as before. */
+      const fresh = policy.feed.fresh;
+      const onScreen = await repos.items.trackable(
+        now - policy.track.maxTrackedHours * MS_PER_HOUR,
         limit * PULL_OVERSCAN,
+        {
+          now,
+          since: now - (fresh.enabled ? Math.max(fresh.rereadMaxAgeMs, policy.rising.fypFastWindowMs) : policy.rising.fypFastWindowMs),
+          minPerMinute: fresh.enabled ? Math.min(fresh.rereadMinReachPerMinute, policy.rising.watchMinReachPerMinute) : policy.rising.watchMinReachPerMinute,
+          judgedSince: now - policy.track.youngWindowMin * MS_PER_MINUTE,
+          judgedMinReach: policy.rising.fypEarlyReach,
+          /* ★ The short-video source's unjudged posts over its own growth window, at the rate its
+             paid re-reads take a post as fast (work/paid-reads.ts picks and caps them). */
+          longer: { source: SHORT_VIDEO_SOURCE, since: (now - policy.rising.shortVideoFastWindowMs) as Millis, minPerMinute: policy.track.paidFastMinReachPerMinute },
+        },
       );
+      /* ★ NO PAID READ FOR A POST THAT CAN NEVER BE SHOWN — a firm "no", a failed name test, a
+         hidden narrative's unjudged watch post. See work/track-gate.ts for what is kept and
+         why: unjudged catch-all posts always are, because their reach decides their judging. */
+      const facts = await repos.items.trackingFacts(onScreen.map((i) => i.itemId));
+      /* ★ And none for a post past `track.offFeedMaxAgeMs` that is not on For You (track-gate.ts). */
+      const worth = onScreen.filter(
+        (i) => worthRereading(i.itemId, facts, policy) && !staleUnpassed(i.itemId, i.postedAt, now, facts, policy) && !offFeedTooOld(i.itemId, String(i.source), i.postedAt, now, facts, policy),
+      );
+      /* ★ A SOURCE THAT BILLS EVERY RE-READ AS A RUN is re-read in one run at most every
+         `track.paidRunEveryMinutes`, of at most `track.paidReadMaxPosts` posts: its young posts
+         growing fast on every run, the rest once their reading is `track.paidReadMinMinutes`
+         old (work/paid-reads.ts). Its other posts wait on the reading they have. The clock is
+         set only when a run has posts to read, so a pass with nothing due does not hold the
+         next one back; a restart may give one extra run. */
+      const paidSource = (source: string): boolean =>
+        tracking.platforms.has(source as never) && tracking.platforms.get(source as never).capabilities.billing === 'per-run';
+      const runDue = (source: string): boolean => now - (lastPaidBatch.get(source) ?? 0) >= policy.track.paidRunEveryMinutes * MS_PER_MINUTE;
+      const page = worth.filter((i) => !paidSource(String(i.source)));
+      for (const source of new Set(worth.map((i) => String(i.source)).filter((s) => paidSource(s) && runDue(s)))) {
+        const mine = worth.filter((i) => String(i.source) === source);
+        const read = await repos.observations.seriesForItems(mine.map((i) => i.itemId), now - OBSERVATION_WINDOW_MS);
+        /* When each was last asked about, answered or not: a deleted video never answers, and
+           clocked by its readings alone it took a place in every run (work/paid-reads.ts). */
+        const asked = await repos.decisions.lastAppliedPass('track', mine.map((i) => i.itemId), (now - MS_PER_DAY) as Millis);
+        const picked = pickPaidReads(mine.map((item) => ({ item, observations: read.get(item.itemId) ?? [], askedAt: asked.get(item.itemId) ?? null })), now as Millis, policy);
+        if (picked.length === 0) continue;
+        lastPaidBatch.set(source, now);
+        page.unshift(...picked);
+      }
       const items = await undecided(repos, 'track', page, (i) => i.itemId, limit, now);
       if (items.length === 0) return [];
 
@@ -403,10 +552,21 @@ function trackWork(repos: StageRepos, policy: Policy): StageWork<TrackInput> {
          a mirror of either in `public` would be a second copy of the same fact, free
          to disagree with the first, and the log is the copy that cannot be quietly
          edited. */
-      const lastTrack = await repos.decisions.latestForSubjects('track', ids);
-      const lastAdmit = await repos.decisions.latestForSubjects('admit', ids);
+      /* Bounded by the oldest first sighting on this page: no decision about a post predates
+         it, so the answer is the same and only the partitions that can hold it are read. */
+      const floor = (Math.min(...items.map((i) => i.firstSeenAt)) - DECISION_FLOOR_SLACK_MS) as Millis;
+      const lastTrack = await repos.decisions.latestForSubjects('track', ids, floor, 'item');
+      const lastAdmit = await repos.decisions.latestForSubjects('admit', ids, floor, 'item');
 
       const probationTier = policy.track.tierMinutes.length - 1;
+
+      /* ★ THE EARLIER BUILD'S SNAPSHOT TIERS: each post's latest measured view rate, ranked
+         across everything this pass is tracking. A post with no measured rate has no rank,
+         and TRACK keeps it on the middle tier rather than the slowest. */
+      const ranks = rankByVelocity(
+        items.map((item) => latestViewRate(series.get(item.itemId) ?? [])),
+        policy,
+      );
 
       return items.map((item, index) => {
         const observations = series.get(item.itemId) ?? [];
@@ -417,13 +577,14 @@ function trackWork(repos: StageRepos, policy: Policy): StageWork<TrackInput> {
           item,
           observations,
           lastReadAt: lastReadAt(item, observations),
-          /* ★ A NEW ITEM STARTS ON PROBATION, THE BOTTOM OF THE GRID, AND CLIMBS.
-             Not the top: `nextRead` moves at most one tier per read in either
-             direction, so starting an unknown item at tier 0 would hand it the most
-             expensive cadence in the system on the strength of nothing, and it would
-             take seven passes to come back down. Probation is where lead time is made
-             and it is where an item we have not made our minds up about belongs. */
-          tier: previous?.features['scheduledTier'] ?? probationTier,
+          /* ★ A NEW ITEM STARTS ON THE TOP TIER AND THE AGE FLOOR SLOWS IT. It used to start
+             on probation and climb one tier per read, on the strength of a score that never
+             changes after admission — so a minutes-old post was read every 78 minutes, the
+             exact window where views move fastest. TRACK's age floor (policy
+             `track.ageTierMinutes`) now holds every post to the tier its age allows, so
+             starting at the top costs a young post its dense reads and an old one
+             nothing: the floor puts it straight onto the slow grid. */
+          tier: previous?.features['scheduledTier'] ?? 0,
           /* Null before anything scored it, and null is not zero — schedule.ts holds
              the current tier on a null and would demote on a zero. The score comes
              from ADMIT because that is the last stage to have decided anything about
@@ -444,6 +605,7 @@ function trackWork(repos: StageRepos, policy: Policy): StageWork<TrackInput> {
              budget is not more exhausted than an empty one. */
           readsAvailable: Math.max(TRACK_READ_BUDGET - index, 0),
           costUsd: 0,
+          velocityRank: ranks[index] ?? null,
         };
       });
     },
@@ -451,25 +613,110 @@ function trackWork(repos: StageRepos, policy: Policy): StageWork<TrackInput> {
     subjectId: (input) => input.item.itemId,
 
     /**
-     * A TRACK `pass` means a read is due and affordable, and the read is the effect.
-     * Performing it needs a platform adapter's `observe()`, which this service does
-     * not import yet — so a pass owes an action nobody can take, and the row is left
-     * unapplied rather than stamped with a claim that a source was contacted.
+     * A TRACK `pass` means a read is due and affordable, and the read is the effect. Every
+     * other verdict owes nothing: `T6_not_due` and `T2_budget_shed` are holds that resolve
+     * by waiting, and `T3_terminal` is the absence of any further read.
      *
-     * Every other verdict owes nothing: `T6_not_due` and `T2_budget_shed` are holds
-     * that resolve by waiting, and `T3_terminal` is the absence of any further read.
+     * The reads are taken in `applyAll`, one call per source for the whole pass. This
+     * single-subject form exists for the interface and takes a batch of one.
      */
-    apply: (_input, receipt) => {
-      if (receipt.decision.verdict !== 'pass') return Promise.resolve();
-      return Promise.reject(
-        new NotImplemented(
-          'track.apply — the re-read itself: a platform adapter observe() plus ' +
-            'ObservationRepo.append. Until then a due read is logged and not taken, ' +
-            'and the row stays in the unapplied queue rather than claiming otherwise',
-        ),
-      );
+    async apply(input, receipt) {
+      const done = await work.applyAll!([{ input, receipt }]);
+      if (!done.has(receipt.rowId)) throw new Error('track.apply: the read was not taken this pass');
+    },
+
+    /**
+     * ★ ONE PRICED, BUDGET-CHECKED CALL PER SOURCE, and a row is carried out only when its
+     * read went out. In a dry run the reads are priced and not sent, and the rows wait in
+     * the repair queue — a dry run that stamped them would claim a source was contacted.
+     * A source with no live adapter, or one the meter refuses, waits the same way.
+     *
+     * A post the source did not return was still asked about, so its row is carried out
+     * with nothing appended: no reading is not a reading of zero, and TRACK's own
+     * `T4_unreachable` is how a post that keeps not answering is noticed.
+     */
+    async applyAll(logged) {
+      const done = new Set<string>();
+      const due = new Map<string, Logged<TrackInput>[]>();
+      for (const entry of logged) {
+        if (entry.receipt.decision.verdict !== 'pass') {
+          done.add(entry.receipt.rowId);
+          continue;
+        }
+        const source = String(entry.input.item.source);
+        due.set(source, [...(due.get(source) ?? []), entry]);
+      }
+
+      for (const [source, entries] of due) {
+        const sourceId = entries[0]!.input.item.source;
+        if (!tracking.platforms.has(sourceId)) {
+          tracking.log.warn('no live adapter for this source; its reads wait', { source, reads: entries.length });
+          continue;
+        }
+        const adapter = tracking.platforms.get(sourceId);
+        const ids = entries.map((e) => e.input.item.sourceItemId);
+        /* A source that addresses a post by URL needs each author's handle; the adapter reads it
+           synchronously from this cache, so it is filled from the store first (handle-cache.ts). */
+        if (adapter.capabilities.billing === 'per-run') {
+          const authors = await repos.authors.byKeys([...new Set(entries.map((e) => e.input.item.authorKey))]);
+          sourceHandles.warm(
+            source,
+            entries.flatMap((e) => {
+              const handle = authors.get(e.input.item.authorKey)?.handle;
+              return handle === null || handle === undefined ? [] : [[e.input.item.sourceItemId, handle] as const];
+            }),
+          );
+        }
+        const estimate = adapter.estimate({ kind: 'observe', sourceItemIds: ids });
+
+        if (!tracking.meter.mayspend(estimate.vendor, estimate.usd)) {
+          const line = tracking.meter.line(estimate.vendor);
+          tracking.log.warn('re-reads paused for budget; the call was not made', {
+            source,
+            reads: ids.length,
+            wouldSpendUsd: estimate.usd,
+            remainingUsd: line.remainingUsd,
+          });
+          continue;
+        }
+        if (tracking.mode === 'dry') {
+          tracking.log.info('DRY RUN — re-reads priced, not sent', { source, reads: ids.length, wouldSpendUsd: estimate.usd });
+          continue;
+        }
+
+        const now = tracking.now();
+        let answered: ReadonlyMap<string, CounterSet>;
+        try {
+          const result = await adapter.observe(ids, {
+            capUsd: policy.budget.observeUsdPerDay,
+            spentUsd: tracking.meter.spentUsd(estimate.vendor),
+            maxCalls: null,
+            deadline: (now + TRACK_CALL_DEADLINE_MS) as Millis,
+          });
+          answered = result.value;
+          tracking.log.info('re-reads taken', { source, asked: ids.length, answered: answered.size, usd: result.spend.usd });
+        } catch (e) {
+          tracking.log.warn('re-reads failed for this source; its rows wait', { source, reads: ids.length, err: errorText(e) });
+          continue;
+        }
+
+        for (const entry of entries) {
+          const counters = answered.get(entry.input.item.sourceItemId);
+          if (counters !== undefined) {
+            const capturedAt = Math.max(
+              ...Object.values(counters).map((c) => c?.observedAt ?? 0),
+            ) as Millis;
+            await repos.observations.append(
+              observationsFrom(entry.input.item.itemId, counters, latestCounters(entry.input.observations), capturedAt, policy.kinetics),
+            );
+          }
+          done.add(entry.receipt.rowId);
+        }
+      }
+      return done;
     },
   };
+  return work;
 }
 
 /* ── DETECT ───────────────────────────────────────────────────────────── */
@@ -547,21 +794,250 @@ function detectWork(repos: StageRepos): StageWork<DetectInput> {
 
 /* ── GROUP ────────────────────────────────────────────────────────────── */
 
-function groupWork(repos: StageRepos): StageWork<GroupInput> {
+/**
+ * What GROUP reads its picture evidence through. Null when there is no image vendor, judge or
+ * store to read it from: GROUP then groups on the free tiers alone, as it always could.
+ */
+export interface GroupingDeps {
+  readonly images: Pick<PgImageEmbeddingRepo, 'bestMatches'>;
+  readonly postScores: Pick<PgPostJudgementRepo, 'latest'>;
+  readonly storyJudgements: Pick<JudgementRepo, 'latest'>;
+  /** The same-subject question for borderline pictures; null when no judge can be asked. */
+  readonly pairs: PairCheckDeps | null;
+}
+
+function groupWork(repos: StageRepos, policy: Policy, grouping: GroupingDeps | null): StageWork<GroupInput> {
+  /* ★ THE BLOCK IS LIVE FOR THE WHOLE PASS. The loop decides and applies one input at a
+     time, but every input is built here up front. With a candidate list fixed at pull time,
+     two posts of the same moment arriving in the same page would each find nothing, each
+     seed a story of their own, and never meet — membership is the durable filter below, so
+     the second pass could not repair it. Each input therefore holds the SAME array for its
+     origin, and `apply` puts every seeded or grown story back into it before the next
+     input is decided. The decision row still records exactly the block it was decided
+     against, because the vector is computed at decide time. */
+  const blockOf = new WeakMap<GroupInput, Story[]>();
+  /* Posts the backfill fetched for one story. Decided against that story alone, and a post
+     that does not join it seeds nothing: a backfill finds a story's start, never a new story. */
+  const fromBackfill = new WeakSet<GroupInput>();
+  /* A post re-asked after the judge named it, with the one-post story it started (`rehomes`
+     below). Its block is the live block WITHOUT that story — a post always matches itself. */
+  const rehomeOf = new WeakMap<GroupInput, StoryId>();
+  /* Every array a story may sit in this pass: the live block per origin, and each re-asked
+     post's copy of it. A story that grows or is folded away is updated in all of them. */
+  let views: Story[][] = [];
+
+  /**
+   * The judge's names for the posts on this page and for the open stories' posts and selves.
+   *
+   * Post names are every PROPOSED name the judge gave the post, never the kind question's
+   * answer ("SPORT" is not a name — see `judgedNames`). A story's own QUALIFY answer adds its
+   * name and alternates, for the picture evidence.
+   */
+  async function pictureNames(items: readonly Item[], open: readonly Story[]) {
+    const byItem = new Map<string, readonly string[]>();
+    const byStory = new Map<string, readonly string[]>();
+    const members = await repos.stories.membersForStories(open.map((s) => s.storyId));
+    if (grouping === null) return { byItem, byStory, members };
+    const memberIds = [...members.values()].flat().map((m) => m.itemId);
+    const named = await repos.stories.judgedNames([...items.map((i) => i.itemId), ...memberIds], KIND_PROMPT_LABEL);
+    for (const id of [...items.map((i) => i.itemId), ...memberIds]) byItem.set(id, named.get(id) ?? []);
+    const namesOf = (j: { proposedName: string | null; alternateNames: readonly string[] } | undefined): string[] =>
+      j === undefined ? [] : [...(j.proposedName === null ? [] : [j.proposedName]), ...j.alternateNames];
+    const storyJudged = await grouping.storyJudgements.latest(open.map((s) => s.storyId));
+    for (const story of open) {
+      const own = namesOf(storyJudged.get(story.storyId)?.judgement);
+      const fromPosts = (members.get(story.storyId) ?? []).flatMap((m) => named.get(m.itemId) ?? []);
+      byStory.set(story.storyId, [...own, ...fromPosts]);
+    }
+    return { byItem, byStory, members };
+  }
+
+  /** One post's picture evidence against its candidate stories. */
+  async function pictureFor(
+    item: Item,
+    block: readonly Story[],
+    names: { byItem: ReadonlyMap<string, readonly string[]>; byStory: ReadonlyMap<string, readonly string[]> },
+  ): Promise<{ similarity: Record<string, Record<string, number>>; inputs: PictureInputs }> {
+    const similarity: Record<string, Record<string, number>> = {};
+    const storyNames: Record<string, readonly string[]> = {};
+    const confirmed: Record<string, boolean> = {};
+    /* An explicit "not the same subject" also vetoes the post's name carriers for that story
+       (match.ts `withoutDeniedNames`): two raccoons both called Jimothy are two stories. */
+    const denied: Record<string, boolean> = {};
+    const itemNames = names.byItem.get(item.itemId) ?? [];
+    for (const story of block) storyNames[story.storyId] = names.byStory.get(story.storyId) ?? [];
+    if (grouping === null || block.length === 0) return { similarity, inputs: { itemNames, storyNames, confirmed, denied } };
+
+    const space = policy.group.image.space;
+    const best = await grouping.images.bestMatches(item.itemId, block.map((s) => s.storyId), space);
+    const mine = new Set(itemNames.map(nameKey).filter((n) => n !== ''));
+    for (const [storyId, match] of best) {
+      similarity[storyId] = { [space]: match.similarity };
+      const borderline = match.similarity >= policy.group.image.borderline && match.similarity < policy.group.image.likely;
+      const named = (storyNames[storyId] ?? []).some((n) => mine.has(nameKey(n)));
+      if (borderline && named && grouping.pairs !== null) {
+        const answer = await checkPair(grouping.pairs, match.itemUri, match.memberUri);
+        confirmed[storyId] = answer === 'yes';
+        denied[storyId] = answer === 'no';
+      }
+    }
+    return { similarity, inputs: { itemNames, storyNames, confirmed, denied } };
+  }
+
+  /**
+   * A post the backfill fetched for one story: that story is its only candidate, and the post
+   * of ours that quoted it is its lineage — "a member quotes this" puts it in the story the
+   * same way "this quotes a member" does. Null when the story is gone or no longer open.
+   */
+  async function backfilledInput(
+    item: Item,
+    fetched: BackfilledPost,
+    open: readonly Story[],
+    names: Awaited<ReturnType<typeof pictureNames>>,
+  ): Promise<GroupInput | null> {
+    const story = open.find((s) => s.storyId === fetched.storyId) ?? (await repos.stories.byId(fetched.storyId));
+    if (story === null || story.state !== 'promoted' || story.origin !== item.origin) return null;
+    const block = [story];
+    const picture = await pictureFor(item, block, names);
+    const input: GroupInput = {
+      item,
+      candidates: block,
+      similarity: picture.similarity,
+      lineage: fetched.reachedFrom === null ? null : { via: 'reproduction', toItem: fetched.reachedFrom, story: story.storyId },
+      corpus: {},
+      picture: picture.inputs,
+      costUsd: 0,
+    };
+    blockOf.set(input, block);
+    fromBackfill.add(input);
+    return input;
+  }
+
+  /** Put the story's newest row into every array it sits in, or take it out of all of them. */
+  function refreshViews(id: StoryId, next: Story | null, home: Story[] | undefined): void {
+    for (const view of home === undefined || views.includes(home) ? views : [...views, home]) {
+      const index = view.findIndex((s) => s.storyId === id);
+      if (next === null) {
+        if (index !== -1) view.splice(index, 1);
+      } else if (index !== -1) view[index] = next;
+      else if (view === home) view.push(next);
+    }
+  }
+
+  /** Read the story back after a membership write, add carriers, promote if it clears the bar. */
+  async function settle(id: StoryId, item: Item, at: Millis, block: Story[] | undefined): Promise<void> {
+    const fresh = await repos.stories.byId(id);
+    if (fresh === null) throw new Error(`group.apply: story ${id} vanished after its member was written`);
+    const next = afterMembership(fresh, item, policy, at);
+    if (next !== fresh) await repos.stories.upsert(next);
+    if (block === undefined) return;
+    refreshViews(id, next, block);
+  }
+
   return {
     async pull(limit, ctx) {
       const now = ctx.now();
+      views = [];
       const page = await repos.items.admittedSince(
         now - GROUP_LOOKBACK_MS,
         limit * PULL_OVERSCAN,
       );
-      const items = await undecided(repos, 'group', page, (i) => i.itemId, limit, now);
-      if (items.length === 0) return [];
 
-      const candidates = await repos.stories.openSince(
+      /* ★ MEMBERSHIP IS GROUP'S DURABLE FILTER, as the note on REDECIDE_AFTER_MS says it
+         had to be. A post that already belongs to a story is not asked again — without this
+         it would be scored against its own story every pass and, the day a second story
+         shared one of its carriers, could land in both. The one exception is `rehomes`. */
+      const homes = await repos.stories.storiesOfItems(page.map((i) => i.itemId));
+
+      /* ★ EVERY POST, NOT ONLY WHAT ADMIT LET IN, and that is deliberate. ADMIT answers
+         "is this post worth spending money to TRACK" against a day-one bar most new
+         posts cannot clear. GROUP spends nothing, and the product's premise is the second
+         and third version of a moment — exactly the posts from unknown accounts that a
+         tracking budget turns away. Gating GROUP on ADMIT would leave a fresh deployment
+         grouping roughly the one post in eight that the explore and holdout lanes let
+         through. The money gate for stories is promotion, then the judge's budget. */
+      const homeless = page.filter((i) => !homes.has(i.itemId));
+      const items = [...(await undecided(repos, 'group', homeless, (i) => i.itemId, limit, now))]
+        /* Oldest first, so an original seeds its story before the copies in the same page
+           are decided against it. */
+        .sort((a, b) => a.firstSeenAt - b.firstSeenAt);
+
+      const open = [...(await repos.stories.openSince(
         now - GROUP_CANDIDATE_WINDOW_MS,
         GROUP_CANDIDATE_LIMIT,
-      );
+      ))];
+      /* ★ A REAL POST IS ONLY EVER COMPARED WITH REAL STORIES, and a seeded post with seeded
+         ones. A fixture story may name invented coins; a real post joining one would carry
+         that permission onto something a person actually posted. */
+      const blocks = new Map<ItemOrigin, Story[]>();
+      const blockFor = (origin: ItemOrigin): Story[] => {
+        let block = blocks.get(origin);
+        if (block === undefined) {
+          block = open.filter((s) => s.origin === origin);
+          blocks.set(origin, block);
+          views.push(block);
+        }
+        return block;
+      };
+
+      /* ★ THE PICTURE AND NAME EVIDENCE, RESOLVED HERE AND HANDED TO CORE AS DATA (core/src/
+         group/picture.ts, name-span.ts). The judge's names for every post in play, read once
+         for the page; for each post, its best image similarity to each candidate story; and,
+         only for a borderline picture whose names already match, the judge's same-subject
+         answer — asked once per pair, inside its daily cap. Without an image vendor, a judge
+         or any names, every map below is empty and GROUP groups on the free tiers alone. */
+      const names = await pictureNames(items, open);
+      const named = (item: Item): Item => withNameCarriers(item, names.byItem.get(item.itemId) ?? [], policy);
+
+      /* ★ REHOMES: A POST THAT STARTED A STORY ALONE, ASKED AGAIN ONCE THE JUDGE HAS NAMED IT.
+         GROUP decides a post within minutes of finding it; the judge names it only once its
+         views clear the bar, usually later. So the second post about a moment found the first
+         one still unnamed, and each started a story alone — measured: 775 of 788 stories had
+         one post. A one-post story whose post now carries a name its story does not is
+         re-asked against every other open story. If it joins one, its own story is folded
+         into that one (`merge`, which keeps both ids); if not, its story takes the name, so
+         the next post saying it finds it — and so it is not asked again.
+
+         A story of two or more is not re-asked — its posts already agreed on something — but
+         it takes its posts' late names here, so a named post re-asked after it can find it.
+         That write happens in the pull because no decision is owed for it: it only adds
+         carriers its own members already hold, and doing it twice changes nothing. */
+      const memberIds = new Set<ItemId>();
+      for (const story of open) {
+        for (const m of names.members.get(story.storyId) ?? []) {
+          if ((names.byItem.get(m.itemId) ?? []).length > 0) memberIds.add(m.itemId);
+        }
+      }
+      const memberItems = await repos.items.byIds([...memberIds]);
+      const rehomes: { story: Story; item: Item }[] = [];
+      /* Oldest story first, so the earliest post takes the name and a later one folds into
+         it — merge.ts's direction, which keeps a story's start where it was. */
+      const oldestFirst = [...open].sort((a, b) => a.earliestPostAt - b.earliestPostAt || (a.storyId < b.storyId ? -1 : a.storyId > b.storyId ? 1 : 0));
+      for (const story of oldestFirst) {
+        if (story.state !== 'candidate' && story.state !== 'promoted') continue;
+        const held = new Set(story.carriers.map((f) => `${f.kind}\u0000${f.key}`));
+        const late: Item[] = [];
+        for (const m of names.members.get(story.storyId) ?? []) {
+          const found = memberIds.has(m.itemId) ? memberItems.get(m.itemId) : undefined;
+          if (found === undefined) continue;
+          const item = named(found);
+          if (item.fingerprints.some((f) => !held.has(`${f.kind}\u0000${f.key}`))) late.push(item);
+        }
+        const first = late[0];
+        if (first === undefined) continue;
+        if (story.memberCount === 1 && story.state === 'candidate') {
+          if (rehomes.length < GROUP_REHOME_PER_PASS) rehomes.push({ story, item: first });
+          continue;
+        }
+        let next = story;
+        for (const item of late) next = afterMembership(next, item, policy, now);
+        if (next !== story) {
+          await repos.stories.upsert(next);
+          const index = open.indexOf(story);
+          if (index !== -1) open[index] = next;
+        }
+      }
+      if (items.length === 0 && rehomes.length === 0) return [];
 
       /* ★ THE LINEAGE LOOKUP, WHICH IS WHY IT IS AN INPUT AND NOT SOMETHING THE STAGE
          DOES. GroupInput.lineage's own doc: "`Item.reproductionOf` names an ITEM and
@@ -569,74 +1045,129 @@ function groupWork(repos: StageRepos): StageWork<GroupInput> {
          into story S' is a store lookup. A stage that could do a lookup could do a
          fetch." */
       const pointers: ItemId[] = [];
-      for (const item of items) {
+      for (const item of [...items, ...rehomes.map((r) => r.item)]) {
         const target = item.reproductionOf ?? item.rebroadcastOf;
         if (target !== null) pointers.push(target);
       }
       const storyOf = await repos.stories.storiesOfItems(pointers);
-
-      return items.map((item) => {
+      const lineageOf = (item: Item): GroupInput['lineage'] => {
         const reproduction = item.reproductionOf;
-        const rebroadcast = item.rebroadcastOf;
-        const target = reproduction ?? rebroadcast;
+        const target = reproduction ?? item.rebroadcastOf;
         const story = target === null ? undefined : storyOf.get(target);
+        if (target === null || story === undefined) return null;
+        return { via: reproduction !== null ? 'reproduction' : 'rebroadcast', toItem: target, story };
+      };
 
-        return {
+      const fetchedFor = repos.backfill === undefined ? new Map<ItemId, BackfilledPost>() : await repos.backfill.ofItems(items.map((i) => i.itemId));
+
+      /* Rehomes first: a named post folding into an older story should happen before this
+         page's new posts are decided, so they meet one story with the name rather than two. */
+      const inputs: GroupInput[] = [];
+      for (const { story, item } of rehomes) {
+        const shared = blockFor(item.origin);
+        const block = shared.filter((s) => s.storyId !== story.storyId);
+        views.push(block);
+        const picture = await pictureFor(item, block, names);
+        const input: GroupInput = {
           item,
-          candidates,
-          /* Empty because the embed port is not wired. carriers.ts is explicit that
-             this must DEGRADE the match rather than block it, and the vector keeps
-             `representationConsulted` and `representationPresent` as separate keys so
-             an outage, a short circuit and a genuine dissimilarity stay three
-             different rows for ever. */
-          similarity: {},
-          lineage:
-            target === undefined || target === null || story === undefined
-              ? null
-              : {
-                  via: reproduction !== null ? ('reproduction' as const) : ('rebroadcast' as const),
-                  toItem: target,
-                  story,
-                },
+          candidates: block,
+          similarity: picture.similarity,
+          lineage: lineageOf(item),
+          corpus: {},
+          picture: picture.inputs,
+          costUsd: 0,
+        };
+        blockOf.set(input, shared);
+        rehomeOf.set(input, story.storyId);
+        inputs.push(input);
+      }
+
+      for (const arrival of items) {
+        const fetched = fetchedFor.get(arrival.itemId);
+        if (fetched !== undefined) {
+          const input = await backfilledInput(arrival, fetched, open, names);
+          if (input !== null) inputs.push(input);
+          continue;
+        }
+        /* The post as GROUP matches it: its own carriers plus the judge's names it says. */
+        const item = named(arrival);
+        const block = blockFor(item.origin);
+        const picture = await pictureFor(item, block, names);
+
+        const input: GroupInput = {
+          item,
+          candidates: block,
+          /* The image space's best similarity per candidate story. A story with no
+             pictures, or a post with none, is absent — not consulted, never zero. */
+          similarity: picture.similarity,
+          lineage: lineageOf(item),
           /* Empty is the honest day-one state, and carriers.ts handles it by weighting
              a carrier the corpus has never seen at FULL strength rather than at zero —
              "A zero default would mean nothing joins until fourteen days of history
              exist." */
           corpus: {},
+          picture: picture.inputs,
           costUsd: 0,
         };
-      });
+        blockOf.set(input, block);
+        inputs.push(input);
+      }
+      return inputs;
     },
 
     subjectId: (input) => input.item.itemId,
 
     /**
-     * A GROUP `pass` is a join and owes a `public.story_member` row; an
-     * `M6_no_candidate_block` abstain owes a newly seeded candidate story. Both are
-     * real writes against tables that exist, and both are deliberately NOT made here.
+     * A `pass` is a join and writes a `public.story_member` row. A post no story claimed —
+     * `M6`, and also `M3`/`M5`, see `owesASeed` — seeds a new candidate story with itself
+     * as the first member. After either, the
+     * story is read back and PROMOTED if it now clears the breadth bar — promotion is what
+     * QUALIFY, and so the judge, look at, and it happens here because membership is the
+     * only thing that can change the answer.
      *
-     * The reason is that membership is the one artefact in this system that changes
-     * what every later stage sees — QUALIFY counts members, RESOLVE dates the story
-     * from them — so writing it is a change to the pipeline's behaviour rather than to
-     * its record-keeping, and it belongs in the change that wires GROUP's actuation
-     * rather than in the one that wires the log. Until then the join is decided,
-     * logged in full with its seven match channels, and left unapplied.
+     * The evidence is recomputed from the input by `joinTarget` rather than stored on the
+     * decision, and it is checked against the pair the decision names: a mismatch means the
+     * input changed between decide and apply, and writing a member then would record a
+     * reason nobody decided.
      *
-     * `M3_below_match_bar`, `M4_ambiguous_match`, `M5_generic_carrier` and
-     * `M9_member_cap` owe nothing: none of them adds a member.
+     * A re-asked post (`rehomes`) that joins takes its one-post story with it: the story is
+     * merged into the one it joined. One that does not join seeds nothing — it already has a
+     * story — and that story takes the post's name carriers instead.
+     *
+     * `M4_ambiguous_match` and `M9_member_cap` owe nothing: the first waits for a person,
+     * the second for room.
      */
-    apply: (_input, receipt) => {
-      const { verdict, reason } = receipt.decision;
-      const owesAJoin = verdict === 'pass';
-      const owesASeed = reason === 'M6_no_candidate_block';
-      if (!owesAJoin && !owesASeed) return Promise.resolve();
-      return Promise.reject(
-        new NotImplemented(
-          `group.apply — ${owesAJoin ? 'StoryRepo.addMembers for the join' : 'a seeded candidate story'}. ` +
-            'Membership changes what QUALIFY and RESOLVE see, so it is wired with ' +
-            "GROUP's actuation and not with the log",
-        ),
-      );
+    async apply(input, receipt) {
+      const { decision } = receipt;
+      const at = decision.decidedAt;
+      const block = blockOf.get(input);
+      const own = rehomeOf.get(input);
+
+      if (decision.verdict === 'pass') {
+        const match = joinTarget(input, policy);
+        if (match === null || pairId(input.item.itemId, match.story.storyId) !== decision.subjectId) {
+          throw new Error(`group.apply: the join for ${decision.subjectId} no longer reproduces`);
+        }
+        await repos.stories.addMembers([joinMember(input.item, match, at)]);
+        if (own !== undefined) {
+          await repos.stories.merge(own, match.story.storyId, at);
+          refreshViews(own, null, block);
+        }
+        await settle(match.story.storyId, input.item, at, block);
+        return;
+      }
+
+      if (own !== undefined) {
+        await settle(own, input.item, at, block);
+        return;
+      }
+
+      if (owesASeed(decision.reason) && !fromBackfill.has(input)) {
+        const { story, member } = seedStory(input.item, at);
+        await repos.stories.upsert(story);
+        await repos.stories.addMembers([member]);
+        await settle(story.storyId, input.item, at, block);
+      }
     },
   };
 }
@@ -690,22 +1221,20 @@ function qualifyWork(repos: StageRepos, judging: JudgingDeps): StageWork<Qualify
     subjectId: (input) => input.story.storyId,
 
     /**
-     * A QUALIFY `pass` owes a promotion and a rendered title — `StoryRepo.upsert` with
-     * state `promoted`, then `setPresentation`. Both exist. They are not written here
-     * for the same reason as GROUP: promotion decides what downstream stages are
-     * allowed to look at, so it changes the pipeline rather than the record.
+     * A QUALIFY `pass` writes what the story is shown under: the judge's proposed name and
+     * the earliest post's own picture, through `setPresentation`. Promotion is not written
+     * here — GROUP promotes, and QUALIFY only ever sees promoted stories (`S0` abstains on
+     * the rest), so a pass is always about a story that is already on the board.
      *
-     * With no judge wired every row is `Q1_unjudged` today, which owes nothing at all —
-     * so this branch is currently unreachable and is written for the day it is not.
+     * Every other verdict owes nothing. A story QUALIFY drops keeps its quoted title on the
+     * board; whether a dropped story should leave the board is RANK's question, not this one.
      */
-    apply: (_input, receipt) => {
-      if (receipt.decision.verdict !== 'pass') return Promise.resolve();
-      return Promise.reject(
-        new NotImplemented(
-          'qualify.apply — promotion and presentation (StoryRepo.upsert + setPresentation). ' +
-            'Promotion changes what downstream stages may look at, so it is wired with ' +
-            "QUALIFY's actuation and not with the log",
-        ),
+    async apply(input, receipt) {
+      if (receipt.decision.verdict !== 'pass') return;
+      const found = await repos.items.byIds(input.members.map((m) => m.itemId));
+      await repos.stories.setPresentation(
+        input.story.storyId,
+        presentationFor(input.judgement, [...found.values()]),
       );
     },
   };
@@ -909,12 +1438,18 @@ export interface StoreWork {
   readonly rank: StageWork<RankInput>;
 }
 
-export function storeWork(repos: StageRepos, policy: Policy, judging: JudgingDeps): StoreWork {
+export function storeWork(
+  repos: StageRepos,
+  policy: Policy,
+  judging: JudgingDeps,
+  tracking: TrackingDeps,
+  grouping: GroupingDeps | null = null,
+): StoreWork {
   return {
     admit: admitWork(repos, policy),
-    track: trackWork(repos, policy),
+    track: trackWork(repos, policy, tracking),
     detect: detectWork(repos),
-    group: groupWork(repos),
+    group: groupWork(repos, policy, grouping),
     qualify: qualifyWork(repos, judging),
     resolve: resolveWork(repos, policy),
     rank: rankWork(),

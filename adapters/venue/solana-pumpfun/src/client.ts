@@ -30,7 +30,119 @@
  * is decided for every path including this one.
  */
 
-import { NotImplemented } from '@insidor/vendor-kit';
+import { arr, num, rec, str, NotImplemented, VendorShapeError, VendorUnavailable } from '@insidor/vendor-kit';
+
+import { readCurveAccount, type CurveAccount } from './curve-account.ts';
+import { httpsUri } from './hostile.ts';
+
+const VENDOR_RPC = 'solana-rpc';
+const OLDEST_LABEL = 'POST rpc getTransactionsForAddress';
+const CURVE_LABEL = 'POST rpc getAccountInfo';
+const ASSET_LABEL = 'POST rpc getAsset';
+const ASSET_BATCH_LABEL = 'POST rpc getAssetBatch';
+const SIMULATE_LABEL = 'POST rpc simulateTransaction';
+const SEND_LABEL = 'POST rpc sendTransaction';
+const BALANCE_LABEL = 'POST rpc getTokenAccountsByOwner';
+/** A picture link longer than this is not one an honest issuer wrote. */
+const IMAGE_URI_MAX = 512;
+
+/** A getTransaction reply → landed or not, its payer, the accounts it named. Null when not found yet. */
+export function readLanded(raw: unknown): { readonly ok: boolean; readonly payer: string | null; readonly accounts: readonly string[] } | null {
+  const result = rec(raw).result;
+  if (result === null || result === undefined) return null;
+  const r = rec(result);
+  const keys = arr(rec(rec(r.transaction).message).accountKeys).flatMap((k) => {
+    const v = typeof k === 'string' ? k : str(rec(k).pubkey);
+    return v === null ? [] : [v];
+  });
+  const err = rec(r.meta).err;
+  return { ok: err === null || err === undefined, payer: keys[0] ?? null, accounts: keys };
+}
+
+/**
+ * A wallet's token accounts for one coin → its balance. Several accounts are summed; none is a
+ * balance of zero — an ANSWER that the wallet holds none, which an outage (a throw) never is.
+ */
+export function readTokenBalance(raw: unknown): { readonly amount: string; readonly decimals: number } {
+  let total = 0n;
+  let decimals = 0;
+  for (const entry of arr(rec(rec(raw).result).value)) {
+    const amount = rec(rec(rec(rec(rec(rec(entry).account).data).parsed).info).tokenAmount);
+    const raw = str(amount.amount);
+    if (raw === null || !/^\d+$/.test(raw)) continue;
+    total += BigInt(raw);
+    decimals = num(amount.decimals) ?? decimals;
+  }
+  return { amount: total.toString(), decimals };
+}
+
+/** A simulation reply → would it land, and if not, why. Pure, so it is tested against a recorded reply. */
+export function readSimulation(raw: unknown): Simulation {
+  const value = rec(rec(rec(raw).result).value);
+  const err = value.err;
+  if (err === null || err === undefined) return { ok: true };
+  const logs = arr(value.logs).flatMap((l) => (typeof l === 'string' ? [l] : []));
+  return { ok: false, message: describeSimulationFailure(err, logs), logs };
+}
+
+/**
+ * Why a simulation failed, in words the order sheet can show. Trador's reading of the same
+ * logs, kept: the common failures by name, else the program's own last error lines.
+ */
+export function describeSimulationFailure(err: unknown, logs: readonly string[]): string {
+  const joined = logs.join('\n');
+  const errJson = JSON.stringify(err);
+  if (/6001|0x1771|TooMuchSolRequired|TooLittleSolReceived|slippage/i.test(joined)) return 'The price moved past your slippage. Get a new quote and try again.';
+  if (/insufficient lamports|insufficient funds|0x1\b/i.test(joined)) return 'Not enough SOL for this trade, its fees and the account rent.';
+  if (/AccountNotFound/i.test(errJson)) return 'This wallet has no SOL yet. Fund it and try again.';
+  if (/BondingCurveComplete|0x1775/i.test(joined)) return 'This coin has left its curve. Get a new quote to trade it in its pool.';
+  const interesting = logs.filter((line) => /failed|error|insufficient|custom program error/i.test(line));
+  if (interesting.length > 0) return interesting.slice(-3).join(' ');
+  return `The transaction would fail: ${errJson.slice(0, 200)}`;
+}
+
+/** One batch reply → address → picture link. Pure, so it is tested against a recorded reply. */
+export function readImageUris(raw: unknown): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of arr(rec(raw).result)) {
+    const asset = rec(entry);
+    const id = str(asset.id);
+    const image = httpsUri(rec(rec(asset.content).links).image, IMAGE_URI_MAX);
+    if (id !== null && image !== null) out.set(id, image);
+  }
+  return out;
+}
+
+/** One JSON-RPC call. An RPC error is unavailable, never an empty answer. */
+async function rpc(config: SolanaVenueClientConfig, method: string, params: unknown, label: string): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await config.fetch(config.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  } catch (error) {
+    throw new VendorUnavailable(VENDOR_RPC, label, `request failed: ${error instanceof Error ? error.message : 'unknown'}`);
+  }
+  if (!response.ok) throw new VendorUnavailable(VENDOR_RPC, label, `responded ${response.status}`, response.status);
+  const body = await response.json();
+  const error = rec(body).error;
+  if (error !== undefined && error !== null) throw new VendorUnavailable(VENDOR_RPC, label, `rpc error: ${JSON.stringify(error).slice(0, 200)}`);
+  return body;
+}
+
+/**
+ * The block time, in seconds, of an address's oldest transaction, from one oldest-first
+ * reply. Null when the address has no transactions; an RPC error is unavailable, never null.
+ */
+export function readOldestBlockTime(raw: unknown): number | null {
+  const r = rec(raw);
+  if (r.error !== undefined && r.error !== null) {
+    throw new VendorUnavailable(VENDOR_RPC, OLDEST_LABEL, `rpc error: ${JSON.stringify(r.error).slice(0, 200)}`);
+  }
+  const first = arr(rec(r.result).data)[0];
+  if (first === undefined) return null;
+  const blockTime = num(rec(first).blockTime);
+  if (blockTime === null) throw new VendorShapeError(VENDOR_RPC, 'result.data[0].blockTime', 'is missing');
+  return blockTime;
+}
 
 export interface LaunchpadClient {
   /** Newest coins first. Carries the venue's own creation timestamp. */
@@ -47,7 +159,31 @@ export interface ChainClient {
   oldestSignatureBlockTime(address: string): Promise<number | null>;
   /** Token program flags: mint and freeze authority, transfer hooks and fees. */
   tokenAccountState(address: string): Promise<unknown>;
+  /** A coin's curve account by its address; null when the address holds no curve. */
+  curveAccount(address: string): Promise<CurveAccount | null>;
+  /** The link to a coin's metadata document, as its on-chain metadata names it; null when none. */
+  metadataUri(mint: string): Promise<string | null>;
+  /**
+   * Each coin's picture link from its metadata, in one call for many coins. A coin the chain does
+   * not know, or whose link is not plain https, is missing from the map — never given a guess.
+   */
+  imageUris(mints: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  /**
+   * Run an unsigned transaction against the chain as it is now, without sending it. The answer
+   * is either "it would land" or why it would not, in words a person can act on.
+   */
+  simulate(transactionBase64: string): Promise<Simulation>;
+  /** Send a transaction the person already signed. Returns its signature. */
+  send(signedBase64: string): Promise<string>;
+  /** A landed transaction: whether it succeeded, who paid for it, and the accounts it named. Null: not found. */
+  landed(signature: string): Promise<{ readonly ok: boolean; readonly payer: string | null; readonly accounts: readonly string[] } | null>;
+  /** How much of a coin a wallet holds, in base units, with the coin's decimals. None held is zero. */
+  tokenBalance(owner: string, mint: string): Promise<{ readonly amount: string; readonly decimals: number }>;
 }
+
+export type Simulation =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string; readonly logs: readonly string[] };
 
 export interface SolanaVenueClientConfig {
   readonly launchpadBaseUrl: string;
@@ -70,13 +206,63 @@ export function launchpadClient(_config: SolanaVenueClientConfig): LaunchpadClie
   };
 }
 
-export function chainClient(_config: SolanaVenueClientConfig): ChainClient {
+export function chainClient(config: SolanaVenueClientConfig): ChainClient {
   return {
-    oldestSignatureBlockTime: async (_address) => {
-      // POST {rpcUrl} getSignaturesForAddress [address, { limit: 1000 }]
-      //   The oldest entry's blockTime matched the launchpad timestamp to the
-      //   second on fresh mints. Disagreement is what makes mint time unknown.
-      throw new NotImplemented('POST rpc getSignaturesForAddress');
+    /* ★ OLDEST FIRST, ONE ROW. `getSignaturesForAddress` returns newest first, so the
+       oldest entry of a graduated coin is behind every trade it ever had — hundreds of
+       thousands of rows, page by page. `getTransactionsForAddress` with `sortOrder: 'asc'`
+       answers in one call, and is an extension only some RPC providers serve: on one that
+       does not, this fails as unavailable rather than falling back to the unbounded walk.
+       The oldest entry's blockTime matched the launchpad timestamp to the second on fresh
+       mints; disagreement is what makes mint time unknown. */
+    oldestSignatureBlockTime: async (address) => {
+      let response: Response;
+      try {
+        response = await config.fetch(config.rpcUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'getTransactionsForAddress',
+            params: [address, { sortOrder: 'asc', limit: 1, transactionDetails: 'signatures' }],
+          }),
+        });
+      } catch (error) {
+        throw new VendorUnavailable(VENDOR_RPC, OLDEST_LABEL, `request failed: ${error instanceof Error ? error.message : 'unknown'}`);
+      }
+      if (!response.ok) throw new VendorUnavailable(VENDOR_RPC, OLDEST_LABEL, `responded ${response.status}`, response.status);
+      return readOldestBlockTime(await response.json());
+    },
+    curveAccount: async (address) => {
+      const raw = await rpc(config, 'getAccountInfo', [address, { encoding: 'base64' }], CURVE_LABEL);
+      const value = rec(rec(raw).result).value;
+      if (value === null || value === undefined) return null;
+      const v = rec(value);
+      const data = arr(v.data)[0];
+      const owner = str(v.owner);
+      if (typeof data !== 'string' || owner === null) throw new VendorShapeError(VENDOR_RPC, 'result.value', 'has no data or owner');
+      return readCurveAccount(Buffer.from(data, 'base64'), owner);
+    },
+    /* An indexing RPC's asset read: one call that returns the metadata account's `uri`, which a
+       generic RPC would need an address derivation and a layout decode to reach. */
+    metadataUri: async (mint) => {
+      const raw = await rpc(config, 'getAsset', { id: mint }, ASSET_LABEL);
+      return str(rec(rec(rec(raw).result).content).json_uri);
+    },
+    imageUris: async (mints) => (mints.length === 0 ? new Map() : readImageUris(await rpc(config, 'getAssetBatch', { ids: mints }, ASSET_BATCH_LABEL))),
+    /* The signature is not checked and the blockhash is replaced: this asks "would the program
+       accept this now", which is the question before a person is asked to sign. */
+    simulate: async (transactionBase64) =>
+      readSimulation(await rpc(config, 'simulateTransaction', [transactionBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }], SIMULATE_LABEL)),
+    landed: async (signature) => readLanded(await rpc(config, 'getTransaction', [signature, { encoding: 'jsonParsed', commitment: 'confirmed', maxSupportedTransactionVersion: 0 }], 'POST rpc getTransaction')),
+    tokenBalance: async (owner, mint) =>
+      readTokenBalance(await rpc(config, 'getTokenAccountsByOwner', [owner, { mint }, { encoding: 'jsonParsed', commitment: 'confirmed' }], BALANCE_LABEL)),
+    send: async (signedBase64) => {
+      const raw = await rpc(config, 'sendTransaction', [signedBase64, { encoding: 'base64', preflightCommitment: 'confirmed', maxRetries: 3 }], SEND_LABEL);
+      const signature = str(rec(raw).result);
+      if (signature === null) throw new VendorShapeError(VENDOR_RPC, SEND_LABEL, 'no signature in the reply');
+      return signature;
     },
     tokenAccountState: async (_address) => {
       // POST {rpcUrl} getAccountInfo [address, { encoding: 'jsonParsed' }]

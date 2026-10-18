@@ -8,7 +8,7 @@
  * test rather than a sentence in a vendor file.
  */
 
-import type { Counter, CounterSet, Fingerprint, Item, MediaRef, Millis } from '@insidor/contracts';
+import type { Author, Counter, CounterSet, Fingerprint, Item, MediaRef, Millis } from '@insidor/contracts';
 import { authorKey, itemId } from '@insidor/contracts/ids.ts';
 import { arr, cashtagKey, dateToMillis, hashtagKey, num, rec, shingles, str } from '@insidor/vendor-kit';
 import type { Rec } from '@insidor/vendor-kit';
@@ -45,6 +45,30 @@ export function toCounters(raw: unknown, at: Millis): CounterSet {
 
 /* ── media ────────────────────────────────────────────────────────────── */
 
+/**
+ * The bitrate a phone plays a post's video at: the best mp4 at or under it, else the smallest.
+ * The vendor lists every rendition; the largest is several megabits a second, which a phone on a
+ * mobile network stalls on, and the smallest is too soft to read a caption in.
+ */
+const PLAY_BITRATE_MAX = 2_200_000;
+
+/**
+ * The video's own mp4, when the vendor lists one. These files are served unsigned and play in a
+ * page's video element as they are, so the post sheet plays the post in the app. A stream
+ * playlist (m3u8) is skipped: a page cannot play one without a player library.
+ */
+export function playUriOf(videoInfo: unknown): string | null {
+  const mp4 = arr(rec(videoInfo).variants)
+    .map((v) => rec(v))
+    .flatMap((v) => {
+      const url = str(v.url);
+      return url !== null && str(v.content_type) === 'video/mp4' && url.startsWith('https://') ? [{ url, bitrate: num(v.bitrate) ?? 0 }] : [];
+    })
+    .sort((a, b) => a.bitrate - b.bitrate);
+  const fits = mp4.filter((v) => v.bitrate <= PLAY_BITRATE_MAX);
+  return (fits[fits.length - 1] ?? mp4[0])?.url ?? null;
+}
+
 function media(r: Rec): readonly MediaRef[] {
   const entries = arr(rec(r.extendedEntities).media);
   const out: MediaRef[] = [];
@@ -53,12 +77,19 @@ function media(r: Rec): readonly MediaRef[] {
     const uri = str(m.media_url_https) ?? str(m.media_url);
     if (uri === null) continue;
     const size = rec(rec(m.sizes).large);
+    /* A GIF here is an mp4 with no sound and no length: kept as a video with its file, and
+       marked `loops` so the post sheet plays it like the moving picture it is. */
+    const gif = str(m.type) === 'animated_gif';
+    const video = str(m.type) === 'video' || gif;
+    const playUri = video ? playUriOf(m.video_info) : null;
     out.push({
-      kind: str(m.type) === 'video' || str(m.type) === 'animated_gif' ? 'video' : 'image',
+      kind: video ? 'video' : 'image',
       uri,
       width: num(size.w),
       height: num(size.h),
       durationMs: num(rec(m.video_info).duration_millis),
+      ...(playUri === null ? {} : { playUri }),
+      ...(gif ? { loops: true } : {}),
     });
   }
   return out;
@@ -80,7 +111,9 @@ function fingerprints(r: Rec, text: string): readonly Fingerprint[] {
     const tag = str(rec(h).text);
     if (tag !== null) out.push({ kind: 'entitySpan', key: hashtagKey(tag) });
   }
-  for (const key of shingles(text)) out.push({ kind: 'textShingle', key, bits: 64 });
+  // Phrases, not a hash: the runner folds them into one SimHash (core/group/text-carrier.ts)
+  // before storing, because the hash's weights come from a corpus no adapter can see.
+  for (const key of shingles(text)) out.push({ kind: 'textShingle', key });
 
   // Perceptual image hashing happens in the media pipeline, after download.
   // Emitting a placeholder hash here would poison the free carrier join, which
@@ -108,6 +141,7 @@ export function toItem(raw: unknown, at: Millis): Item {
     itemId: itemId(SOURCE, id),
     source: SOURCE,
     sourceItemId: id,
+    origin: 'observed',
     // The numeric account id, never the handle: handles are renamed and reused,
     // and an author key that changes is an author we cannot count.
     authorKey: authorKey(SOURCE, str(author.id) ?? str(author.id_str) ?? 'unknown'),
@@ -141,5 +175,47 @@ export function toItem(raw: unknown, at: Millis): Item {
     formatIds: [],
 
     rawRef: `${SOURCE}/${id}.json`,
+  };
+}
+
+/**
+ * The account behind one post, as the same payload describes it.
+ *
+ * Keyed exactly as `toItem` keys the post — the numeric account id — so the two rows meet.
+ * The handle is `userName`, the name in the post's URL; a leading '@' is stripped here,
+ * once, because a stored sigil would put it in the link. Null when the payload names no
+ * account id: an author we cannot key is not a row worth writing.
+ */
+export function toAuthor(raw: unknown, at: Millis): Author | null {
+  const author = rec(rec(raw).author);
+  const id = str(author.id) ?? str(author.id_str);
+  if (id === null) return null;
+  const handle = (str(author.userName) ?? str(author.screen_name) ?? '').replace(/^@+/, '').trim();
+  /* The follower count and the account's name and picture ride on every post the search returns:
+     stored with the read's instant, so a count is never shown without when it was true. */
+  const followers = num(author.followers) ?? num(author.followers_count);
+  const name = (str(author.name) ?? '').trim();
+  const picture = str(author.profilePicture) ?? str(author.profile_image_url_https) ?? str(author.profile_image_url);
+  /* The profile text is `profile_bio.description` (the flat `description` came back empty on every
+     post measured, responses.ts), with its links written out: the text carries them shortened, and
+     an address in a link is only in the expanded form. Null when neither field came back. */
+  const bioRec = rec(author.profile_bio);
+  const said = [bioRec.description, author.description].find((d): d is string => typeof d === 'string' && d.trim() !== '') ?? [bioRec.description, author.description].find((d): d is string => typeof d === 'string');
+  const bioText = said === undefined ? null : said.trim();
+  const ents = rec(bioRec.entities);
+  const links = [...arr(rec(ents.description).urls), ...arr(rec(ents.url).urls)].map((u) => str(rec(u).expanded_url)).filter((u): u is string => u !== null);
+  const bio = bioText === null && links.length === 0 ? null : [bioText ?? '', ...links].filter((x) => x !== '').join('\n');
+  return {
+    authorKey: authorKey(SOURCE, id),
+    source: SOURCE,
+    firstSeenAt: at,
+    handle: handle === '' ? null : handle,
+    audience: followers === null ? null : { value: followers, fidelity: { kind: 'exact' }, observedAt: at },
+    rosterTier: null,
+    displayName: name === '' ? null : name,
+    /* The vendor hands the 48px rendition (`_normal`); the owner asked for the 400px one (2026-10-13),
+       the same picture, sharp at any size the app draws it. */
+    pictureUri: picture !== null && picture.startsWith('https://') ? picture.replace(/_normal(\.[a-z]+)$/i, '_400x400$1') : null,
+    bio,
   };
 }

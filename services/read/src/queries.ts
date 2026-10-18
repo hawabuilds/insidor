@@ -65,6 +65,24 @@ export const BOARD_ROWS_SQL =
 export const STORY_SQL = 'select payload from public.story_view where story_id = $1';
 
 /**
+ * The Narratives list: every story on a board, as its whole page, in the board's committed
+ * order. A board row whose story has no projected page yet is left out rather than sent half
+ * — the list links to the page, and a row that opens a 404 is worse than one not shown.
+ */
+export const NARRATIVES_SQL =
+  'select s.payload from public.board_row r join public.story_view s on s.story_id = r.story_id where r.view_id = $1 order by r."position" asc';
+
+/** Whether 0106 is applied: the All time list and the merged-narrative links need its columns and table. */
+export const PERMANENT_NARRATIVES_SQL = `select to_regclass('public.story_alias') is not null as ok`;
+
+/**
+ * A merged narrative's link (0106 public.story_alias): the page of the narrative its posts are in
+ * now. Read only when the id has no page of its own.
+ */
+export const STORY_ALIAS_SQL = `select v.payload from public.story_alias a join public.story_view v on v.story_id = a.into_story_id where a.story_id = $1`;
+export const STORY_ALIAS_ID_SQL = `select into_story_id from public.story_alias where story_id = $1`;
+
+/**
  * Existence, again, and for the same reason as the board's: a feed id with no row here
  * has never been projected, which is a different fact from a feed whose window happens
  * to hold no mints. A launches rail that showed a transport error over a quiet market
@@ -97,6 +115,38 @@ export const LAUNCH_VIEW_SQL = 'select tick, source from public.launch_view wher
  */
 export const LAUNCH_ROWS_SQL =
   'select payload from public.launch_row where feed_id = $1 order by "position" asc';
+
+/**
+ * The For You and Popular feeds of single posts (0026): the frame's tick, then its payloads
+ * in the committed order. The same two statements as launches, for the same reasons —
+ * polled whole, so the array is the order, and `item_id` is not selected so it cannot
+ * reach a reply by accident. The post sheet's facts (`sheet`, a chart's worth of readings per
+ * post) are cut here: the feed draws cards, and only `GET /post/:id/sheet` reads them.
+ *
+ * ★ THE POSTER'S PICTURE IS ADDED HERE, AT READ TIME, NOT IN THE PROJECTED PAYLOAD
+ * (`authorPictureUrl`, the owner 2026-10-13: the card shows the poster's picture beside the
+ * handle). public.author is where the picture is filled in — by every new read of the account and
+ * by the runner's fill-in of older posts — so a card shows it as soon as it is stored, not at the
+ * next projection. Null when the account has none; read through `to_jsonb(a)` so a database
+ * without 0067 sends null rather than failing the feed. `authorPictureFile` beside it is the name
+ * of our own copy of that picture (0079, services/project/src/poster-pics.ts): the app loads
+ * `author-pics/<name>` from our storage first, because the source's link may have expired.
+ */
+export const RISING_VIEW_SQL = 'select tick from public.rising_view where feed_id = $1';
+
+/**
+ * Every feed's tick in one read, for the live For You stream (stream.ts): run once per project
+ * pass while at least one phone is watching a feed, however many phones that is, and never
+ * otherwise.
+ */
+export const RISING_TICKS_SQL = 'select feed_id, tick from public.rising_view';
+
+export const RISING_ROWS_SQL =
+  `select (r.payload - 'sheet') || jsonb_build_object('authorPictureUrl', to_jsonb(a) ->> 'picture_url', 'authorPictureFile', to_jsonb(a) ->> 'picture_copy') as payload
+     from public.rising_row r
+     left join public.item i on i.item_id = r.item_id
+     left join public.author a on a.author_key = i.author_key
+    where r.feed_id = $1 order by r."position" asc`;
 
 /**
  * The pairs frame: the tick, and the head the projector committed alongside it.

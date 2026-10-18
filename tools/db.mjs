@@ -40,8 +40,8 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 import {
-  APP_PASSWORD,
   APP_USER,
+  PEOPLE_USER,
   ROOT,
   connect,
   databaseUrl,
@@ -188,17 +188,39 @@ alter table internal.schema_migration add column if not exists duration_ms integ
  * one somebody wrote by hand in a migration — six `grant select` lines across
  * 0002, 0004 and 0005 — and public.observation is deliberately not among them.
  */
-const APP_LOGIN = `
+const appLogin = (password) => `
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = '${APP_USER}') then
-    alter role ${APP_USER} with login password '${APP_PASSWORD}';
+    alter role ${APP_USER} with login password ${sqlString(password)};
   else
-    create role ${APP_USER} with login password '${APP_PASSWORD}';
+    create role ${APP_USER} with login password ${sqlString(password)};
   end if;
 end
 $$;
 grant insidor_app to ${APP_USER};
+`;
+
+/**
+ * The same for the people role (0043): profiles, comments, rep and alerts, and nothing else.
+ *
+ * ★ NO DEFAULT PASSWORD. This login holds people's words and alert settings, and a password
+ * written in a repository is a password anyone with the repository has. It comes from
+ * PEOPLE_DB_PASSWORD, set by the owner; without it `migrate` refuses before touching anything.
+ */
+const peopleLogin = (password) => `
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'insidor_people') then
+    if exists (select 1 from pg_roles where rolname = '${PEOPLE_USER}') then
+      alter role ${PEOPLE_USER} with login password ${sqlString(password)};
+    else
+      create role ${PEOPLE_USER} with login password ${sqlString(password)};
+    end if;
+    grant insidor_people to ${PEOPLE_USER};
+  end if;
+end
+$$;
 `;
 
 /**
@@ -249,7 +271,38 @@ function appReach(rows) {
     .join(', ')} — the app role should only ever read; check the newest migration`;
 }
 
+/** A value as an SQL string literal: quotes doubled, so a password can hold any character. */
+const sqlString = (value) => `'${String(value).replace(/'/g, "''")}'`;
+
+/** The people login's password, from the environment only. Too short to be one is refused too. */
+function peoplePasswordFromEnv() {
+  const value = (process.env['PEOPLE_DB_PASSWORD'] ?? '').trim();
+  if (value === '') die('PEOPLE_DB_PASSWORD is not set. Choose a password for the comments and alerts database login, set it in your environment, and run this again. Nothing was changed.');
+  if (value.length < 16) die('PEOPLE_DB_PASSWORD is shorter than 16 characters. Use a longer one. Nothing was changed.');
+  return value;
+}
+
+/**
+ * The app login's password: APP_DB_PASSWORD, or the password already in DATABASE_URL_APP — so
+ * migrating keeps the login the read and trade services use instead of resetting it. ★ There is
+ * no default: a password in a public repository is everyone's password. Without either, refuse.
+ */
+function appPasswordFromEnv() {
+  let value = (process.env['APP_DB_PASSWORD'] ?? '').trim();
+  if (value === '' && (process.env['DATABASE_URL_APP'] ?? '') !== '') {
+    try {
+      value = decodeURIComponent(new URL(process.env['DATABASE_URL_APP']).password);
+    } catch {
+      value = '';
+    }
+  }
+  if (value === '') die('Neither APP_DB_PASSWORD nor a password in DATABASE_URL_APP is set, so the read login\'s password is unknown. Set one and run this again. Nothing was changed.');
+  return value;
+}
+
 async function migrate({ quiet = false } = {}) {
+  const appPassword = appPasswordFromEnv();
+  const peoplePassword = peoplePasswordFromEnv();
   const client = await connect();
   try {
     await client.query(LEDGER);
@@ -305,8 +358,10 @@ async function migrate({ quiet = false } = {}) {
 
     step(ran === 0 ? 'schema already current' : `${ran} migration${ran === 1 ? '' : 's'} applied`);
 
-    await client.query(APP_LOGIN);
+    await client.query(appLogin(appPassword));
     step(`✓ login user ${APP_USER} → group role insidor_app (${appReach(await appGrants(client))})`);
+    await client.query(peopleLogin(peoplePassword));
+    step(`✓ login user ${PEOPLE_USER} → group role insidor_people (the people schema, read-only on the projection)`);
   } finally {
     await client.end();
   }

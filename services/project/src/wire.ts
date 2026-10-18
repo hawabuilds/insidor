@@ -112,7 +112,30 @@ export interface WireCoin {
    */
   readonly priceChange24h: WireMeasured;
   readonly tradable: boolean;
+  /** Where the coin came from, with how we know. See `WireCoinOrigin`. */
+  readonly origin: WireCoinOrigin;
 }
+
+/**
+ * Where a coin came from, said only with how we know it:
+ *
+ *   linkedByCreator   the creator's own link is the post, made before the coin
+ *   matchedByInsidor  we found the post: same picture, same name, made before the coin
+ *   foundByTeam       the founders found the post by hand
+ *   influencer        an influencer's or founder's post, made before the coin
+ *   afterLaunch       ★ "Went viral after launch": the post came AFTER the coin. Shown, with
+ *                     how long after, and never as where the coin came from.
+ *   unknown           not checked, or nothing confident — a dash with its reason, never "none"
+ *
+ * `offset` is the post's time minus the coin's launch, in milliseconds: negative before.
+ */
+export type WireCoinOrigin =
+  | { readonly kind: 'unknown'; readonly why: PendingReason }
+  | {
+      readonly kind: 'linkedByCreator' | 'matchedByInsidor' | 'foundByTeam' | 'influencer' | 'afterLaunch';
+      readonly post: { readonly authorLabel: string; readonly permalink: string | null; readonly postedAt: WireInstant };
+      readonly offset: WireMeasured;
+    };
 
 /**
  * How many coins we will stand behind — the ONLY input to the row's button.
@@ -125,12 +148,62 @@ export interface WireCoin {
  */
 export type WireCoinLink =
   | { readonly kind: 'none' }
+  /* No coin found yet, and the story's name has not been searched for one: shown as a dash,
+     never as "no coin yet" — that would be a claim about the world we have not checked. */
+  | { readonly kind: 'pending' }
   /* `claimCount`, not `candidateCount`: a candidate is what the resolve stage calls a
      coin it is still weighing, and that word is ours. What the user is told is a fact
-     that would be true without us — this many coins name themselves after this story. */
-  | { readonly kind: 'unsure'; readonly claimCount: number }
+     that would be true without us — this many coins name themselves after this story.
+     `more`, only ever true and only on a feed post's own search: the search found more coins
+     of the name than it kept, so the count is "at least". The coins themselves are never here;
+     they are listed by GET /post/:id/coins (public.same_name_coin), opened by a person's tap. */
+  | { readonly kind: 'unsure'; readonly claimCount: number; readonly more?: true }
   | { readonly kind: 'one'; readonly coin: WireCoin }
   | { readonly kind: 'several'; readonly coins: readonly [WireCoin, WireCoin, ...WireCoin[]] };
+
+/**
+ * A single feed post's coin line: a story's link, or one more state only a post has.
+ *
+ * `unchecked` is "Couldn't check": the post's name could not be searched, on every source, for
+ * `universe.lookup.giveUpMs` after it entered the feed. It is not `none`, which would say no coin
+ * exists and offer Create on a name that may be taken, and not `pending`, which would keep saying
+ * "still checking" about a search that is not going to finish. Like `pending` it carries nothing
+ * a button could be built from. Kept off `WireCoinLink` so a narrative can never carry it: a
+ * narrative's coins are decided by the board, not by whether one search went through.
+ */
+export type WirePostCoinLink =
+  | WireCoinLink
+  | { readonly kind: 'unchecked' }
+  /* The post's OWN coin, PROVEN by evidence (post-match.ts, core `matchPostCoin`): the one coin
+     that links this post, or the one with its picture launched after it, or the one whose address
+     the poster's own account posted under it, or the one the poster's profile names. A likely coin is never this: it is first in the
+     unsure list. The card says which facts held (`evidence`), never how sure we are. Post-only, like `unchecked`, so a narrative's
+     `one` keeps meaning "the board's confident coin" and nothing else. */
+  | { readonly kind: 'matched'; readonly coin: WireCoin; readonly evidence: WireCoinEvidence };
+
+/**
+ * What is known about a coin against one post, each a fact that would be true without us:
+ * the coin's own links name the post; its picture is the post's; it launched this long after
+ * the post (negative: before). Null is "not known" — not read, not compared — never "no".
+ */
+export interface WireCoinEvidence {
+  readonly linksPost: boolean | null;
+  readonly samePicture: boolean | null;
+  readonly launchedAfterMs: number | null;
+  /** The post's own account posted the coin's address under it (or in it); null when the replies
+      were not read. Absent from rows written before 2026-10-13's coin-match signals. */
+  readonly posterPostedAddress?: boolean | null;
+  /** The poster's own profile names the coin's address (0080): "The poster's bio names this coin".
+      Null when no profile of theirs was read; absent from rows written before 2026-10-14's profiles. */
+  readonly posterBioNamesCoin?: boolean | null;
+  /** The owner checked this coin by hand and said it is the post's ("This is the coin", 0054):
+      the card shows it as linking the post. Absent on every coin the evidence settled alone. */
+  readonly ownerChecked?: true;
+  /** The owner confirmed this coin for a post about the same story, and this post does not prove it
+      itself: the card says "Coin for this story", never "Links this post" (services/project
+      story-coins.ts). Absent on every coin this post's own evidence or the owner's call on it settled. */
+  readonly storyCoin?: true;
+}
 
 export interface WireBoardRow {
   readonly id: string;
@@ -618,6 +691,20 @@ export type WireStoryProvenance =
   | { readonly kind: 'observed' }
   | { readonly kind: 'seeded'; readonly connectSourceLabel: string };
 
+/**
+ * The earliest post in the story we hold. A dash with a reason when no member carries a
+ * posted time. `startedBy` is set only on proof — see `projectEarliestPost` — and the app
+ * says "Started by" only when it is.
+ */
+export type WireEarliestPost =
+  | { readonly at: null; readonly why: PendingReason }
+  | {
+      readonly at: number;
+      readonly authorLabel: string;
+      readonly permalink: string | null;
+      readonly startedBy: 'quoted' | 'samePicture' | null;
+    };
+
 export interface WireStory {
   readonly id: string;
   readonly title: string;
@@ -628,8 +715,15 @@ export interface WireStory {
   readonly spark: WireSpark;
   readonly momentum: Tone | null;
   readonly firstSeenAt: WireInstant;
+  readonly earliestPost: WireEarliestPost;
   readonly coins: WireCoinLink;
   readonly evidence: readonly WireEvidence[];
+  /**
+   * Early, Forming or Big — a name for two counts a reader can check: the posts listed in
+   * `evidence` and the views of the most-viewed one. Never a score; the bars are policy
+   * (rising.narrativeStages) and the same counts always give the same stage.
+   */
+  readonly stage: 'early' | 'forming' | 'big';
   readonly discussion: readonly WireDiscussionPost[];
   /**
    * ★ ON THE PAGE, because the page is reachable without the board. A story link survives
@@ -639,6 +733,71 @@ export interface WireStory {
    * has the least context.
    */
   readonly provenance: WireStoryProvenance;
+  /*
+   * ★ A NARRATIVE'S OWN FACTS (narrative-frame.ts), on every page the board lists. Absent on a page
+   * projected before narratives. Every count is of the posts in `evidence` — the same posts, the
+   * same number everywhere — and every views figure says how many of them it counted.
+   */
+  /** The narrative's posts, every source, oldest first: the ids `evidence` cites. */
+  readonly postIds?: readonly string[];
+  readonly postCount?: number;
+  /** Each post's newest view count, summed; `viewsTotalPosts` of the `postCount` posts had one. */
+  readonly viewsTotal?: WireMeasured;
+  readonly viewsTotalPosts?: number;
+  /** Views gained in the last hour, each post's own gain added up; `viewsGained1hPosts` posts had a reading. The tab's order. */
+  readonly viewsGained1h?: WireMeasured;
+  readonly viewsGained1hPosts?: number;
+  /**
+   * Views gained in each `stepMs` slot from `fromMs` to the frame's now, each post's gain spread
+   * evenly between its own readings and added up (core `narrativeReach`); null where no post was
+   * being read. The phone adds slots up into its chart's intervals.
+   */
+  readonly viewsGained?: { readonly fromMs: number; readonly stepMs: number; readonly values: readonly (number | null)[] };
+  /**
+   * The same gains from the narrative's first reading to now in coarser slots (Policy
+   * narrative.reach.allStepMs): the page's "All" line for a story older than `viewsGained` spans.
+   */
+  readonly viewsGainedAll?: { readonly fromMs: number; readonly stepMs: number; readonly values: readonly (number | null)[] };
+  /**
+   * Each listed post's newest views, its own last-hour gain (null where it has no reading) and when
+   * we first saved it (the page's "First post we caught": the earliest of these among its posts now).
+   */
+  readonly postViews?: readonly { readonly postId: string; readonly views: number | null; readonly gainedLastHour: number | null; readonly foundAt: number | null }[];
+  /**
+   * The Narratives tab's orders (narrative-trend.ts), one entry per window (`hours` 1, 6, 24): the
+   * views gained in it (Most viewed's order and the card's number), the posts we found in it, and
+   * its place in the trending order for that window. The place is a position, 1 first; the number
+   * that decides it is never sent. A dead narrative (`dead`) has the facts and no place: it is not
+   * in Trending.
+   */
+  readonly inWindow?: readonly { readonly hours: number; readonly viewsGained: WireMeasured; readonly newPosts: number; readonly trendingPlace?: number }[];
+  /**
+   * No post it lists went up in the last Policy.narrative.dead.afterMs (the owner's 48 hours): left out
+   * of Trending, still in Most viewed and New, its page and posts still here. A fact about its posts'
+   * times, so a new post makes it live again.
+   */
+  readonly dead?: boolean;
+  /** When the newest post it lists went up (when we saved it, for a source that gave no time). */
+  readonly lastPostAt?: WireInstant;
+  /** First found: the earliest moment we saved any post it lists now (item.first_seen_at). */
+  readonly foundAt?: WireInstant;
+  /**
+   * The top coin when the narrative has no settled one (its posts list fitting coins, or prove
+   * several equally): the coin most of its posts list. Shown only as "Top coin, not checked" —
+   * `coins` stays the narrative's own answer. Absent when a coin is settled or none is listed.
+   */
+  readonly topCoin?: WireCoin;
+  /**
+   * ★ ITS SPEEDS FOR THE TAB'S TRENDING (the owner, 2026-10-18; core rank/narrative-sorts.ts): views
+   * a minute over the last 30 minutes (`now`) and over the hour before (`before`), its posts' For You
+   * speeds added up over the `posts` whose readings measure both spans; `nowBySource` is `now` by
+   * where the posts went up, for the floor's short-video scale. Null when no post was measured: an
+   * unread narrative is not a slow one. Facts; the ratio and the list are the read service's.
+   */
+  readonly viewsPerMinute?: { readonly now: number; readonly before: number; readonly posts: number; readonly nowBySource: Readonly<Record<string, number>> } | null;
+  /** Views gained over the last 24 hours and 7 days, the posts' gains added up as the chart counts them (Most viewed Today, Week). */
+  readonly viewsGainedDay?: WireMeasured;
+  readonly viewsGainedWeek?: WireMeasured;
 }
 
 /* ── the censor ───────────────────────────────────────────────────────── */

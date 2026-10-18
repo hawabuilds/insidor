@@ -29,6 +29,7 @@ export {
   chainId,
   itemId,
   parseAssetKey,
+  parseItemId,
   sourceId,
   storyId,
   venueId,
@@ -45,6 +46,7 @@ export type {
   Fingerprint,
   FingerprintKind,
   Item,
+  ItemOrigin,
   MediaRef,
   Millis,
   Observation,
@@ -55,6 +57,7 @@ export {
   CENSOR_REASONS,
   COUNTER_KINDS,
   FINGERPRINT_KINDS,
+  ITEM_ORIGINS,
   censoredRate,
   measuredRate,
   toStoredRate,
@@ -148,10 +151,12 @@ export type {
   Discovered,
   DiscoveryMode,
   DiscoveryQuery,
+  FeedFilter,
+  FeedLane,
   PlannedCall,
   PlatformAdapter,
 } from './ports/platform.ts';
-export { DISCOVERY_MODES } from './ports/platform.ts';
+export { DISCOVERY_MODES, FEED_LANES } from './ports/platform.ts';
 
 export type {
   MintEvent,
@@ -193,7 +198,7 @@ export type {
   SpendLedger,
   SpendTotals,
 } from './ports/meter.ts';
-export { BILLING_UNITS } from './ports/meter.ts';
+export { BILLING_UNITS, JOB_ENDPOINT_PREFIX, LEARN_ENDPOINT_PREFIX, LEARN_TEST_ENDPOINT_PREFIX } from './ports/meter.ts';
 
 export type {
   AssetRepo,
@@ -226,3 +231,7 @@ export {
   nextRevision,
   parseLabelVersion,
 } from './label.ts';
+
+/* ── where a coin came from ───────────────────────────────────────────── */
+export { ORIGIN_STATUSES, isOrigin } from './origin.ts';
+export type { OriginStatus } from './origin.ts';

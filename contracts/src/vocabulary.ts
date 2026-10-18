@@ -215,14 +215,31 @@ export interface MediaRef {
   readonly width: number | null;
   readonly height: number | null;
   readonly durationMs: number | null;
+  /**
+   * A video's own playable file, when the source hands one out that plays in a page as it is.
+   * Absent or null when it does not, or when its links are signed and expire: the post then
+   * shows its still, and is never sent out to the source to be watched.
+   */
+  readonly playUri?: string | null;
+  /**
+   * True for a short silent clip the source shows looping on its own, like a picture that moves:
+   * played muted, over and over, with no player controls. Absent on a real video and on posts
+   * stored before 2026-10-13 (a stored clip with a file and no length is one of these).
+   */
+  readonly loops?: boolean;
 }
 
 /* ── AUTHOR ───────────────────────────────────────────────────────────── */
 
 /**
- * What we know about the account, not who they are. There is deliberately no
- * handle and no display name here: both are mutable, both are re-issued to other
- * people, and neither may ever be a join key.
+ * What we know about the account, not who they are. The handle is never a key: handles are
+ * renamed and re-issued to other people, so `authorKey` is the stable id and nothing joins on
+ * `handle`, the name or the picture.
+ *
+ * ★ THE HANDLE IS HERE ANYWAY, BECAUSE IT IS HOW A POST IS CITED. It is the account's own
+ * public name as the source showed it when we read the post — a fact about the world, and
+ * the half of a permalink the post id cannot supply. Without it a story page can link to
+ * none of its posts, and a claim nobody can check is a claim we do not print.
  *
  * `audience` is a Counter rather than a number for the same reason every other
  * count is — some sources round it, some hide it, and one of them fuzzes it.
@@ -231,6 +248,11 @@ export interface Author {
   readonly authorKey: AuthorKey;
   readonly source: SourceId;
   readonly firstSeenAt: Millis;
+  /**
+   * The public handle as last seen, without any leading '@'. null when the source gave
+   * none. Shown and linked, never joined on.
+   */
+  readonly handle: string | null;
   /** Follower-like size, with its fidelity. null when the source exposes none. */
   readonly audience: Counter | null;
   /**
@@ -238,14 +260,51 @@ export interface Author {
    * Never read from a source: a source's own prominence metric is theirs to game.
    */
   readonly rosterTier: number | null;
+  /**
+   * The account's name and picture as the source showed them when we read the post, for the
+   * post sheet's byline (the owner, 2026-10-13). Shown, never joined on, like the handle.
+   * Absent or null when the source gave none; the screen then draws the handle's letter.
+   */
+  readonly displayName?: string | null;
+  readonly pictureUri?: string | null;
+  /**
+   * The account's own profile text as the source showed it when we read the post, with any link
+   * it carries (the owner, 2026-10-14: "some of these accounts had the ca in their bio"). An empty
+   * string is a profile read and found blank; absent or null is not read. Kept with when it was
+   * read (internal.author_bio_reading, 0080): the coin match reads coin addresses out of it.
+   */
+  readonly bio?: string | null;
 }
 
 /* ── ITEM ─────────────────────────────────────────────────────────────── */
+
+/**
+ * Where a post row came from: a person posted it, or a tool wrote it.
+ *
+ * ★ THE SAME TWO VALUES AS STORY_ORIGINS, AND FOR THE SAME REASON. Before this an item had
+ * no origin, so "is this post real" could only be answered through the story it sat in, and
+ * an item that sat in no story could not be answered at all. GROUP is the first stage that
+ * turns items into stories, and the story it seeds has to say what it was built from — it
+ * reads the answer off the item rather than guessing it from an id prefix.
+ *
+ * An array because it is also a CHECK in store/migrations/0023_item_origin.sql, and
+ * store/src/migrations.test.ts asserts the two are the same list.
+ */
+export const ITEM_ORIGINS = [
+  /** Read from a source by an adapter, or replayed from a recording of one. A person posted it. */
+  'observed',
+  /** Written by a seed or a demonstration tool. Never a claim about the world. */
+  'fixture',
+] as const;
+
+export type ItemOrigin = (typeof ITEM_ORIGINS)[number];
 
 export interface Item {
   readonly itemId: ItemId; // ours
   readonly source: SourceId;
   readonly sourceItemId: string; // theirs
+  /** See ITEM_ORIGINS. Set by whoever builds the row; there is no default to fall back on. */
+  readonly origin: ItemOrigin;
   /** A stable id, never a display handle. Handles change; ours must not. */
   readonly authorKey: AuthorKey;
 

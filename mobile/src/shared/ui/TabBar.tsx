@@ -3,7 +3,8 @@
  *
  * Floating rather than full width: it reads as a control over the feed instead of a frame
  * around it, and rows scrolling visibly under its blurred edge is what makes the app feel like
- * one surface. Icons only, with each label in `aria-label`.
+ * one surface. Icons only, with each label in `aria-label`. No badge on any tab, as in Trador:
+ * the unread count is on the bell in the Feed's header (features/alerts/Parts.tsx).
  */
 
 import { hrefFor, type Tab } from '../route.ts';
@@ -14,8 +15,8 @@ const TABS = [
   { key: 'feed', label: 'For you', Icon: HomeIcon },
   { key: 'narratives', label: 'Narratives', Icon: LayersIcon },
   { key: 'search', label: 'Search', Icon: SearchIcon },
-  { key: 'calls', label: 'Calls', Icon: ChatIcon },
-  { key: 'wallet', label: 'Wallet', Icon: WalletIcon },
+  { key: 'alerts', label: 'Feed', Icon: ChatIcon },
+  { key: 'portfolio', label: 'Portfolio', Icon: WalletIcon },
 ] as const;
 
 export function TabBar({ current }: { current: Tab }) {

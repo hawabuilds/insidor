@@ -173,15 +173,72 @@ export type WalletState =
  * submission, confirmation and idempotency exist in a service. Its narrowness is the proof
  * that capability, not custody, is what this side ever holds.
  */
+/**
+ * What came of asking the person to sign a transaction and send it.
+ *
+ * A refusal is the person's answer, never an error. `not-sent` is signed but not taken by the
+ * network, with a sentence the person can act on. `unavailable` is a wallet that cannot sign
+ * transactions here at all — the caller shows no button rather than one that fails.
+ */
+export type SendOutcome =
+  | { readonly kind: 'sent'; readonly ref: string }
+  | { readonly kind: 'refused' }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'not-sent'; readonly why: string }
+  | { readonly kind: 'failed'; readonly code: WalletFailure };
+
+/** The sign-in methods a person can choose on the front door. */
+export type SignInVia = 'x' | 'google';
+
+/** Who signed in, as their sign-in account shows them. Every field may be missing. */
+export interface WalletIdentity {
+  readonly name: string | null;
+  readonly handle: string | null;
+  readonly pictureUrl: string | null;
+}
+
 export interface Wallet {
   /** The current state. Synchronous and cheap; safe to call on every render. */
   state(): WalletState;
   /** Fires on every transition. Returns the unsubscribe. */
   subscribe(listener: (state: WalletState) => void): () => void;
-  /** Asks the wallet to connect. Resolves with the resulting state; never rejects. */
-  connect(): Promise<WalletState>;
+  /**
+   * Asks the wallet to connect. Resolves with the resulting state; never rejects. `via` names
+   * the sign-in to go straight to; without it the wallet offers every one it has.
+   */
+  connect(via?: SignInVia): Promise<WalletState>;
   /** Drops the connection on our side. Resolves even if the wallet has already gone. */
   disconnect(): Promise<void>;
   /** A signer for the connected account, or null. See the note above. */
   signer(): Signer | null;
+  /**
+   * Ask the person to sign a transaction someone else built and checked, then send it. Never
+   * rejects. The transaction arrives unsigned and already simulated; the wallet adds only the
+   * signature, and the key never leaves it.
+   */
+  signAndSendTransaction(payload: Uint8Array): Promise<SendOutcome>;
+  /** The signed-in person's name, handle and picture from their sign-in account; null when there is none. */
+  identity(): WalletIdentity | null;
+  /**
+   * Show the person their wallet's private key in the wallet provider's own secure window, to copy
+   * into another wallet. ★ THE KEY NEVER COMES BACK HERE: it is drawn in the provider's window, on
+   * the provider's domain, and this resolves only with whether that window was shown. There is
+   * no method on this port that takes a key in: importing one happens inside the provider's SDK,
+   * in @insidor/wallet-embedded's KeyImport, from the input box straight to the SDK.
+   */
+  showKeyExport(): Promise<KeyExportOutcome>;
+  /**
+   * The sign-in provider's signed identity token, sent to our own services to prove who is
+   * asking; null when signed out. It proves identity only: it signs nothing and moves nothing.
+   */
+  sessionToken(): string | null;
+  /** Outside wallets (Phantom) this person joined for viewing. Read-only: their keys never leave those wallets. */
+  linkedWallets(): readonly string[];
+  /** Open the provider's own flow to join an outside wallet for viewing. Resolves with how it ended — never a key. */
+  linkWallet(): Promise<LinkOutcome>;
 }
+
+export type LinkOutcome = 'linked' | 'refused' | 'unavailable' | 'failed';
+
+/** Whether the provider's export window was shown. Never the key, never any text from it. */
+export type KeyExportOutcome = 'shown' | 'unavailable' | 'failed';

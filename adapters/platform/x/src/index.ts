@@ -9,7 +9,7 @@
  * core.
  */
 
-import type { CounterSet, Item, Millis } from '@insidor/contracts';
+import type { Author, CounterSet, Item, Millis } from '@insidor/contracts';
 import type { Budget, Meter, Metered, CostEstimate } from '@insidor/contracts/ports/meter.ts';
 import type {
   DiscoveryQuery,
@@ -20,12 +20,14 @@ import type {
 import { mergeSpend, metered, estimateFor } from '@insidor/meter';
 import type { PriceBook } from '@insidor/meter';
 import { discovered } from '@insidor/vendor-kit';
+import { parseLink as parseLinkOf, postTimeFromId as postTimeOf } from './post-time.ts';
 
-import { billedUnits, CAPABILITIES, LOOKUP, PRICES, SEARCH, SOURCE, VENDOR } from './capabilities.ts';
+import { billedUnits, CAPABILITIES, LOOKUP, lookupBilledUnits, PRICES, SEARCH, SOURCE, VENDOR } from './capabilities.ts';
 import type { XClient } from './client.ts';
-import { searchPage } from './discover.ts';
+import { searchPage, toSearchQuery } from './discover.ts';
 import { chunk, observeBatch } from './observe.ts';
-import { toItem } from './to-item.ts';
+import { toAuthor, toItem } from './to-item.ts';
+import { estimateResponses, readResponses } from './responses.ts';
 
 export interface XAdapterDeps {
   readonly client: XClient;
@@ -46,6 +48,9 @@ export function xPlatform(deps: XAdapterDeps): PlatformAdapter {
 
     async discover(query: DiscoveryQuery, _budget: Budget): Promise<Metered<Discovered>> {
       const at = deps.now();
+      /* Rendered once before the meter, so a query this source refuses (an OR of languages, a
+         missing floor) throws without a call and without a charge on the ledger. */
+      toSearchQuery(query);
       const result = await metered(
         deps.meter,
         prices,
@@ -57,7 +62,7 @@ export function xPlatform(deps: XAdapterDeps): PlatformAdapter {
       );
 
       return {
-        value: discovered(result.value.items, result.value.cursor, result.value.hasMore),
+        value: discovered(result.value.items, result.value.authors, result.value.cursor, result.value.hasMore),
         spend: result.spend,
       };
     },
@@ -86,7 +91,7 @@ export function xPlatform(deps: XAdapterDeps): PlatformAdapter {
          one call's price multiplied by a count. On a vendor with a per-request floor
          those two differ, and they differ most on the small batches. */
       const estUnits = chunk(call.sourceItemIds, batchSize).reduce(
-        (units, batch) => units + billedUnits(batch.length),
+        (units, batch) => units + lookupBilledUnits(batch.length),
         0,
       );
       return estimateFor(prices, VENDOR, LOOKUP, estUnits);
@@ -124,6 +129,52 @@ export function xPlatform(deps: XAdapterDeps): PlatformAdapter {
       };
     },
 
+    /** Whole posts by id: the same lookup `observe` makes, read into Items and accounts. */
+    async lookup(sourceItemIds: readonly string[], _budget: Budget): Promise<Metered<Discovered>> {
+      const at = deps.now();
+      const items: Item[] = [];
+      const authors: Author[] = [];
+      const spends = [];
+      for (const batch of chunk(sourceItemIds, batchSize)) {
+        const result = await metered(
+          deps.meter,
+          prices,
+          { vendor: VENDOR, endpoint: LOOKUP, unit: 'per-item-returned', estUnits: batch.length, at },
+          async () => {
+            const raw = await deps.client.lookup(batch);
+            /* Billed by the ids asked, not the posts returned (capabilities.ts `lookupBilledUnits`). */
+            return { value: raw, units: lookupBilledUnits(batch.length) };
+          },
+        );
+        for (const raw of result.value) {
+          /* A post the vendor could not return (deleted, private) can come back as an entry with
+             no id. It is absent from the answer, as a deleted post is: skipped, never fatal. */
+          const r = raw as { id?: unknown; id_str?: unknown } | null;
+          const named = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+          if (r === null || typeof r !== 'object' || (!named(r.id) && !named(r.id_str))) continue;
+          items.push(toItem(raw, at));
+          const author = toAuthor(raw, at);
+          if (author !== null) authors.push(author);
+        }
+        spends.push(result.spend);
+      }
+      return {
+        value: discovered(items, authors, null, false),
+        spend: mergeSpend(
+          spends,
+          { vendor: VENDOR, endpoint: LOOKUP, unit: 'per-item-returned', estUnits: sourceItemIds.length, at },
+          'per-item-returned',
+        ),
+      };
+    },
+
+    /* A post's replies and quote posts (responses.ts), for the crypto-attention facts. */
+    responses: (sourceItemId, ask, _budget) => readResponses(deps.client, deps.meter, prices, sourceItemId, ask, deps.now()),
+    estimateResponses: (ask) => estimateResponses(prices, ask),
+
+    parseLink: (url: string) => parseLinkOf(url),
+    postTimeFromId: (id: string) => postTimeOf(id) as Millis | null,
+
     toItem(raw: unknown, at: Millis): Item {
       return toItem(raw, at);
     },
@@ -158,3 +209,6 @@ export { CutoffNotHonoured, toSearchQuery } from './discover.ts';
    never know a URL shape — is the caller, and it asks this package by name. */
 export { postUrl } from './permalink.ts';
 export { toItem, toCounters } from './to-item.ts';
+export { parseLink, postTimeFromId } from './post-time.ts';
+/* Shortened links in a post's text followed to their target (the reposts finder). */
+export { expandShortLink, isShortLink, SHORT_LINK_PATTERN } from './short-link.ts';

@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { DEGRADED, PLAIN, QUOTE, REBROADCAST } from './__fixtures__/posts.ts';
-import { toItem } from './to-item.ts';
+import { toAuthor, toItem } from './to-item.ts';
 
 const AT = 1_800_000_000_000;
 
@@ -58,4 +58,68 @@ test('this source has no reusable format object, and says so with an empty list'
 test('the raw payload is referenced, never inlined', () => {
   const item = toItem(PLAIN, AT);
   assert.equal(item.rawRef, 'x/1823456789012345678.json');
+});
+
+test('★ the author carries the handle in the post URL, keyed exactly as the post is', () => {
+  const author = toAuthor(PLAIN, AT);
+  assert.ok(author);
+  assert.equal(author.handle, 'someone');
+  assert.equal(author.authorKey, toItem(PLAIN, AT).authorKey, 'the author row and the post must meet');
+});
+
+test('an account with no handle in the payload has a null handle, and one with no id has no row', () => {
+  assert.equal(toAuthor(QUOTE, AT)?.handle, null);
+  assert.equal(toAuthor(DEGRADED, AT), null);
+});
+
+test('a leading @ is stripped once, here, so it never reaches a link', () => {
+  assert.equal(toAuthor({ author: { id: '1', userName: '@someone' } }, AT)?.handle, 'someone');
+});
+
+test("the author's follower count, name and picture are kept, with the read's instant", () => {
+  const a = toAuthor({ author: { id: '1', userName: 'raw', name: 'Raw Alerts', followers: 1_900_000, profilePicture: 'https://pbs.twimg.com/profile_images/1/a_normal.jpg' } }, AT);
+  assert.deepEqual(a?.audience, { value: 1_900_000, fidelity: { kind: 'exact' }, observedAt: AT });
+  assert.equal(a?.displayName, 'Raw Alerts');
+  assert.equal(a?.pictureUri, 'https://pbs.twimg.com/profile_images/1/a_400x400.jpg');
+  const bare = toAuthor({ author: { id: '2' } }, AT);
+  assert.equal(bare?.audience, null, 'no count is no counter, never zero');
+  assert.equal(bare?.pictureUri, null);
+});
+
+test("a video keeps its own mp4 to play in the app: the best rendition a phone plays smoothly, never a playlist", () => {
+  const item = toItem({
+    id: '9', author: { id: '1' },
+    extendedEntities: { media: [{ type: 'video', media_url_https: 'https://pbs.twimg.com/v.jpg', video_info: { duration_millis: 14_000, variants: [
+      { content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/v.m3u8' },
+      { content_type: 'video/mp4', bitrate: 256_000, url: 'https://video.twimg.com/low.mp4' },
+      { content_type: 'video/mp4', bitrate: 2_176_000, url: 'https://video.twimg.com/mid.mp4' },
+      { content_type: 'video/mp4', bitrate: 10_368_000, url: 'https://video.twimg.com/high.mp4' },
+    ] } }] },
+  }, AT);
+  assert.equal(item.media[0]?.playUri, 'https://video.twimg.com/mid.mp4');
+  assert.equal(item.media[0]?.uri, 'https://pbs.twimg.com/v.jpg', 'the still stays the picture');
+  assert.equal(toItem(PLAIN, AT).media[0]?.playUri, undefined, 'a photo has nothing to play');
+  assert.equal(item.media[0]?.loops, undefined, 'a real video is not a loop');
+});
+
+test('a GIF keeps its mp4 and is marked to loop', () => {
+  const item = toItem({
+    id: '10', author: { id: '1' },
+    extendedEntities: { media: [{ type: 'animated_gif', media_url_https: 'https://pbs.twimg.com/tweet_video_thumb/g.jpg', video_info: { variants: [
+      { content_type: 'video/mp4', bitrate: 0, url: 'https://video.twimg.com/tweet_video/g.mp4' },
+    ] } }] },
+  }, AT);
+  assert.equal(item.media[0]?.kind, 'video');
+  assert.equal(item.media[0]?.playUri, 'https://video.twimg.com/tweet_video/g.mp4');
+  assert.equal(item.media[0]?.loops, true);
+});
+
+test('the profile text is profile_bio.description with its links written out; none read is null', () => {
+  const raw = {
+    id: '1',
+    author: { id: '9', userName: 'a', description: '', profile_bio: { description: 'my coin https://t.co/x', entities: { description: { urls: [{ url: 'https://t.co/x', expanded_url: 'https://example.com/coin/7Zf6B51t4ixKyS5L2cRWDjTi862Z5FQoeXgGsmLCpump' }] } } } },
+  };
+  assert.equal(toAuthor(raw, AT)?.bio, 'my coin https://t.co/x\nhttps://example.com/coin/7Zf6B51t4ixKyS5L2cRWDjTi862Z5FQoeXgGsmLCpump');
+  assert.equal(toAuthor({ id: '1', author: { id: '9', userName: 'a' } }, AT)?.bio, null);
+  assert.equal(toAuthor({ id: '1', author: { id: '9', userName: 'a', description: '' } }, AT)?.bio, '');
 });

@@ -1,0 +1,137 @@
+/**
+ * One single post on the For You or Popular feed, as `GET /rising/:feedId` sends it.
+ *
+ * Facts only — where and by whom it was posted, a link to it, its words and picture, when it
+ * was posted, how many saw it and when we read that, and the views line. Our reasoning about
+ * it (the score that let it onto the feed) is not on the wire and has no field here.
+ *
+ * ★ EVERY POST SAYS WHERE ITS COIN STANDS, AND A COIN ONLY COMES THROUGH A NARRATIVE. `coins`
+ * is the story's own link when the post is part of a narrative that names one coin, several,
+ * or cannot tell which (`storyId` then names it); otherwise it is the post's own search: `none`
+ * when its name was searched and nothing came back, `unsure` when coins came back, `pending`
+ * when it has not been searched yet, `unchecked` ("Couldn't check") when its search failed on
+ * every source for minutes after it reached the feed. A `one` or `several` link without its narrative is refused
+ * by the decoder (decode.ts, `decodeRisingPost`), so Buy only ever shows a narrative's answer.
+ *
+ * ★ `runningOlder` IS NEVER THE POST'S COIN. Coins launched before the post, named for its
+ * subject, whose trading jumped since it (services/project older-coins.ts): what they traded, in
+ * dollars, and how their price moved. Each carries an address that opens its own token page and
+ * nothing a Buy on the card could be built from; empty when none, and on a row from before the
+ * field existed.
+ */
+
+import type { Instant, Measured } from '../../format/measure.ts';
+import type { Spark } from './board.ts';
+import type { PostCoinLink } from './coin.ts';
+
+export type RisingFeedId = 'fyp' | 'popular';
+
+export interface RisingPost {
+  readonly id: string;
+  readonly sourceLabel: string;
+  readonly authorLabel: string;
+  /** The poster's own profile picture; null when the account has none stored (the card draws its letter). */
+  readonly authorPictureUrl: string | null;
+  /** Our storage's copy of that picture, by file name (the app builds the path); null when there is none yet. */
+  readonly authorPictureFile: string | null;
+  /** Null when the server holds no handle to build one from — never a guessed link. */
+  readonly permalink: string | null;
+  readonly excerpt: string;
+  readonly thumbUrl: string | null;
+  /** The picture is a still of the post's video (an X preview, a TikTok cover): it gets a play icon. */
+  readonly thumbIsVideo: boolean;
+  readonly postedAt: Instant;
+  readonly reach: Measured;
+  readonly readAt: Instant;
+  readonly spark: Spark;
+  readonly storyId: string | null;
+  readonly coins: PostCoinLink;
+  /** Older coins named for the subject, trading more since the post; busiest first. */
+  readonly runningOlder: readonly OlderCoin[];
+  /**
+   * The post's words in English, when it was written in another language: shown in place of
+   * `excerpt` with "Translated from <language>" under it, the original one tap away. Absent for a
+   * post in English, one not translated yet, and from a server without translations.
+   */
+  readonly translation?: PostTranslation;
+  /**
+   * The real narrative the post is part of (services/read story-tags.ts), for the card's small
+   * narrative tag that opens it. Absent when it is in none, or from a server that does not say.
+   */
+  readonly inStory?: PostInStory;
+}
+
+/** A narrative a post is part of: its id, and its title and post count when the server has them. */
+export interface PostInStory {
+  readonly storyId: string;
+  readonly title: string | null;
+  readonly posts: number | null;
+}
+
+/** A post's words in English and the language they were written in (a two- or three-letter code). */
+export interface PostTranslation {
+  readonly text: string;
+  readonly from: string;
+}
+
+/** An older coin whose trading jumped since a post. Facts about its market, nothing about us. */
+export interface OlderCoin {
+  readonly address: string;
+  readonly name: string | null;
+  readonly ticker: string | null;
+  /** When its market began, as the market source reported it: before the post. */
+  readonly launchedAt: Instant;
+  /** Dollars traded per hour over the day before the post. */
+  readonly hourBeforeUsd: Measured;
+  /** The busiest hour since the post, in dollars. */
+  readonly peakHourUsd: Measured;
+  /** The price since against the price at the post, as a fraction (-0.25 is down a quarter); null when unknown. */
+  readonly priceChangeSincePost: number | null;
+  readonly readAt: Instant;
+}
+
+export interface RisingFeed {
+  readonly tick: number;
+  /** In the server's committed order. The client never sorts. */
+  readonly posts: readonly RisingPost[];
+}
+
+/**
+ * One page of a feed's infinite scroll under its frame (`GET /rising/:feed/older`): posts that
+ * were on the feed — For You's newest posted first and under the frame's last card, Popular's
+ * newest-joined first and not on its frame — and the cursor of the next page, null when this was
+ * the last.
+ */
+/**
+ * For You by Trending now or Most viewed Today / This week (`GET /rising/fyp/sorted`,
+ * services/read/src/post-sorts.ts, the owner's design of 2026-10-18): one page of posts in the
+ * server's order, and per post the facts the list is about. Trending: its views a minute over the
+ * last 30 minutes and over the hour before them, real views. Most viewed: its total views, the number its card shows. The order's key is never sent.
+ */
+export type PostSortBy = 'trending' | 'most_viewed';
+export type PostSortWindow = 'now' | 'today' | 'week' | 'all';
+
+/** Views a minute over the last 30 minutes (`now`) and over the hour before them (`before`). */
+export interface PostSpeeds {
+  readonly now: number;
+  readonly before: number;
+}
+
+export interface RisingSorted {
+  readonly by: PostSortBy;
+  readonly window: PostSortWindow;
+  readonly posts: readonly RisingPost[];
+  /** Trending: per post id, its speeds. Every listed post has them; empty on Most viewed. */
+  readonly speeds: ReadonlyMap<string, PostSpeeds>;
+  /** Most viewed: per post id, its total views. Every listed post has one; empty on Trending. */
+  readonly views: ReadonlyMap<string, number>;
+  /** Most viewed Today and This week: per post id, its views gained in the window. Every listed post has one there; empty otherwise. */
+  readonly gained: ReadonlyMap<string, number>;
+  /** The next page's cursor, null when this was the last. */
+  readonly next: string | null;
+}
+
+export interface RisingPage {
+  readonly posts: readonly RisingPost[];
+  readonly next: string | null;
+}

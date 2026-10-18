@@ -41,12 +41,31 @@ export interface JudgeSubject {
   readonly media: readonly MediaRef[];
   readonly distinctAuthors: number;
   readonly distinctSources: number;
+  /**
+   * Posts the owner has labelled that are closest to this one, with the owner's label, shown to
+   * the judge as precedent. Chosen by the CALLER (by similarity), for the reason above: what the
+   * judge is shown is a decision that must be visible outside the adapter. Absent or empty: none.
+   */
+  readonly precedents?: readonly JudgePrecedent[];
+}
+
+/** One labelled post shown as precedent: its words (already trimmed), the owner's label, and why. */
+export interface JudgePrecedent {
+  /** The labelled post's id: two subjects sharing a precedent are shown it once. */
+  readonly ref: string;
+  readonly text: string;
+  readonly label: 'meme' | 'not';
+  /** The owner's reason, or what the label came from; null when nothing was said. */
+  readonly why: string | null;
 }
 
 export type JudgeOutcome =
   | { readonly kind: 'judged'; readonly judgement: Judgement }
   /** The call failed or the answer did not parse. Distinct from "judged not coinable". */
   | { readonly kind: 'unavailable'; readonly storyId: StoryId; readonly detail: string };
+
+/** The three answers to the same-subject question. Only `yes` is evidence. */
+export type SameSubjectAnswer = 'yes' | 'no' | 'unsure';
 
 export interface JudgePort {
   /** Opaque, versioned id written into the Judgement and thence into the decision log. */
@@ -67,4 +86,14 @@ export interface JudgePort {
    * to reach the network to answer.
    */
   estimate(subjects: readonly JudgeSubject[]): CostEstimate;
+
+  /**
+   * Is the main subject of these two pictures the same? GROUP asks this only about a pair
+   * whose image similarity is borderline, and only "yes" counts as evidence. Null when either
+   * picture could not be read or the reply carried no usable answer — nothing was learned.
+   * Optional: a judge without it is never asked, and a borderline pair simply does not join.
+   */
+  readonly sameSubjectPromptId?: string;
+  sameSubject?(a: MediaRef, b: MediaRef, budget: Budget): Promise<Metered<SameSubjectAnswer | null>>;
+  estimateSameSubject?(): CostEstimate;
 }

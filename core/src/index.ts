@@ -52,8 +52,44 @@ export { decide } from './decide.ts';
 export { admit } from './admit/stage.ts';
 export { track } from './track/stage.ts';
 export { detect } from './detect/stage.ts';
-export { group } from './group/stage.ts';
+export { group, joinTarget } from './group/stage.ts';
+export { afterMembership, joinMember, owesASeed, seedStory } from './group/membership.ts';
+export { withTextHash } from './group/text-carrier.ts';
+export { NO_PICTURE_INPUTS, nameKey } from './group/picture.ts';
+export { NAME_SPAN_PREFIX, nameCarriers, nameSpanKey, withNameCarriers } from './group/name-span.ts';
+export type { PictureInputs } from './group/picture.ts';
+/* Narratives: the posts the judge passed, grouped by meaning and one shared detail (group/narrative.ts). */
+export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries, groupable, groupNarratives, hiddenByOwner, hugeAndClimbing, narrativeCoin, narrativeReach, narrativeShown, narrativeStanding, pairKey, reachGained, sharedDetail } from './group/narrative.ts';
+/* The early posts: stored posts the regroup could not see, matched back into its narratives (group/narrative-early.ts). */
+export { earlyMatches, earlyShortlist } from './group/narrative-early.ts';
+export type { EarlyInput, EarlyNarrative } from './group/narrative-early.ts';
+/* Narratives are permanent: what a regroup may add, create, merge (the owner's) and remove (group/narrative-keep.ts). */
+export { keepNarratives, narrativeDead, ownerMerges, ownerSplits, removedPosts, survivorOf } from './group/narrative-keep.ts';
+export type { KeepInput, KeptPass, NarrativeState, OwnerSplit } from './group/narrative-keep.ts';
+/* One story, one narrative: a new group joins the narrative it is the same subject as; a newer duplicate merges into the older (group/narrative-same.ts). */
+export { joinExisting, sameSubject, sameSubjectMerges, subjectName, subjectOf, subjectPosts } from './group/narrative-same.ts';
+export type { NarrativeSubject, SubjectPost } from './group/narrative-same.ts';
+/* The trending order among narratives (group/narrative-trend.ts): order only, never shown. */
+export { trendFacts, trendOrder, trendStanding } from './group/narrative-trend.ts';
+export type { TrendCoin, TrendFacts, TrendInput, TrendPost, TrendStanding } from './group/narrative-trend.ts';
+export type { FormedNarrative, GroupedNarratives, GainedSeries, MemberReach, NarrativeReach, GroupNarrativesInput, NarrativeCallRow, NarrativeCallVerdict, NarrativeCalls, NarrativeCoin, NarrativeCoinCall, NarrativeHide, NarrativeMemberCoin, NarrativePair, NarrativePost, NarrativeShown, NarrativeStanding, PostDetail, ReachPoint, SharedDetailKind, StandingInput } from './group/narrative.ts';
 export { qualify, worthJudging } from './qualify/stage.ts';
+export { presentationFor } from './qualify/presentation.ts';
+export { answerCutoff, answerPolicies, couldPassWithBoost, passesWithSignal, postScore, postScoreReason, withJudgeCutoff } from './qualify/post-score.ts';
+export { KIND_LABELS, NEVER_SHOWN_KINDS, NEWS_KINDS, NOT_MEME_MATCH, heldKind, isNewsKind } from './qualify/kinds.ts';
+export { closestNot, embedInput, heldAsNotMeme, nearestLabelled, ownSourceFirst, postPicture, precedentsFor, precedentsWanted, sourceOfItemId, type LabelledVector, type Neighbour } from './qualify/precedents.ts';
+export type { HeldKind, NeverShownKind, NewsKind } from './qualify/kinds.ts';
+export type { AnswerSide, BlockCutoff, CryptoSignal, PassRoute, PostScoreReason } from './qualify/post-score.ts';
+export { clearsReachBar } from './qualify/reach-bar.ts';
+export { coinVouches, type CoinVouchFacts } from './qualify/coin-vouch.ts';
+export { junkProbability, junkVerdict } from './qualify/junk-filter.ts';
+export type { JunkFit, JunkVerdict } from './qualify/junk-filter.ts';
+export type { ReachBar, ReachLevel } from './qualify/reach-bar.ts';
+export { SCORE_SIGNALS, postRankScore, postSignals, termInput } from './qualify/post-rank.ts';
+export type { PostSignals, RankFacts, ScoreFit, ScoreSignal, ScoreTerm } from './qualify/post-rank.ts';
+export { addressesIn, attentionFacts, cashtagsIn, hasCryptoSignal, isCryptoAccount, isShill, isShillText, othersSignal } from './qualify/attention.ts';
+export type { AnsweredPost, AttentionFacts, CoinTalk } from './qualify/attention.ts';
+export type { PostScore } from './qualify/post-score.ts';
 export { resolve } from './resolve/stage.ts';
 export { rank } from './rank/stage.ts';
 
@@ -79,3 +115,83 @@ export { kendallTau, stabilityState } from './rank/stability.ts';
  * nobody notices being wrong.
  */
 export { liveCount, sourceState } from './sources/state.ts';
+
+/**
+ * The "is this ticker taken" rule, for the Create screen. Not a stage and it writes no row;
+ * it is here because it turns on two policy numbers, and the line it produces — "You'd be
+ * first" — is a claim a person acts on with money.
+ */
+export { tickerUse } from './create/ticker.ts';
+export type { TickerEvidence, TickerUse } from './create/ticker.ts';
+/* The Create sheet's name chips, from the judge's names for a post (create/name-ideas.ts). */
+export { nameIdeas, tickerFor } from './create/name-ideas.ts';
+export type { NameIdea, NameIdeaBars } from './create/name-ideas.ts';
+/* The namer: example neighbours, clean guesses, and when a guess is a coin's name (create/name-guess.ts). */
+export { cleanGuesses, cleanTicker, exampleShown, guessHit, guessIsCoin, guessesFirst, nameKeyOf, nearestExamples, sameName } from './create/name-guess.ts';
+export type { ExampleVector } from './create/name-guess.ts';
+/* Whether a feed post's words are sent for translation (translate/need.ts, Policy.translate). */
+export { translateNeed, wordLetters } from './translate/need.ts';
+export type { TranslateNeed } from './translate/need.ts';
+
+/**
+ * A re-read turned into the observations it appends. Not a stage: TRACK decides a read is
+ * due, the runner takes it, and this decides what each counter's new rate is — a rule with
+ * thresholds, so it lives here and nowhere else.
+ */
+export { latestCounters, observationsFrom } from './kinetics/readings.ts';
+export { rankByVelocity } from './track/velocity.ts';
+export type { VelocityRank } from './track/velocity.ts';
+
+/**
+ * For You's Trending and Most viewed: one rule for the read service that orders the lists and the
+ * runner that keeps their top posts read.
+ */
+export { gainIn as sortGainIn, runsOf as sortRunsOf, sortOrder, sortPlace, riserPlace, riserSpeeds, trendFloor, trendingList, viewedPlace } from './rank/post-sorts.ts';
+export type { GainRun, PostSortBy, SortGroup, SortPlace, SortReading } from './rank/post-sorts.ts';
+export { floorSpeed, narrativeSpeeds, narrativeTrending } from './rank/narrative-sorts.ts';
+export type { NarrativePostReadings, NarrativeSpeeds, TrendingNarrative } from './rank/narrative-sorts.ts';
+
+/**
+ * The catch-all search's approval floor: what is sent, what each lane aims at, how a pass
+ * moves it. Not a stage; a budget lever with policy thresholds, so it lives here.
+ */
+export { bandFloor, bandWindow, effectiveFloor, laneTargets, laneWindowMin, lateBandFloor, lateBands, middleLaneDue, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, slowLaneDue, startFloors } from './sources/feed-floor.ts';
+export type { FloorMove, LaneFloors } from './sources/feed-floor.ts';
+/** A search lane's own daily cap (Policy LaneCapPolicy): whether an ask fits, and its judging. */
+export { laneJudgeUsd, laneMayAsk } from './sources/lane-cap.ts';
+export { approvalsAt, crossingAgeMin, fitGrowthTau, inSearch, missReasonBefore, searchFilter, verdict } from './sources/recall.ts';
+export type { DiscoverySettings, LaneSetting, PostFacts as RecallPostFacts, Verdict } from './sources/recall.ts';
+export { MISSED_DIAGNOSES, MISSED_FAILURES, crossedBarAt, diagnoseMissed, missedSuggestion } from './learning/missed.ts';
+export { outageGapMs, outages, postWindow } from './learning/outage.ts';
+export type { Outage, PassRecord, PostWindow } from './learning/outage.ts';
+export type { Diagnosed, MissedCase, MissedContext, MissedDiagnosis, MissedFailure, MissedJudgeAnswer, SearchKind, Suggestion, SuggestionInput } from './learning/missed.ts';
+export { checkCreatorLink, decideOrigin, earliestByReproduction, earliestBySamePicture, matchCandidates, namesCoin } from './origin/check.ts';
+export type { Candidate, CoinFacts, CreatorCheck, CreatorLink, MatchResult, OriginDecision, PostFacts } from './origin/check.ts';
+export { mergeHits } from './search/merge.ts';
+/* A feed post's coin, by evidence: the projector decides with it and the gold eval scores it,
+   so both run the one rule (match/post-coin.ts). */
+export { botSign, byEvidence, coinEvidence, compactName, descriptionMatch, linksAccount, matchPostCoin, nameMatch, pictureVerdict, postPictureVerdict, scoreOf, signals as postCoinSignals } from './match/post-coin.ts';
+export type { BotSign, CoinEvidence as PostCoinEvidence, CoinSide, MatchBars, NameMatch, PostCoinMatch, PostSide, ProvenBy } from './match/post-coin.ts';
+export { postedAddresses } from './match/posted-addresses.ts';
+export { bioAddresses } from './match/poster-bio.ts';
+export type { PostedAddress } from './match/posted-addresses.ts';
+/* The owner's coin calls on a post, folded in order: the projector, the re-tune and the coin-match
+   refit read them through this one rule (match/owner-coin-calls.ts). */
+export { addressOfCoinId, coinLabelOf, foldCoinCalls } from './match/owner-coin-calls.ts';
+export type { CoinCallRow, PostCoinCalls } from './match/owner-coin-calls.ts';
+/* "Coin for this story": the owner's confirmed coin on new posts about the same story (match/story-coin.ts). */
+export { isCommonWord, postWords, storyCoins, topicWords } from './match/story-coin.ts';
+export type { SharedDetail, StoryAnchor, StoryCoin, StoryCoinBars, StoryPost } from './match/story-coin.ts';
+/* An older coin's trading against a post's time: the runner measures with it (match/older-coin.ts). */
+export { olderCoinRun } from './match/older-coin.ts';
+export type { OlderRun, OlderRunBars, VolumeBucket } from './match/older-coin.ts';
+export { biggestFirst, groupCoins } from './history/group.ts';
+export type { HistoryCoin, HistoryNarrative, PicturePair } from './history/group.ts';
+export { RANKS, boughtEarly, earnsRep, goatCount, nextRank, rankFor, rankedUp, seasonOf, standings, votePoints } from './social/rank.ts';
+export type { RankId, Standing } from './social/rank.ts';
+export { ALERT_KINDS, FEED_KINDS, GROUPED_KINDS, LIST_ONLY, SWITCHES, defaultPrefs, deliveryFor, groupDue, highestMilestone, isQuiet, normalisePrefs, pacedScope, pacingOf, spentWith, underDailyAllowance, wants } from './notify/alerts.ts';
+export type { AlertKind, AlertPrefs, AlertSwitch, Delivery, Pacing, PushedOfKind } from './notify/alerts.ts';
+export { dropped, recovered, replayLanguageDrops } from './notify/language-drop.ts';
+export type { LanguageDropChange, LanguageDropReplay, LanguageFinds, LanguageNow } from './notify/language-drop.ts';
+export { COIN_FEATURES, coinModelFeatures, coinModelProbability, coinModelVerdict, oneHotsOf, standardised, textHints, vectorFits } from './qualify/coin-model.ts';
+export type { CoinModelFacts, CoinFeatures, CoinModelFit, CoinModelVerdict } from './qualify/coin-model.ts';

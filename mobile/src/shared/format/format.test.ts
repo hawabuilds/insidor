@@ -12,6 +12,12 @@ test('counts read the way the designs write them', () => {
   assert.equal(compact(1_000_000), '1M');
   assert.equal(compact(999), '999');
   assert.equal(formatUsd(known(4_310)).text, '$4.3K');
+  assert.equal(formatUsd(known(84_200)).text, '$84K');
+  assert.equal(formatUsd(known(1_240_000)).text, '$1.24M', 'a cap in the millions keeps two decimals');
+  assert.equal(formatUsd(known(1_200_000)).text, '$1.2M');
+  assert.equal(formatUsd(known(9_996_000)).text, '$10M');
+  assert.equal(formatUsd(known(950_000_000)).text, '$950M');
+  assert.equal(formatUsd(known(0.000035)).text, '<$0.01', 'a real amount under a cent is never $0');
 });
 
 test('rounding never produces a four-digit figure in the smaller unit', () => {
@@ -43,4 +49,11 @@ test('an origin in the future is unreadable, not a negative age', () => {
     text: '—',
     reason: 'unreadable',
   });
+});
+
+test('a ticker is written with exactly one $, whatever the raw symbol carried', async () => {
+  const { tickerText } = await import('./ticker.ts');
+  assert.equal(tickerText('GTAVI'), '$GTAVI');
+  assert.equal(tickerText('$GTAVI'), '$GTAVI', 'a symbol stored with its $ is not given a second one');
+  assert.equal(tickerText('$$X'), '$X', 'raw data carrying a double is cleaned, not passed on');
 });

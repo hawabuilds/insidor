@@ -21,32 +21,20 @@
  */
 
 import { DEFAULT_POLICY } from '@insidor/contracts';
+import type { Millis } from '@insidor/contracts';
 import { asDb, createPool, DB_ROLE, PgAssetRepo, withTransaction } from '@insidor/store';
 
-import {
-  FREE_POST_SOURCE_LABEL,
-  loadLaunchFacts,
-  loadStoryFacts,
-  nextLaunchTick,
-  nextTick,
-  previousBoardStoryIds,
-  writeBoard,
-  writeLaunches,
-  writeStories,
-} from './db.ts';
+import { loadLaunchFacts, nextLaunchTick, writeLaunches } from './db.ts';
+import { projectStoryFrame } from './frame.ts';
+import { projectNarrativeFrame } from './narrative-frame.ts';
+import { loadAnswerPolicies } from './judge-cutoff.ts';
+import { projectRisingFeeds } from './rising.ts';
+import { keepFeedHistory } from './feed-history.ts';
 import { announceBoard } from './notify.ts';
-import {
-  projectBoard,
-  projectBoardProvenance,
-  projectStoryProvenance,
-  projectFeedSource,
-  projectLaunch,
-  projectStory,
-} from './project.ts';
+import { projectFeedSource, projectLaunch } from './project.ts';
 import type { ProjectOptions } from './project.ts';
-import { countAnchors, windowIsOrdered } from './window.ts';
 import { WireLeakError } from './wire.ts';
-import type { WireLaunch, WireStory } from './wire.ts';
+import type { WireCoinLink, WireLaunch } from './wire.ts';
 
 /** The board the app asks for. `VIEW_ID` in app/src/App.tsx is this string. */
 const VIEW_ID = 'default';
@@ -111,11 +99,12 @@ function connectionUrl(env: Readonly<Record<string, string | undefined>>): strin
 async function main(): Promise<void> {
   /* createPool takes the role's own variable name. The projector is deployed with the
      owner credential that .env.example calls DATABASE_URL, so it is handed in under the
-     service role's key rather than duplicating the pool tuning and the session-mode
-     check that live in store/src/client.ts. That check still applies, which is what we
-     want: the transaction-mode pooler releases advisory locks between statements and
-     drops prepared statements, and a projector that silently ran there would be a
-     problem discovered much later. */
+     service role's key rather than duplicating the pool tuning that lives in
+     store/src/client.ts. The projector holds no session state — one `withTransaction`,
+     no session advisory lock (For You's write lock is the transaction's own, for-you-lock.ts), and its NOTIFY is sent at commit by whichever backend ran the
+     transaction — so DATABASE_URL may be the transaction-mode pooler (6543), and is on
+     Railway. A session advisory lock added here later must open its pool with
+     `session: true`; withAdvisoryLock refuses a transaction-mode pool either way. */
   const pool = createPool(DB_ROLE.service, {
     applicationName: 'insidor-project',
     env: { DATABASE_URL_SERVICE: connectionUrl(process.env) },
@@ -139,79 +128,36 @@ async function main(): Promise<void> {
       feedFreshnessMs: DEFAULT_POLICY.assets.feedFreshnessMs,
     };
 
+    /* ★ THE APPLIED BLOCK'S OWN CUTOFF (0086, tools/retune.ts): a learned block the re-tune applied
+       with a stricter yes/no cutoff is only the version it tested when every answer is held to that
+       cutoff, so the per-post checks below read the policy with it. Read before the transaction, so
+       a failed read cannot abort the frame: it is said, and the policy bar holds, as before 0086. */
+    /* ★ AND EACH MODEL'S OWN (judge-cutoff.ts, Policy.judge.cutoffs): an answer is held to the
+       cutoff of the model that gave it, so failover answers from both sit side by side. */
+    const answers = await loadAnswerPolicies(asDb(pool), DEFAULT_POLICY);
+    const policy = answers.main;
+
     const result = await withTransaction(pool, async (db) => {
-      const tick = await nextTick(db, VIEW_ID);
-      const load = await loadStoryFacts(db, {
-        storiesSinceMs: nowMs - STORY_WINDOW_MS,
-        reachSinceMs: nowMs - REACH_WINDOW_MS,
-        limit: BOARD_LIMIT,
-        previousBoard: await previousBoardStoryIds(db, VIEW_ID),
-      });
-      const facts = load.stories;
+      /* ★ THE BOARD IS THE NARRATIVES (narrative-frame.ts, 0093): the runner's grouping of the posts
+         the judge passed, held to the owner's rule again now. Before 0093 is applied, GROUP's promoted
+         stories as before (frame.ts). Posts take no coin from a narrative any more: the narrative
+         reads its coin from its posts' own cards, so the two cannot disagree. */
+      const narratives = await projectNarrativeFrame(db, VIEW_ID, options, nowMs - REACH_WINDOW_MS, policy, answers);
+      const frame = narratives.migrated
+        ? { ...narratives, anchors: { earliest_post: 0, first_sight: 0 }, coinsByStory: new Map<string, WireCoinLink>() }
+        : await projectStoryFrame(db, VIEW_ID, options, {
+            storiesSinceMs: nowMs - STORY_WINDOW_MS,
+            reachSinceMs: nowMs - REACH_WINDOW_MS,
+            limit: BOARD_LIMIT,
+          }, policy, answers);
+      const { tick } = frame;
 
-      /* ★ NAMED, ONE LINE PER STORY, BECAUSE THIS PROJECTOR CANNOT WRITE IT DOWN ANYWHERE
-         ELSE. A story with no post time on any member has its coin window hung on when WE
-         first read it, which is a weaker claim than the one every other row on the board
-         is making: the window reaches backwards past its own anchor precisely because we
-         cannot say the coin came after anything. That difference belongs in
-         internal.decisions as an `abstain` with a null `subject_origin`, and this process
-         cannot put it there — it holds the service credential, and 0001 grants the service
-         role SELECT on `internal` and no more. So it is printed, with the story named, and
-         the day this frame is reconstructed the run that built it says which rows were
-         retrieved against our own reading schedule. It reaches an operator; by the product
-         rule it must never reach the wire, and nothing below adds a field for it. */
-      for (const [storyId, retrieval] of load.coinWindows) {
-        if (windowIsOrdered(retrieval)) continue;
-        const reachMin = Math.round((retrieval.anchorMs - retrieval.fromMs) / MINUTE_MS);
-        console.warn(
-          `story ${storyId} carries no post time on any member: its coins were retrieved ` +
-            `against ${retrieval.anchor}, reaching ${reachMin} minutes before that anchor. ` +
-            `Nothing on this row may be read as "minted after the post".`,
-        );
-      }
-      const anchors = countAnchors(load.coinWindows.values());
+      /* The For You and Popular feeds, in the same transaction as the board they read their
+         coins from — see rising.ts. */
+      const risingRows = await projectRisingFeeds(db, nowMs as Millis, frame.coinsByStory, SPARK_WINDOW_MS, policy, answers);
+      /* What the feeds showed this hour, kept past the next frame (0063; skipped until applied). */
+      await keepFeedHistory(db, nowMs);
 
-      /* One frame, built in one pass, so `order` and `rows` cannot disagree. A story
-         with nothing nameable in it is dropped here rather than given a placeholder
-         title — see projectTitle. A story whose payload would leak is withheld by
-         projectBoard and named below, so the hole is one row and not the whole frame. */
-      const board = projectBoard(facts, options);
-      for (const storyId of board.withheld) {
-        console.warn(`story ${storyId} was withheld from the board: its payload would have leaked`);
-      }
-
-      /* A story page that cannot be projected must not take the whole frame down with
-         it. The likeliest cause is a vendor name inside text a person typed, which is
-         one story's problem; the board keeps its other rows and the count is printed so
-         the hole is visible rather than quiet. */
-      const pages: WireStory[] = [];
-      let skipped = 0;
-      for (const story of facts) {
-        try {
-          const page = projectStory(
-            story,
-            options,
-            /* The page's own answer, from the same story rows the facts came from — not
-               borrowed from the frame, because a story page is reachable by a shared link
-               with no frame in sight. See projectStoryProvenance. */
-            projectStoryProvenance(load.origins.get(story.storyId), FREE_POST_SOURCE_LABEL),
-          );
-          if (page === null) skipped += 1;
-          else pages.push(page);
-        } catch (error: unknown) {
-          if (!(error instanceof WireLeakError)) throw error;
-          skipped += 1;
-          console.warn(`story ${story.storyId} was not projected: ${error.message}`);
-        }
-      }
-
-      /* ★ COMPUTED FROM THE ORIGINS OF THE STORIES THAT ACTUALLY REACHED THE FRAME, and
-         from `board.order` rather than from `facts`, so a story that was withheld or that
-         had nothing nameable in it is not counted in a sentence about what is on screen.
-         See projectBoardProvenance, and 0021 for why it rides on the view row. */
-      const provenance = projectBoardProvenance(load.origins, board.order, FREE_POST_SOURCE_LABEL);
-      const boardRows = await writeBoard(db, VIEW_ID, tick, board.rows, provenance);
-      const storyViews = await writeStories(db, pages);
 
       /* ── the launches rail ──
          In the SAME transaction as the board, and not because the two frames depend on each
@@ -285,13 +231,8 @@ async function main(): Promise<void> {
       await announceBoard(db, VIEW_ID, tick);
 
       return {
-        tick,
-        anchors,
-        boardRows,
-        storyViews,
-        considered: facts.length,
-        skipped,
-        withheld: board.withheld.length,
+        ...frame,
+        risingRows,
         launchTick,
         launchRows,
         launchesWithheld,
@@ -309,7 +250,7 @@ async function main(): Promise<void> {
 
     console.log(
       `projected view=${VIEW_ID} tick=${result.tick} ` +
-        `board_row=${result.boardRows} story_view=${result.storyViews} ` +
+        `board_row=${result.boardRows} story_view=${result.storyViews} rising_row=${result.risingRows} ` +
         `considered=${result.considered} skipped=${result.skipped} withheld=${result.withheld} ` +
         /* Two counts, always both printed, including when the second is zero. A field that
            only appears when something is wrong is a field nobody knows the normal value of. */

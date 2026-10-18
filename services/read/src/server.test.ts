@@ -42,15 +42,18 @@ async function serving(): Promise<{ base: string; close: () => Promise<void> }> 
   };
 }
 
-test('a board request answers JSON with no-store and the configured origin', async () => {
+test('a board request answers JSON the browser must revalidate and the edge may keep briefly, with an ETag and the configured origin', async () => {
   const { base, close } = await serving();
   try {
     const res = await fetch(`${base}/board/main`, { headers: { origin: ORIGIN } });
 
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8');
-    assert.equal(res.headers.get('cache-control'), 'no-store');
-    assert.equal(res.headers.get('vary'), 'origin');
+    /* The same for everyone: the browser asks before each use, Vercel's edge may answer it for 2 s (edge-cache.ts). */
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+    assert.equal(res.headers.get('vercel-cdn-cache-control'), 'max-age=2, stale-while-revalidate=8');
+    assert.match(res.headers.get('etag') ?? '', /^W\/"[A-Za-z0-9_-]+"$/);
+    assert.equal(res.headers.get('vary'), 'origin, accept-encoding');
     assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
 
     assert.deepEqual(await res.json(), {
@@ -72,7 +75,50 @@ test('an origin nobody configured gets no allow header, and never a wildcard', a
     assert.equal(res.headers.get('access-control-allow-origin'), null);
     /* Vary must be present even when the header is absent, or a cache can store the
        no-header answer and replay it to the origin that should have got one. */
-    assert.equal(res.headers.get('vary'), 'origin');
+    assert.equal(res.headers.get('vary'), 'origin, accept-encoding');
+  } finally {
+    await close();
+  }
+});
+
+test('a caller holding the current reply gets a 304 with no body; a changed one gets the reply', async () => {
+  const { base, close } = await serving();
+  try {
+    const first = await fetch(`${base}/board/main`);
+    const etag = first.headers.get('etag') ?? '';
+    const again = await fetch(`${base}/board/main`, { headers: { 'if-none-match': etag } });
+    assert.equal(again.status, 304);
+    assert.equal(again.headers.get('etag'), etag);
+    assert.equal(await again.text(), '');
+    const other = await fetch(`${base}/board/main`, { headers: { 'if-none-match': 'W/"not-this-one"' } });
+    assert.equal(other.status, 200);
+  } finally {
+    await close();
+  }
+});
+
+test('a request carrying a sign-in token or a cookie is answered privately, so no edge keeps it', async () => {
+  const { base, close } = await serving();
+  try {
+    for (const headers of [{ authorization: 'Bearer x' }, { cookie: 'a=b' }]) {
+      const res = await fetch(`${base}/board/main`, { headers });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('cache-control'), 'private, no-cache');
+      assert.equal(res.headers.get('vercel-cdn-cache-control'), null);
+    }
+  } finally {
+    await close();
+  }
+});
+
+test('a 304 to an edge-kept route carries the same cache headers as its 200', async () => {
+  const { base, close } = await serving();
+  try {
+    const first = await fetch(`${base}/story/st_ferry`);
+    const again = await fetch(`${base}/story/st_ferry`, { headers: { 'if-none-match': first.headers.get('etag') ?? '' } });
+    assert.equal(again.status, 304);
+    assert.equal(again.headers.get('cache-control'), first.headers.get('cache-control'));
+    assert.equal(again.headers.get('vercel-cdn-cache-control'), first.headers.get('vercel-cdn-cache-control'));
   } finally {
     await close();
   }
@@ -100,6 +146,7 @@ test('an unknown route and a write attempt are both refused over the wire', asyn
     assert.equal(missing.status, 404);
     assert.deepEqual(await missing.json(), { error: 'not found' });
     assert.equal(missing.headers.get('cache-control'), 'no-store', 'errors are not cacheable either');
+    assert.equal(missing.headers.get('vercel-cdn-cache-control'), null, 'nor kept by the edge');
 
     const write = await fetch(`${base}/board/main`, {
       method: 'POST',

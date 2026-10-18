@@ -28,6 +28,7 @@ function coin(ticker: string, tradable = true): Coin {
     liquidityUsd: known(9_000),
     priceChange24h: known(4.2),
     tradable,
+    origin: { kind: 'unknown', pending: 'not_read_yet' },
   };
 }
 
@@ -66,4 +67,10 @@ test('a single coin we cannot trade also produces no button', () => {
   const action = actionFor('st_1', { kind: 'one', coin: coin('KANG', false) });
   assert.equal(action.kind, 'none');
   if (action.kind === 'none') assert.equal(action.reason, 'not_tradable');
+});
+
+test('★ a coin not yet searched for is no button, never Create', () => {
+  const action = actionFor('st_1', { kind: 'pending' });
+  assert.equal(action.kind, 'none');
+  if (action.kind === 'none') assert.equal(action.reason, 'not_checked');
 });

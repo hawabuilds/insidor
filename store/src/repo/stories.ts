@@ -74,6 +74,10 @@ interface MemberRow {
   representation_space: string | null;
   adjudicated_by: string | null;
   adjudicated_at: TimestampColumn;
+  name_key: string | null;
+  image_similarity: number | null;
+  image_space: string | null;
+  image_confirmed: boolean | null;
 }
 
 /** What the qualify stage renders. Not part of the analytical object; see the header. */
@@ -93,7 +97,8 @@ const SELECT_MEMBER = `
          m.evidence_kind, m.carrier_kind, m.carrier_key, m.carrier_distance, m.carrier_weight,
          m.lineage_via, m.lineage_to_item,
          m.representation_similarity, m.representation_space,
-         m.adjudicated_by, m.adjudicated_at
+         m.adjudicated_by, m.adjudicated_at,
+         m.name_key, m.image_similarity, m.image_space, m.image_confirmed
     from public.story_member m
     join public.item i using (item_id)
 `;
@@ -195,8 +200,9 @@ export class PgStoryRepo implements StoryRepo {
            carrier_kind, carrier_key, carrier_distance, carrier_weight,
            lineage_via, lineage_to_item,
            representation_similarity, representation_space,
-           adjudicated_by, adjudicated_at
-         ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           adjudicated_by, adjudicated_at,
+           name_key, image_similarity, image_space, image_confirmed
+         ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
          on conflict (story_id, item_id) do nothing
          returning item_id`,
         [
@@ -214,6 +220,10 @@ export class PgStoryRepo implements StoryRepo {
           evidence.space,
           evidence.adjudicatedBy,
           toTimestamp(evidence.adjudicatedAt),
+          evidence.nameKey,
+          evidence.imageSimilarity,
+          evidence.imageSpace,
+          evidence.imageConfirmed,
         ],
       );
       written += rows.length;
@@ -320,6 +330,41 @@ export class PgStoryRepo implements StoryRepo {
   }
 
   /**
+   * The judge's proposed names for these posts, from EVERY answer it gave about each — the
+   * names GROUP joins posts on (core/src/group/name-span.ts, picture.ts).
+   *
+   * ★ NOT THE NEWEST ANSWER, for two measured reasons. The kind question ("is this an ad, a
+   * sport…") is stored in the same table with the kind as its proposed name, so for a held
+   * post the newest row names it "SPORT" — and every held sports post then shares that name.
+   * Rows whose prompt id starts with `skipPromptLabel` are left out for that reason. And the
+   * judge names the same post differently on different days ("cute pig", "SMILING PIG",
+   * "PIGSMILE"), so any of its names may be the one another post was given.
+   *
+   * Proposed names only, not the alternates: the alternates are where the bare common words
+   * live ("PIG", "SEAL"), and on 36h of posts they turned one seal meme into ten seal posts.
+   */
+  async judgedNames(ids: readonly ItemId[], skipPromptLabel: string): Promise<ReadonlyMap<ItemId, readonly string[]>> {
+    const found = new Map<ItemId, string[]>();
+    if (ids.length === 0) return found;
+    const rows = await this.#db.query<{ item_id: string; proposed_name: string }>(
+      `select distinct item_id, proposed_name
+         from internal.post_judgement
+        where item_id = any($1::text[])
+          and proposed_name is not null
+          and prompt_id not like $2 || '@%'
+        order by item_id, proposed_name`,
+      [[...ids], skipPromptLabel],
+    );
+    for (const row of rows) {
+      const key = reBrand<ItemId>(row.item_id);
+      const list = found.get(key);
+      if (list === undefined) found.set(key, [row.proposed_name]);
+      else list.push(row.proposed_name);
+    }
+    return found;
+  }
+
+  /**
    * Point the loser at the winner. Both ids stay alive: decisions have already been
    * logged against the loser's id, and the decision log must never acquire a
    * dangling subject.
@@ -390,13 +435,15 @@ export class PgStoryRepo implements StoryRepo {
          carrier_kind, carrier_key, carrier_distance, carrier_weight,
          lineage_via, lineage_to_item,
          representation_similarity, representation_space,
-         adjudicated_by, adjudicated_at
+         adjudicated_by, adjudicated_at,
+         name_key, image_similarity, image_space, image_confirmed
        )
        select $2, item_id, joined_at, evidence_kind,
               carrier_kind, carrier_key, carrier_distance, carrier_weight,
               lineage_via, lineage_to_item,
               representation_similarity, representation_space,
-              adjudicated_by, adjudicated_at
+              adjudicated_by, adjudicated_at,
+              name_key, image_similarity, image_space, image_confirmed
          from public.story_member where story_id = $1
        on conflict (story_id, item_id) do nothing`,
       [from, into],
@@ -490,6 +537,10 @@ interface EvidenceColumns {
   readonly space: string | null;
   readonly adjudicatedBy: string | null;
   readonly adjudicatedAt: Millis | null;
+  readonly nameKey: string | null;
+  readonly imageSimilarity: number | null;
+  readonly imageSpace: string | null;
+  readonly imageConfirmed: boolean | null;
 }
 
 const NO_EVIDENCE_COLUMNS = {
@@ -503,6 +554,10 @@ const NO_EVIDENCE_COLUMNS = {
   space: null,
   adjudicatedBy: null,
   adjudicatedAt: null,
+  nameKey: null,
+  imageSimilarity: null,
+  imageSpace: null,
+  imageConfirmed: null,
 } as const;
 
 /**
@@ -543,6 +598,15 @@ function toEvidenceColumns(evidence: MatchEvidence): EvidenceColumns {
         adjudicatedBy: evidence.by,
         adjudicatedAt: evidence.at,
       };
+    case 'nameImage':
+      return {
+        ...NO_EVIDENCE_COLUMNS,
+        kind: 'nameImage',
+        nameKey: evidence.name,
+        imageSimilarity: evidence.similarity,
+        imageSpace: evidence.space,
+        imageConfirmed: evidence.confirmed,
+      };
   }
 }
 
@@ -580,6 +644,14 @@ function toEvidence(row: MemberRow): MatchEvidence {
         kind: 'adjudicated',
         by: present(row.adjudicated_by, 'adjudicated_by'),
         at: toMillisRequired(row.adjudicated_at, 'adjudicated_at'),
+      };
+    case 'nameImage':
+      return {
+        kind: 'nameImage',
+        name: present(row.name_key, 'name_key'),
+        similarity: present(row.image_similarity, 'image_similarity'),
+        space: present(row.image_space, 'image_space'),
+        confirmed: present(row.image_confirmed, 'image_confirmed'),
       };
   }
 }

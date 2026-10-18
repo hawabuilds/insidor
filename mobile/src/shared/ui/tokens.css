@@ -69,7 +69,42 @@
   /* Room the floating tab bar takes at the bottom, so the last row can scroll clear of it. */
   --tabbar-space: calc(96px + env(safe-area-inset-bottom));
 
+  /* Room the phone's status bar takes at the top. Opened from the home screen the app draws
+     under it (viewport-fit=cover, black-translucent in index.html), so without this the top
+     row sits behind the clock and the notch and cannot be tapped. Zero in a browser tab. */
+  --safe-top: env(safe-area-inset-top, 0px);
+
   --shadow-panel: 0 18px 50px rgb(0 0 0 / 55%), 0 0 0 1px var(--border-subtle);
+
+  /* Trador's washes, tracks and shadows, as its brand-tokens.css names them: the token page,
+     its trade bar and the order sheet are drawn with these, so they match Trador's to the value. */
+  --overlay-wash: rgb(255 255 255 / 6%);
+  --overlay-wash-hover: rgb(255 255 255 / 10%);
+  --segment-track: rgb(255 255 255 / 4%);
+  --up-wash-hover: rgb(74 222 128 / 22%);
+  --down-wash-hover: rgb(239 69 74 / 24%);
+  --shadow-up: 0 16px 32px -14px rgb(74 222 128 / 34%);
+  --shadow-down: 0 16px 32px -14px rgb(239 69 74 / 34%);
+  --shadow-brand: 0 16px 32px -14px rgb(153 69 255 / 45%);
+  --shadow-tab-active: 0 6px 18px -10px rgb(153 69 255 / 45%);
+  --shadow-inset-soft: inset 0 2px 8px rgb(0 0 0 / 46%);
+  --shadow-inset-focus: inset 0 2px 8px rgb(0 0 0 / 46%), 0 0 0 2px rgb(153 69 255 / 18%);
+
+  /* Every sheet and pop-up except the Buy and Sell ticket (which keeps its own): Trador's popup
+     values from its brand-tokens.css, by name. Ground --surface-popup, cards --surface-card with a
+     --border-subtle line, secondary buttons --overlay-wash, chips --segment-track on the ground,
+     text --text-primary, labels --text-secondary. Purple is the main action only. New names rather
+     than changes to the ones above, so the screens that use those do not move. */
+  --sheet-bg: #0d0d10;
+  --sheet-card: #131317;
+  --sheet-border: #1a1a1f;
+  --sheet-button: rgb(255 255 255 / 6%);
+  --sheet-chip: rgb(255 255 255 / 10%);
+  --sheet-text: #f4f4f6;
+  --sheet-label: #a1a1aa;
+  --sheet-action: #9945ff;
+  /* The sheet's top edge: about 54px down, never under the status bar. */
+  --sheet-top: max(54px, calc(var(--safe-top) + 10px));
 }
 
 *,
@@ -88,6 +123,11 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   font-feature-settings: 'tnum' 1;
+  /* No rubber-band bounce at either end of the page. The page itself scrolls here, and in the
+     iPhone home-screen app a bounce carries the fixed tab bar with it, so the bar rose off the
+     bottom whenever For You's endless list reached its current end. Pull to refresh is our own
+     touch handling (features/alerts/pull.ts), never the bounce, so it is unaffected. */
+  overscroll-behavior-y: none;
 }
 
 button {
@@ -97,6 +137,14 @@ button {
   border: 0;
   padding: 0;
   cursor: pointer;
+}
+
+/* Every tap answers at once (the owner, 2026-10-18): anything pressable dims while the finger is on
+   it. Opacity only, so nothing moves or reflows; zero specificity (:where), so a control's own
+   pressed look (row.module.css, trade.module.css) still applies on top. iPhone Safari shows :active
+   only on a page with a touch listener, which main.tsx adds. */
+:where(button, a[href], [role='button'], [role='tab'], summary):active {
+  opacity: 0.72;
 }
 
 input {
@@ -116,4 +164,16 @@ a {
   min-height: 100dvh;
   margin: 0 auto;
   position: relative;
+  padding-top: var(--safe-top);
+}
+
+/* A solid strip under the status bar, so rows scrolling up pass behind it rather than under
+   the clock. Above every sticky header. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--safe-top);
+  background: var(--bg);
+  z-index: 50;
 }

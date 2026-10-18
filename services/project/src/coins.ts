@@ -59,6 +59,7 @@
  * no replay can reproduce. db.ts measures them; this file only reads them.
  */
 
+import { isOrigin } from '@insidor/contracts/origin.ts';
 import { DEFAULT_POLICY } from '@insidor/contracts';
 
 import type { CoinCandidate, CoinFacts, ProjectOptions } from './project.ts';
@@ -395,4 +396,45 @@ export function deriveCoinLink(
   options: ProjectOptions,
 ): WireCoinLink {
   return projectCoins(coinCandidates(spans, coins, corpus), options);
+}
+
+/**
+ * ★ A NAME MATCH IS ONLY CONFIDENT WHEN THE COIN PROVABLY CAME AFTER THE FIRST POST.
+ *
+ * `coinCandidates` answers "is this coin named after this story". It cannot answer "was it
+ * launched after people started posting", and a coin that was not is a coin the story did
+ * not cause — linking it would put Buy on somebody else's older coin that happens to share
+ * a word. Two cases cannot prove the order, and each costs the match its confidence, never
+ * its place in the count:
+ *
+ *   - the story's window is not ordered (no post time on any member, so the window reaches
+ *     back past our own first sighting — see `windowIsOrdered`), or
+ *   - the coin has no mint time, so the retrieval let it through without a time test.
+ *
+ * Demoted, the candidate still counts toward `unsure`, which offers nothing. Dropping it
+ * instead would turn "a coin with this name exists" into `none` and put Create on the row.
+ */
+export function orderedOnly(candidates: readonly CoinCandidate[], windowOrdered: boolean): readonly CoinCandidate[] {
+  return candidates.map((candidate) =>
+    candidate.confident && (!windowOrdered || candidate.coin.mintedAt === null)
+      ? { ...candidate, confident: false }
+      : candidate,
+  );
+}
+
+/**
+ * ★ A COIN FOUND BY SEARCH IS NAMED ONLY ON PROOF. Search finds every coin that shares a name,
+ * so a search-found coin whose name equals the story's is still only a claimant: it is named
+ * (confident) only when the coin universe proved its origin — the same picture, the name, and
+ * a post made before the coin — and that post is one of this story's own. Otherwise it stays a
+ * claimant, and the row offers nothing.
+ */
+export function holdSearchFound(candidates: readonly CoinCandidate[], memberIds: ReadonlySet<string>): readonly CoinCandidate[] {
+  return candidates.map((candidate) => {
+    const { coin } = candidate;
+    if (!candidate.confident || coin.foundBySearch !== true) return candidate;
+    const origin = coin.origin ?? null;
+    const proven = origin !== null && isOrigin(origin.status) && origin.postItemId != null && memberIds.has(origin.postItemId);
+    return proven ? candidate : { ...candidate, confident: false };
+  });
 }

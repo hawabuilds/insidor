@@ -58,6 +58,8 @@ export interface DurableMeterOptions
   extends Omit<InMemoryMeterOptions, 'opening' | 'onRecord'> {
   /** Where spend is read from at boot and written to afterwards. */
   readonly ledger: SpendLedger;
+  /** Which spending this meter's lines hold: the live feed's (default) or one-off jobs'. */
+  readonly book?: 'live' | 'jobs' | 'learning' | 'learningTests';
   /**
    * Called when a spend could not be persisted. Reporting only — the meter has
    * already counted the dollars and does not act on the failure. Kept as a callback
@@ -76,6 +78,12 @@ export interface DurableMeter extends Meter {
    * tests — NEVER on the hot path, which is the whole reason `record` is synchronous.
    */
   readonly drain: () => Promise<void>;
+  /**
+   * Re-reads today's ledger, so what ANOTHER process has spent since this one opened counts
+   * against this one's lines. Called on a timer by every process that spends; see the ★ block
+   * on `refresh` below.
+   */
+  readonly refresh: () => Promise<void>;
 }
 
 /**
@@ -125,19 +133,76 @@ export async function openDurableMeter(opts: DurableMeterOptions): Promise<Durab
      explicitly-undefined optional a different type from an omitted one — and the
      difference matters here: an explicit `undefined` cap would read as a declared
      absence of a ceiling rather than as a question nobody asked. */
+  /* ★ TWO BOOKS ON ONE LEDGER. The live feed's lines count only the live feed's spending, and
+     a one-off job's lines only jobs' (rows labelled JOB_ENDPOINT_PREFIX; SpendTotals.jobs), so
+     neither can ever spend the other's money. */
+  const book = opts.book ?? 'live';
+  const none = { totalUsd: 0, byVendor: {} as Readonly<Record<string, number>> };
+  const inBook = (t: SpendTotals): SpendTotals => {
+    const jobs = t.jobs ?? none;
+    const learning = t.learning ?? none;
+    if (book === 'jobs') return { totalUsd: jobs.totalUsd, byVendor: { ...jobs.byVendor } };
+    if (book === 'learning') return { totalUsd: learning.totalUsd, byVendor: { ...learning.byVendor } };
+    /* Tests and experiments: a part of the learning book with its own small line (learningTests). */
+    if (book === 'learningTests') {
+      const tests = t.learningTests ?? none;
+      return { totalUsd: tests.totalUsd, byVendor: { ...tests.byVendor } };
+    }
+    return {
+      totalUsd: Math.max(t.totalUsd - jobs.totalUsd - learning.totalUsd, 0),
+      byVendor: Object.fromEntries(Object.entries(t.byVendor).map(([v, usd]) => [v, Math.max(usd - (jobs.byVendor[v] ?? 0) - (learning.byVendor[v] ?? 0), 0)])),
+    };
+  };
+  const paceOpening: SpendTotals = inBook(openedWith);
+
   const inner = inMemoryMeter({
     dailyCapUsd: opts.dailyCapUsd,
     ...(opts.perVendorCapUsd === undefined ? {} : { perVendorCapUsd: opts.perVendorCapUsd }),
     ...(opts.defaultVendorCapUsd === undefined ? {} : { defaultVendorCapUsd: opts.defaultVendorCapUsd }),
     softStop: opts.softStop,
+    ...(opts.paceAheadMs === undefined ? {} : { paceAheadMs: opts.paceAheadMs }),
+    ...(opts.vendorLinesWarnOnly === undefined ? {} : { vendorLinesWarnOnly: opts.vendorLinesWarnOnly }),
     now: opts.now,
-    opening: openedWith,
+    opening: paceOpening,
     onRecord: persist,
   });
 
   return {
     openedWith,
     unrecordedUsd: () => unrecordedUsd,
+
+    /**
+     * ★ TWO PROCESSES, ONE DAY'S LINES. The opening read sees what others had spent at boot and
+     * nothing after, so a runner and a one-off job each spending under the same line would
+     * each believe the whole remainder was theirs. Refreshing finds what OTHER processes spent
+     * since this one opened — the ledger, less the opening, less this process's own entries —
+     * and counts it in every cap but not in this process's pace (see `external` in
+     * in-memory.ts), so nothing is counted twice.
+     *
+     * The bound between refreshes is the soft stop: a line stops at `softStop` of its cap, and
+     * the headroom above it is what absorbs another process's spending since the last read.
+     * Own entries still in flight to the ledger are not in its total yet, so for that moment
+     * the other processes' share reads slightly high — the safe direction.
+     *
+     * A failed read keeps the last balance and rejects; the caller reports it. The tally is
+     * still right for this process, as it is when a write fails.
+     */
+    refresh: async () => {
+      const at = opts.now();
+      const ledger = inBook(await opts.ledger.totalsSince(dayStart(at) as Millis));
+      /* Another process's spending in the same book since this one opened: the book, less what was
+         there when this one opened, less this process's own entries. Caps, not pace. */
+      const known: Record<string, number> = { ...paceOpening.byVendor };
+      let knownTotal = paceOpening.totalUsd;
+      for (const e of inner.entries()) {
+        if (e.at < dayStart(at)) continue;
+        known[e.vendor] = (known[e.vendor] ?? 0) + e.usd;
+        knownTotal += e.usd;
+      }
+      const byVendor: Record<string, number> = {};
+      for (const [vendor, usd] of Object.entries(ledger.byVendor)) byVendor[vendor] = Math.max(usd - (known[vendor] ?? 0), 0);
+      inner.setExternal({ totalUsd: Math.max(ledger.totalUsd - knownTotal, 0), byVendor });
+    },
     drain: async () => {
       /* Awaited in a loop rather than once, because a write settling can be the thing
          that issues another. `allSettled` because a rejected write is already handled

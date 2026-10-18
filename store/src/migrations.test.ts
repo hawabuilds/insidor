@@ -16,12 +16,16 @@ import {
   ASSET_ORIGINS,
   BILLING_UNITS,
   CENSOR_REASONS,
+  FEED_LANES,
+  ITEM_ORIGINS,
   JUDGE_EVIDENCE,
   MARKET_ABSENCE_REASONS,
   MARKET_CAP_BASES,
   MINT_TIME_SOURCES,
   SOURCE_CONFIGURATIONS,
 } from '@insidor/contracts';
+import { ORIGIN_STATUSES } from '@insidor/contracts/origin.ts';
+import { COIN_MODEL_TARGETS } from '@insidor/contracts/policy.ts';
 import { STORY_ORIGINS, STORY_STATES } from '@insidor/contracts/story.ts';
 
 import { loadMigrations } from './migrate.ts';
@@ -242,6 +246,23 @@ test('★ the backfill labels rows by evidence, and never by a convenient defaul
   );
 });
 
+test('★ a post cannot be written without saying where it came from', () => {
+  /* 0023, held to 0016's two assertions. A post with `default 'observed'` would let a seed
+     that forgot the column pass its rows off as things people posted — and GROUP now builds
+     a story's origin out of its posts' origins, so the lie would travel upward. */
+  const sql = stripComments(read('0023_item_origin.sql'));
+
+  assert.match(sql, /alter\s+column\s+origin\s+set\s+not\s+null/, 'origin must end up not null');
+  assert.equal(
+    /(add|alter)\s+column\s+origin\b[^;]*\bdefault\b/.test(sql),
+    false,
+    'origin must have no default: a writer that has not decided has to fail, not inherit',
+  );
+  const flat = sql.replace(/\s+/g, ' ');
+  assert.match(flat, /set origin = 'fixture' where item_id in \(/);
+  assert.match(flat, /set origin = 'observed' where origin is null/);
+});
+
 test("★ 'unrecorded' is written by the backfill and by nothing else in the repository", () => {
   /* THE GUARD THAT KEEPS A FIFTH VALUE FROM BECOMING AN ESCAPE HATCH.
      The standing objection to any "we do not know" member of a closed list is that it
@@ -332,6 +353,21 @@ test('the schema and the vocabulary agree on every closed list', () => {
   assert.deepEqual([...checkedValues(read('0016_story_origin.sql'), 'origin')].sort(), [
     ...STORY_ORIGINS,
   ].sort());
+  assert.deepEqual([...checkedValues(read('0023_item_origin.sql'), 'origin')].sort(), [
+    ...ITEM_ORIGINS,
+  ].sort());
+  /* A coin's origin status: a status the code can decide and this CHECK refuses would fail
+     the write after the check was paid for. */
+  assert.deepEqual([...checkedValues(read('0034_coin_universe.sql'), 'status')].sort(), [...ORIGIN_STATUSES].sort());
+  /* The lane CHECKs were first written in 0024 and 0025 and are both replaced by 0030, so
+     0030 is the list that holds — each of its two. */
+  for (const table of ['feed_floor', 'item_found_by']) {
+    const sql = stripComments(read('0030_slow_lane.sql'))
+      .split(';')
+      .find((statement) => statement.includes(`${table}_lane_check check`));
+    assert.ok(sql, `0030 does not re-add ${table}'s lane check`);
+    assert.deepEqual([...checkedValues(sql, 'lane')].sort(), [...FEED_LANES].sort());
+  }
   /* ★ THE ONE WHOSE THIRD MEMBER IS THE WHOLE POINT. `dormant` and `misconfigured` are two
      kinds of dark that demand opposite responses — a person deciding to pay for something
      versus a person being woken up — and the cheapest way to lose that distinction is for
@@ -355,9 +391,19 @@ test('the schema and the vocabulary agree on every closed list', () => {
   /* What the judge looked at decides QUALIFY's confidence bar; a CHECK that drifted from
      the vocabulary would refuse a judgement the code can produce, or let one in that
      repo/judgements.ts then refuses on the way out. */
-  assert.deepEqual([...checkedValues(readAsWritten('0022_judgement.sql'), 'looked_at')].sort(), [
-    ...JUDGE_EVIDENCE,
-  ].sort());
+  /* 0046 replaced both CHECKs when the judge began to be shown pictures, so 0046 holds the list. */
+  const pictureSql = stripComments(readAsWritten('0046_judge_picture.sql')).split(';');
+  for (const table of ['internal.judgement', 'internal.post_judgement']) {
+    const add = pictureSql.find((statement) => statement.includes(`alter table ${table}\n  add constraint`)) ?? '';
+    assert.deepEqual([...checkedValues(add, 'looked_at')].sort(), [...JUDGE_EVIDENCE].sort(), table);
+  }
+  /* What our own model predicts (0099): the fit's and the score's CHECKs, each of the two. A target
+     the policy names and the CHECK refuses would fail the re-tune's write after a whole fit. */
+  const targetSql = stripComments(read('0099_coin_model_target.sql')).split(';');
+  for (const table of ['internal.coin_model\n', 'internal.coin_model_score\n']) {
+    const add = targetSql.find((statement) => statement.includes(`alter table ${table}  add column target`)) ?? '';
+    assert.deepEqual([...checkedValues(add, 'target')].sort(), [...COIN_MODEL_TARGETS].sort(), table.trim());
+  }
   /* All four reason columns, not just the first: they are four separate CHECKs and
      four separate opportunities for one of them to be edited alone. */
   for (const column of [
