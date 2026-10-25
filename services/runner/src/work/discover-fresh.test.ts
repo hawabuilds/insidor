@@ -25,7 +25,8 @@ import { bandKey, discoverPass, lateBandKey, memoryFreshClock, slowSliceQueries,
 /* The fresh bands and the stale cut as they were before they were switched on, so these tests keep
    pinning the switch-off behaviour whatever the live policy says; a test that wants them on says so. */
 /* One language: these tests are about lanes and paging. Asking each language as its own search is work/discover-languages.test.ts. */
-const DEFAULT_POLICY = { ...LIVE_POLICY, feed: { ...LIVE_POLICY.feed, langs: ['en'], fresh: { ...LIVE_POLICY.feed.fresh, enabled: false, cutStale: false } } };
+/* The languages' shared floor (`feed.langSplit` off): each language's own floor is work/discover-lang-split.test.ts. */
+const DEFAULT_POLICY = { ...LIVE_POLICY, feed: { ...LIVE_POLICY.feed, langs: ['en'], langSplit: { ...LIVE_POLICY.feed.langSplit, on: false }, fresh: { ...LIVE_POLICY.feed.fresh, enabled: false, cutStale: false } } };
 
 const NOW = 1_800_000_000_000 as Millis;
 const MIN = 60_000;
@@ -33,7 +34,8 @@ const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () 
 /* The fresh bands on and the late bands (`feed.fresh.late`) off, whatever the live switch says: these tests count the fresh bands' asks. */
 const ON: Policy = { ...DEFAULT_POLICY, feed: { ...DEFAULT_POLICY.feed, fresh: { ...DEFAULT_POLICY.feed.fresh, enabled: true, late: { ...DEFAULT_POLICY.feed.fresh.late, on: false } } } };
 /* And with one late band at five hours and 6,500 likes on. */
-const LATE: Policy = { ...ON, feed: { ...ON.feed, fresh: { ...ON.feed.fresh, late: { on: true, bands: [{ ageMin: 300, minApproval: 6_500 }] } } } };
+/* One late language, so the band's clock keeps its own key; the languages it asks are discover-languages.test.ts's. */
+const LATE: Policy = { ...ON, feed: { ...ON.feed, slow: { ...ON.feed.slow, langs: ['en'] }, fresh: { ...ON.feed.fresh, late: { on: true, bands: [{ ageMin: 300, minApproval: 6_500 }] } } } };
 
 function item(i: number): Item {
   return {
@@ -167,9 +169,19 @@ test('★ a late band never moves a floor: its posts are not counted toward any 
 });
 
 test('late bands on: the slow lane drops the slice that holds the band\'s age, and only that one', () => {
-  const on = slowSliceQueries(startFloors(ON), NOW, ON);
-  const late = slowSliceQueries(startFloors(LATE), NOW, LATE);
+  /* One floor for every slice, so the band's floor is no higher than the slice's whatever the lane's floor. */
+  const flat = (p: Policy): Policy => ({ ...p, feed: { ...p.feed, slow: { ...p.feed.slow, ageScaledFloor: false } } });
+  const on = slowSliceQueries(startFloors(ON), NOW, flat(ON));
+  const late = slowSliceQueries(startFloors(LATE), NOW, flat(LATE));
   assert.equal(late.length, on.length - 1);
   assert.ok(!late.some((q) => q.untilMs === NOW - 285 * MIN), 'the 285-300 minute slice is the five-hour band');
   assert.ok(late.some((q) => q.untilMs === NOW - 345 * MIN), 'the six-hour slice stays');
+});
+
+test('★ slices floored by age (policy.v181): each asks the lane\'s floor scaled to its age, and the five-hour one is asked when the late band would ask more', () => {
+  const at = (slow: number) => ({ ...startFloors(LATE), slow });
+  const high = slowSliceQueries(at(9_000), NOW, LATE);
+  assert.deepEqual(high.map((q) => [(NOW - q.untilMs!) / MIN, q.filter?.minApproval]), [[105, 3_000], [165, 4_500], [225, 6_000], [345, 9_000]], 'five hours at 7,500 is over the band\'s 6,500: covered by it');
+  const low = slowSliceQueries(at(7_200), NOW, LATE);
+  assert.ok(low.some((q) => q.untilMs === NOW - 285 * MIN && q.filter?.minApproval === 6_000), 'five hours at 6,000, under the band\'s 6,500: asked, so the posts between are not lost');
 });

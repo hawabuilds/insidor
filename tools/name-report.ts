@@ -4,6 +4,9 @@
  * THE NAMER'S NUMBERS FOR THE 20:00 REPORT (the owner, 2026-10-14), from what is stored. Free and
  * read-only: no model is asked, nothing is searched, nothing is written but `--out`.
  *
+ *   0. Goals scorecard (the owner, 2026-10-20), first: speed to For You for X and TikTok, before the
+ *      coin, quality, coin match, notifications and cost, each UTC day of the last seven and the
+ *      trend in plain words (tools/lib/goals.ts, also tools/goals.ts on its own).
  *   1. Name guessing, top 5 and top 1: live — every feed post the namer guessed whose real coin is
  *      known (the owner's confirmed coin, a coin whose links carry the post, a coin created from it),
  *      by core `guessHit`; and the held-out measurement (tools/name-guess-eval.ts) when `--eval`.
@@ -32,6 +35,10 @@
  *  11. Database disk and bill (the owner, 2026-10-18): the database's size, the disk inferred from
  *      the host's grow rule, the share used, growth a day, and the month's projected bill with its
  *      parts (tools/lib/disk-bill.ts, the runner's disk-alarm model on its hourly samples).
+ *  12. Coin picks (the owner, 2026-10-20): over the last 24 hours, how many posts and narratives got
+ *      a coin, waited for a clear leader, or showed Create; each judged post he made a coin call on,
+ *      right / wrong / no pick while his coin was weighed / his coin never weighed; each split by
+ *      trades or market readings (tools/lib/coin-picks.ts).
  *
  * What breaks if changed carelessly: the owner's posts must be weighed by the projector's code,
  * never a copy (the reason tools/lib/coin-match-fit.ts gives); a number from another path is a
@@ -51,7 +58,9 @@ import { asDb, createPool, DB_ROLE, PgLearningRepo, PgOwnerCoinCallRepo } from '
 import { leadLines, leadRows, summarise } from './lib/lead-time.ts';
 import { funnelLines, funnelRows } from './lib/funnel.ts';
 import { languageLines } from './lib/language-finds.ts';
+import { coinPickSection } from './lib/coin-picks.ts';
 import { diskBillLines } from './lib/disk-bill.ts';
+import { goalSection } from './lib/goals.ts';
 import { narrativeTimeLines, narrativeTimeRows } from './lib/narrative-times.ts';
 import { scorecardRows, scorecards, scorecardTable } from './lib/scorecard.ts';
 import { sideBySide, sideBySideLines } from './lib/side-by-side.ts';
@@ -85,6 +94,13 @@ const outcomeOf = (d: PostCoinMatch, right: string | null): MatchOutcome => {
 
 try {
   say(`# Namer report, ${new Date().toISOString().slice(0, 16)} UTC`);
+  say();
+
+  /* 0. The goals scorecard, at the top (the owner, 2026-10-20; tools/lib/goals.ts). */
+  say('## Goals scorecard (last 7 days)');
+  say('```');
+  for (const line of await goalSection(db, Date.now())) say(line);
+  say('```');
   say();
 
   /* 1. Name guessing. */
@@ -224,6 +240,11 @@ try {
   say();
   say('## Database disk and bill');
   for (const line of await diskBillLines(db, Date.now(), P.store)) say(line);
+
+  /* 12. Coin picks, the one-coin rule against the owner's calls (the owner, 2026-10-20; tools/lib/coin-picks.ts). */
+  say();
+  say('## Coin picks (last 24h)');
+  for (const line of await coinPickSection(db, until.getTime())) say(line);
 
   const out = arg('--out');
   if (out !== null) writeFileSync(out, lines.join('\n') + '\n');

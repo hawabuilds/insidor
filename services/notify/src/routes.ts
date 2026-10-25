@@ -14,6 +14,8 @@
  *                                    service said
  *   POST   /push/report { step, error, permission, standalone }   the phone says where turning push
  *                                    on stopped; logged, nothing stored (see below)
+ *   POST   /diag/taps { device, rows }   the phone's trail of a tapped notification; logged as one
+ *                                    `tap diagnostics` line, nothing stored (tap-diag.ts)
  *   PUT    /watch { stories }       the narratives this person stars, mirrored for alerts
  *   GET|PUT|DELETE /post-watch/:itemId    the post sheet's bell on one post (post-watch.ts)
  *
@@ -35,12 +37,13 @@ import { normalisePrefs, type AlertPrefs } from '@insidor/core';
 import { prefsOf, type Db } from './deliver.ts';
 import { devicesOf, sendToDevices, type Answers } from './devices.ts';
 import { json, type Reply, type Request } from './http.ts';
-import { cardsOf, coinOf, httpsOrNull, peopleOf, posterPictures, thumbsOf } from './faces.ts';
+import { cardsOf, coinOf, httpsOrNull, peopleOf, posterFacesOf, thumbsOf } from './faces.ts';
 import { bellCount, parseList, readPage } from './list.ts';
 
 /** The rows drawn as a narrative's card in Notifications. */
 const NARRATIVE_ROWS = ['starred_speed', 'blowing_up', 'narrative_promoted'];
 import { postWatchRoute } from './post-watch.ts';
+import { tapRows } from './tap-diag.ts';
 
 export interface NotifyDeps {
   readonly db: Db;
@@ -114,7 +117,8 @@ export async function handle(req: Request, deps: NotifyDeps): Promise<Reply> {
     /* Follow back: whether I already follow each follower (Trador shows the button only when not). */
     const followers = rows.flatMap((r) => (r.kind === 'follow' ? [people.get(r.id)?.userId ?? ''] : [])).filter((u) => u !== '');
     const iFollow = new Set(followers.length === 0 ? [] : (await deps.db.query<{ userId: string }>('select followee_id as "userId" from people.follow where follower_id = $1 and followee_id = any($2::text[])', [me.userId, followers])).map((f) => f.userId));
-    const posters = await posterPictures(deps.db, rows.filter((r) => r.kind === 'rising_post' && httpsOrNull(r.facts['picture']) === null).map((r) => r.subject));
+    /* Every row about a post: its poster's stored copy and link (faces.ts posterFacesOf). */
+    const posters = await posterFacesOf(deps.db, rows);
     /* What each row is about, drawn as such (faces.ts): a post's own card, a post's or narrative's picture. */
     const thumbs = await thumbsOf(deps.db, rows);
     const cards = await cardsOf(deps.db, rows);
@@ -122,11 +126,12 @@ export async function handle(req: Request, deps: NotifyDeps): Promise<Reply> {
       const facts = r.facts;
       const at = new Date(r.at).getTime();
       const person = people.get(r.id) ?? null;
-      const picture = httpsOrNull(facts['picture']) ?? person?.picture ?? (r.kind === 'rising_post' ? (posters.get(r.subject) ?? null) : null);
+      const poster = posters.get(r.id) ?? null;
+      const picture = httpsOrNull(facts['picture']) ?? person?.picture ?? poster?.url ?? null;
       return {
         id: r.id, kind: r.kind, title: r.title, body: r.body, href: r.href, at, unread: at > seenAt, pushed: r.pushed === true,
         symbol: typeof facts['symbol'] === 'string' ? facts['symbol'] : null, rank: typeof facts['rank'] === 'string' ? facts['rank'] : null, season: typeof facts['season'] === 'number' ? facts['season'] : null,
-        picture, coin: coinOf(r), thumb: thumbs.get(r.id) ?? null, post: cards.get(r.id) ?? null,
+        picture, pictureFile: poster?.file ?? null, coin: coinOf(r), thumb: thumbs.get(r.id) ?? null, post: cards.get(r.id) ?? null,
         /* A post blowing up: its views gained over the last half hour, the card's green fact. */
         speed: r.kind === 'blowing_up' && typeof facts['gain'] === 'number' && typeof facts['gainMinutes'] === 'number' ? { gain: facts['gain'], minutes: facts['gainMinutes'] } : null,
         /* A narrative's row: its title and the last hour's facts, for the narrative card. */
@@ -195,6 +200,12 @@ export async function handle(req: Request, deps: NotifyDeps): Promise<Reply> {
       device: short(r['device'], 60),
     });
     return json(200, { noted: true });
+  }
+
+  if (m === 'POST' && path === 'diag/taps') {
+    const rows = tapRows(req.body);
+    if (rows.length > 0) deps.log?.('tap diagnostics', { user: me.userId, device: short((req.body as Record<string, unknown> | null)?.['device'], 80), rows });
+    return json(200, { noted: rows.length });
   }
 
   if (m === 'POST' && path === 'push/test') {

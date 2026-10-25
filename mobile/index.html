@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <!-- viewport-fit=cover so the floating tab bar can sit above the home indicator using
-         env(safe-area-inset-bottom) rather than a guessed margin. -->
+         env(safe-area-inset-bottom) rather than a guessed margin. On an iPhone or iPad the
+         page adds maximum-scale=1 before its first frame (src/shared/viewport.ts says why). -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 
     <!-- Nothing here is cacheable or indexable: every number is stale within a tick. The
@@ -16,18 +17,18 @@
          rather than a tab; the apple-* tags are what iOS reads instead of parts of it. -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#0a0a0c" />
-    <link rel="icon" type="image/png" href="/icons/favicon-64.png" />
-    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="/icons/favicon-64.png?v=keyhole" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=keyhole" />
     <meta name="apple-mobile-web-app-title" content="Insidor" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 
     <!-- The three faces the design names. Inter for everything, Montserrat 700 for the
-         wordmark only, JetBrains Mono for addresses. The fallback stacks in tokens.css are
+         wordmark only, JetBrains Mono for addresses (and 600 for the money on the flex card). The fallback stacks in tokens.css are
          what render if this origin is unreachable. -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&family=Montserrat:wght@700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@500;600&family=Montserrat:wght@700;800&display=swap"
       rel="stylesheet"
     />
   </head>

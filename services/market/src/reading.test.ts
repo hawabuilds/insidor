@@ -34,6 +34,7 @@ function state(overrides: Partial<MarketState> = {}): MarketState {
     marketCapBasis: null,
     priceChange24hPct: null,
     liquidityUsd: null,
+    lastHour: null,
     depth: null,
     mintedAt: { at: null, source: 'none', confidence: 'unknown', boundS: null },
     transferRules: null,
@@ -69,6 +70,19 @@ test('a coin the venue has never heard of is no_market on every field, and never
     assert.equal(reasonOf(field), 'no_market');
   }
   assert.equal(reading.marketCapBasis, null);
+});
+
+test('the last hour is kept whole, a quiet hour stays zero, and a missing one keeps its reason', () => {
+  assert.deepEqual(toReading(state({ depth: POOL, lastHour: { volumeUsd: 6_570.45, buys: 70, sells: 31 } }), CTX).lastHour, {
+    kind: 'read',
+    volumeUsd: 6_570.45,
+    buys: 70,
+    sells: 31,
+  });
+  assert.deepEqual(toReading(state({ depth: POOL, lastHour: { volumeUsd: 0, buys: 0, sells: 0 } }), CTX).lastHour, { kind: 'read', volumeUsd: 0, buys: 0, sells: 0 });
+  assert.deepEqual(toReading(state(), CTX).lastHour, { kind: 'absent', why: 'no_market' });
+  assert.deepEqual(toReading(state({ depth: POOL }), CTX).lastHour, { kind: 'absent', why: 'not_reported' });
+  assert.deepEqual(toReading(state({ depth: POOL, lastHour: { volumeUsd: 10, buys: 1.5, sells: 0 } }), CTX).lastHour, { kind: 'absent', why: 'unreadable' });
 });
 
 test('a curve with no reserve says not_reported, which is a different fact from no_market', () => {
@@ -195,6 +209,10 @@ test('tradable is true only beside the name of the route that would fill it', ()
   assert.deepEqual(tradeAnswer('pool'), { tradable: true, quotedBy: 'solana:pool' });
 });
 
+test('a kept route is tradable and names the kept venue, never the answering one', () => {
+  assert.deepEqual(tradeAnswer('kept'), { tradable: true, quotedBy: 'solana:pool:kept' });
+});
+
 test('"no route" names who was asked and is not tradable; it is a different row from "not asked"', () => {
   assert.deepEqual(tradeAnswer('none'), { tradable: false, quotedBy: 'solana:pool' });
   assert.notDeepEqual(tradeAnswer('none'), tradeAnswer(null));
@@ -213,6 +231,17 @@ test('★ an aggregator answer is reused only inside the window it was written i
   assert.equal(reusableRoute({ ...pool, quotedBy: 'solana:curve' }, start + 2_000, WINDOW), null);
   assert.equal(reusableRoute({ ...pool, tradable: false, quotedBy: null }, start + 2_000, WINDOW), null);
   assert.equal(reusableRoute(undefined, start, WINDOW), null);
+});
+
+test('★ each coin falls due at its own moment, so a pass is not left with every coin at once', () => {
+  const WINDOW = 1_800_000;
+  const now = 50 * WINDOW + 123_456;
+  const keys = Array.from({ length: 110 }, (_, i) => `solana:coin${i}pump`);
+  /* Every coin answered one pass (six minutes) ago: only the coins whose own window began in those six minutes are due. */
+  const due = keys.filter((k) => reusableRoute({ takenAt: now - 360_000, tradable: true, quotedBy: 'solana:pool' }, now, WINDOW, k) === null).length;
+  assert.ok(due > 5 && due < 40, `due ${due}`);
+  /* An answer a whole window old is due for every coin, whatever its offset. */
+  assert.ok(keys.every((k) => reusableRoute({ takenAt: now - WINDOW, tradable: true, quotedBy: 'solana:pool' }, now, WINDOW, k) === null));
 });
 
 /* ── provenance and the instant ───────────────────────────────────────── */

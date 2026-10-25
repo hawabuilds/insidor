@@ -18,7 +18,8 @@
  *            the post sheet (or the post where it lives)
  *   Coin bar above the tab bar where the token page's Buy and Sell sit: the coin line's three
  *            states (story-coin.ts); Buy opens the existing Buy pop-up, a tap on the bar opens the
- *            token page, "All N coins" opens Choose coin
+ *            token page, "All N coins" opens Choose coin. `#/story/<id>/coins` (the Narratives
+ *            card's "See N coins") opens the page with Choose coin already up
  *
  * ★ THE NUMBERS ARE THE PROJECTOR'S (core narrativeReach): the total is each post's newest count,
  * the line and "Last 15m" the posts' gains added up five minutes at a time, so the end label and
@@ -37,6 +38,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Evidence, RisingPost, SheetCoin, Story, StorySheet } from '../../shared/api/index.ts';
+import type { PostTranslation } from '../../shared/api/wire/rising.ts';
 import { fetchStoryPosts, fetchStorySheet } from '../../shared/api/index.ts';
 import { formatAge } from '../../shared/format/duration.ts';
 import { compact, formatUsd } from '../../shared/format/number.ts';
@@ -49,20 +51,26 @@ import { loadStory, noticeFor } from '../../shared/story-source.ts';
 import { useCoinCap } from '../../shared/useCoinCap.ts';
 import { watchlist } from '../../shared/watchlist.ts';
 import { CoinLogo } from '../../shared/ui/CoinLogo.tsx';
-import { BackIcon, StarIcon } from '../../shared/ui/icons.tsx';
+import { BackIcon, ShareIcon, StarIcon } from '../../shared/ui/icons.tsx';
 import { Notice } from '../../shared/ui/Notice.tsx';
 import { Sheet } from '../../shared/ui/Sheet.tsx';
 import { Thumb } from '../../shared/ui/Thumb.tsx';
+import { TranslatedLine, useShownWords } from '../../shared/ui/Translated.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
 import { useIsOwner } from '../owner/hooks.ts';
 import { useSeenOnScreen } from '../owner/useSeen.ts';
 import { BuyOpen, CHART_INTERVALS, ChooseCoin, GainChart, PostSheet, SheetToast, firstWords, hm, launchTime, lastGain, plus, useMcChange, LAST_WORDS, pctText, type ChartInterval, type ChartMarker, type GainInterval, type SheetNote } from '../post-sheet/index.ts';
 import { sheetCoinRoute } from '../token/coin-opening.ts';
 import { NarrativeEdit } from './NarrativeEdit.tsx';
-import { PAGE, firstPosted, moments, newestFirst, type Moment } from './posts-order.ts';
+import { PAGE, firstPosted, moments, newestFirst, startedByHandle, type Moment } from './posts-order.ts';
 import { storyCoinState, type CoinFace, type StoryCoinState } from './story-coin.ts';
 import { WindowList } from '../../shared/ui/WindowList.tsx';
+import { Avatar } from '../portfolio/Avatar.tsx';
 import styles from './narrative.module.css';
+import { Num } from '../../shared/ui/Num.tsx';
+import { COIN_LEAD_MS, coinsMadeAfter } from '../../shared/coins-made.ts';
+import { sharePage } from '../../shared/share-link.ts';
+import { useToast } from '../../shared/ui/ComingSoon.tsx';
 
 /* The posts list draws only the rows near the screen (shared/ui/WindowList.tsx): a narrative can
    carry hundreds of posts, and each row has a picture. A row's height before it is measured, and
@@ -78,9 +86,12 @@ const ALL_FACTS: GainInterval = '15m';
 /** The plot's own height, in px: what is left of a 390x844 screen with the head, posts' top and the coin bar. */
 const PLOT_HEIGHT = 150;
 
-export function NarrativePage({ storyId, onCreate }: {
+export function NarrativePage({ storyId, openCoins = false, onCreate }: {
   storyId: string;
-  onCreate: (story: Story) => void;
+  /** Open on its Choose coin (`#/story/<id>/coins`): the Narratives card's "See N coins". */
+  openCoins?: boolean;
+  /** `from`: the post that started it, so the create popup fills its link and name ideas as For You's does. */
+  onCreate: (story: Story, from?: { readonly link: string; readonly postId: string }) => void;
 }) {
   const [story] = useLoad(storyId, (signal) => loadStory(storyId, signal), 'phone');
   const [sheet] = useLoad(`story-sheet:${storyId}`, (signal) => fetchStorySheet(storyId, signal), 'phone');
@@ -93,7 +104,7 @@ export function NarrativePage({ storyId, onCreate }: {
       <TopBar storyId={storyId} onEdit={owner && ready !== null ? () => setEditing(true) : null} />
       {story.state === 'loading' ? <p className={styles['empty']}>Loading.</p> : null}
       {story.state === 'failed' ? <p className={styles['empty']}>This narrative couldn't be read. It may not be on the read service.</p> : null}
-      {ready !== null ? <Body story={ready} sheet={read} onCreate={onCreate} /> : null}
+      {ready !== null ? <Body story={ready} sheet={read} openCoins={openCoins} onCreate={onCreate} /> : null}
       {editing && ready !== null ? <NarrativeEdit story={ready} sheet={read} onClose={() => setEditing(false)} /> : null}
     </section>
   );
@@ -101,6 +112,7 @@ export function NarrativePage({ storyId, onCreate }: {
 
 function TopBar({ storyId, onEdit }: { storyId: string; onEdit: (() => void) | null }) {
   const starred = useWatchlist().includes(storyId);
+  const toast = useToast();
   return (
     <div className={styles['top']}>
       <button type="button" className={styles['back']} aria-label="Back" onClick={() => goBack({ screen: 'narratives' })}>
@@ -116,6 +128,15 @@ function TopBar({ storyId, onEdit }: { storyId: string; onEdit: (() => void) | n
         >
           <StarIcon size={22} filled={starred} />
         </button>
+        {/* Share this narrative's page in the app (shared/share-link.ts). */}
+        <button type="button" className={styles['star']} aria-label="Share this narrative" onClick={() => {
+          void sharePage({ screen: 'story', storyId }, 'A narrative on Insidor').then((o) => {
+            if (o === 'copied') toast('Link copied');
+            else if (o === 'failed') toast("Couldn't share the link");
+          });
+        }}>
+          <ShareIcon size={22} />
+        </button>
         {onEdit !== null ? <button type="button" className={styles['edit']} onClick={onEdit}>Edit</button> : null}
       </div>
     </div>
@@ -128,13 +149,16 @@ function sinceText(at: number, now: number): string {
   return new Date(now).toDateString() === d.toDateString() ? `since ${hm(at, now)}` : `since ${d.toLocaleDateString('en-GB', { weekday: 'short' })}`;
 }
 
-function Body({ story, sheet, onCreate }: { story: Story; sheet: StorySheet | null; onCreate: (s: Story) => void }) {
+function Body({ story, sheet, openCoins, onCreate }: { story: Story; sheet: StorySheet | null; openCoins: boolean; onCreate: (s: Story, from?: { readonly link: string; readonly postId: string }) => void }) {
   const now = useNow();
   const [interval, setIntervalPick] = useState<ChartInterval>(FIRST_INTERVAL);
   const factsAt: GainInterval = interval === 'All' ? ALL_FACTS : interval;
   const [open, setOpen] = useState<string | null>(null);
   const [buying, setBuying] = useState<CoinFace | null>(null);
-  const [choosing, setChoosing] = useState(false);
+  /* Open from the card's "See N coins" (`#/story/<id>/coins`): the pop-up shows once the sheet is
+     read. The link is left as it is (the sheet's own history entry, dismiss.ts, is under it), so a
+     Back from a coin opened in it returns to the list. */
+  const [choosing, setChoosing] = useState(openCoins);
   const [note, setNote] = useState<SheetNote | null>(null);
 
   const posts = story.postCount ?? story.evidence.length;
@@ -162,6 +186,17 @@ function Body({ story, sheet, onCreate }: { story: Story; sheet: StorySheet | nu
       : [{ key: 'coin', tone: 'coin' as const, text: `${ticker} launch time not known`, at: null }]),
   ];
 
+  /* ★ NO CLEAR RUNNER (the owner, 2026-10-24): when no coin is the narrative's, the bar says so, offers
+     Create, and beside it "All N coins" opens the coins its posts made, oldest first. */
+  /* Only coins made after the narrative's first post (a few minutes' lead for a coin launched as it went
+     up): an older coin of the same name was not made from these posts (the owner, 2026-10-24: "really
+     old coins … that don't closely match the post"). A coin whose launch we do not know is left out too. */
+  const madeHere = useMemo(() => (sheet === null ? [] : coinsMadeAfter(sheet.coins, firstPost)), [sheet, firstPost]);
+  const unclear = coin.kind !== 'checked' && madeHere.length > 0;
+  /* An unchecked top coin older than the narrative is no offer either: the bar says No coin yet, with Create. */
+  const oldTop = coin.kind === 'top' && firstPost !== null && coin.coin.sheet !== null && coin.coin.sheet.launchedAt.known && coin.coin.sheet.launchedAt.at < firstPost - COIN_LEAD_MS;
+  const barState: StoryCoinState | { readonly kind: 'unclear' } = unclear ? { kind: 'unclear' } : oldTop ? { kind: 'none' } : coin;
+  const oldestFirst = useMemo(() => [...madeHere].sort((a, b) => (a.launchedAt.known ? a.launchedAt.at : Infinity) - (b.launchedAt.known ? b.launchedAt.at : Infinity)), [madeHere]);
   const openCoin = (c: CoinFace) => (window.location.hash = hrefFor(sheetCoinRoute(c.sheet ?? { coinId: `solana:${c.address}`, proven: coin.kind === 'checked' }, story.id)));
   const pinned = useMemo(() => firstPosted(story), [story]);
   const when = useMemo(() => moments(story), [story]);
@@ -169,19 +204,24 @@ function Body({ story, sheet, onCreate }: { story: Story; sheet: StorySheet | nu
   const rest = useMemo(() => newestFirst(story, pinned?.post.evidenceId ?? null), [story, pinned]);
   const [shownCount, setShownCount] = useState(PAGE);
   const visible = rest.slice(0, shownCount);
-  const cards = useCards(story.id, sheet, [...(pinned === null ? [] : [pinned.post]), ...visible]);
+  const { cards, faces } = useCards(story.id, sheet, [...(pinned === null ? [] : [pinned.post]), ...visible]);
+  const pinnedCard = pinned === null ? undefined : cards.get(pinned.post.evidenceId);
+  const pinnedFace = pinned === null ? undefined : faces.get(pinned.post.evidenceId);
+  const started = startedByHandle(story, pinned?.post ?? null);
+  /* Create from the narrative's starting post, as For You's popup does from its post (the owner, 2026-10-24). */
+  const create = () => onCreate(story, pinned === null ? undefined : { link: pinned.post.permalink, postId: pinned.post.evidenceId });
   const end = useEndInView(() => setShownCount((n) => (n < rest.length ? n + PAGE : n)));
   /* The owner's screen (features/owner/useSeen.ts): this page's posts in view for two seconds, the owner's sign-in only. */
   const owner = useIsOwner();
   const seen = useSeenOnScreen('narrative', owner);
   const row = (e: Evidence) => (
-    <PostRow key={e.evidenceId} e={e} story={story} card={cards.get(e.evidenceId)} now={now} onOpen={setOpen} rowRef={owner ? seen(e.evidenceId) : undefined} />
+    <PostRow key={e.evidenceId} e={e} story={story} card={cards.get(e.evidenceId)} face={faces.get(e.evidenceId)} now={now} onOpen={setOpen} rowRef={owner ? seen(e.evidenceId) : undefined} />
   );
 
   return (
     <>
       <header className={styles['head']}>
-        <Thumb url={story.thumbUrl} size={52} radius={14} />
+        <Thumb url={story.thumbUrl} file={story.thumbFile} size={52} radius={14} hideEmpty />
         <div className={styles['headText']}>
           <h1>{story.title}</h1>
           <span className={styles['meta']}>
@@ -200,7 +240,7 @@ function Body({ story, sheet, onCreate }: { story: Story; sheet: StorySheet | nu
         ) : null}
         {checked !== null && mc !== null ? (
           <span>
-            MC <b className={mc >= 0 ? styles['up'] : styles['down']}>{pctText(mc)}</b>
+            MC <b className={mc >= 0 ? styles['up'] : styles['down']}><Num>{pctText(mc)}</Num></b>
           </span>
         ) : null}
         {first !== null ? (
@@ -218,8 +258,17 @@ function Body({ story, sheet, onCreate }: { story: Story; sheet: StorySheet | nu
 
       <Notice notice={noticeFor(story)} />
 
+
       {story.evidence.length > 0 ? (
         <div className={styles['firstCard']}>
+          {started !== null ? (
+            <span className={styles['startedBy']}>
+              Started by
+              {/* Every @handle with its picture (the owner, 2026-10-21). */}
+              <Avatar name={started.replace(/^@/, '')} seed={started} src={pinnedCard?.authorPictureUrl ?? pinnedFace?.url ?? null} file={pinnedCard?.authorPictureFile ?? pinnedFace?.file ?? null} size={20} />
+              <b>{started}</b>
+            </span>
+          ) : null}
           <span className={styles['firstTimes']}>
             <span>First post: <b>{momentText(when.firstPost)}</b></span>
             <span>We found it: <b>{momentText(when.found)}</b></span>
@@ -237,12 +286,12 @@ function Body({ story, sheet, onCreate }: { story: Story; sheet: StorySheet | nu
         {visible.length < rest.length ? <div ref={end} className={styles['more']}>Loading more posts</div> : null}
       </div>
 
-      <CoinBar state={coin} coins={sheet?.coins.length ?? 0} onBuy={setBuying} onOpen={openCoin} onAll={() => setChoosing(true)} onCreate={() => onCreate(story)} />
+      <CoinBar state={barState} coins={madeHere.length} onBuy={setBuying} onOpen={openCoin} onAll={() => setChoosing(true)} onCreate={create} />
 
       {open !== null ? <PostSheet postId={open} onClose={() => setOpen(null)} /> : null}
       {choosing && sheet !== null ? (
         <Sheet label="Choose coin" onClose={() => setChoosing(false)}>
-          <ChooseCoin data={{ coins: sheet.coins, coinName: story.title, sourcesMissing: sheet.sourcesMissing }} onBack={() => setChoosing(false)} onOpenCoin={(c: SheetCoin) => openCoin({ address: c.address, ticker: c.ticker, name: c.name, imageUrl: c.imageUrl, marketCapUsd: c.marketCapUsd, changePct: c.changePct24h, sheet: c })} onCreate={() => onCreate(story)} onNote={setNote} />
+          <ChooseCoin data={{ coins: oldestFirst, coinName: story.title, sourcesMissing: sheet.sourcesMissing }} order="Oldest first" onBack={() => setChoosing(false)} onOpenCoin={(c: SheetCoin) => openCoin({ address: c.address, ticker: c.ticker, name: c.name, imageUrl: c.imageUrl, marketCapUsd: c.marketCapUsd, changePct: c.changePct24h, sheet: c })} onCreate={create} onNote={setNote} />
         </Sheet>
       ) : null}
       {buying !== null ? <BuyOpen mint={buying.address} ticker={buying.ticker ?? buying.name ?? ''} onClose={() => setBuying(null)} onNote={setNote} /> : null}
@@ -252,23 +301,32 @@ function Body({ story, sheet, onCreate }: { story: Story; sheet: StorySheet | nu
 }
 
 /** One post row: thumbnail with its site's badge, a line of text, handle and age, views and the last hour. */
-function PostRow({ e, story, card, now, onOpen, rowRef }: { e: Evidence; story: Story; card: RisingPost | undefined; now: number; onOpen: (id: string) => void; rowRef?: ((el: Element | null) => void) | undefined }) {
+function PostRow({ e, story, card, face, now, onOpen, rowRef }: { e: Evidence; story: Story; card: RisingPost | undefined; face: Face | undefined; now: number; onOpen: (id: string) => void; rowRef?: ((el: Element | null) => void) | undefined }) {
   const platform = platformOf(e.sourceLabel);
   const pv = story.postViews?.get(e.evidenceId) ?? null;
   const views = pv?.views ?? (card !== undefined && card.reach.known ? card.reach.amount : null);
   const age = formatAge(e.postedAt, now);
+  /* In English when it was written in another language, as on For You (Translated.tsx): the card's
+     English first, else the sheet's own for a post no feed holds; the original one tap away. */
+  const translation = card?.translation ?? face?.translation;
+  const words = useShownWords(translation === undefined ? { excerpt: e.excerpt } : { excerpt: e.excerpt, translation });
   const tap = () => {
     if (card !== undefined) onOpen(card.id);
     else window.open(e.permalink, '_blank', 'noopener');
   };
   return (
     <button type="button" className={styles['row']} onClick={tap} ref={rowRef}>
-      <Thumb url={e.thumbUrl ?? card?.thumbUrl ?? null} size={46} radius={12} platform={platform} platformLabel={e.sourceLabel} />
+      <Thumb url={e.thumbUrl ?? card?.thumbUrl ?? null} file={e.thumbUrl !== null ? e.thumbFile : (card?.thumbFile ?? null)} size={46} radius={12} platform={platform} platformLabel={e.sourceLabel} hideEmpty />
       <span className={styles['rowText']}>
-        <span className={styles['rowLine']}>{e.excerpt}</span>
+        <span className={styles['rowLine']}>{words.text}</span>
+        <TranslatedLine line={words.line} compact className={styles['rowTranslated']} />
         <span className={styles['rowBy']}>
-          {e.authorLabel}
-          {age.kind === 'value' ? ` ${age.text}` : ''}
+          {/* Every @handle with its picture (the owner, 2026-10-21): the stored copy first, then the link, then the letter. */}
+          <Avatar name={e.authorLabel.replace(/^@/, '')} seed={e.authorLabel} src={card?.authorPictureUrl ?? face?.url ?? null} file={card?.authorPictureFile ?? face?.file ?? null} size={18} />
+          <span className={styles['rowHandle']}>
+            {e.authorLabel}
+            {age.kind === 'value' ? ` ${age.text}` : ''}
+          </span>
         </span>
       </span>
       <span className={styles['rowNums']}>
@@ -283,10 +341,20 @@ function PostRow({ e, story, card, now, onOpen, rowRef }: { e: Evidence; story: 
  * The feed cards of the rows on screen: the sheet's, and for the rows past it, asked for by id a
  * screenful at a time (`fetchStoryPosts`). A row whose card never comes opens its post where it lives.
  */
-function useCards(storyId: string, sheet: StorySheet | null, rows: readonly Evidence[]): ReadonlyMap<string, RisingPost> {
+/** A listed post's account picture, from the sheet whether or not a feed holds the post. */
+export interface Face {
+  readonly url: string | null;
+  readonly file: string | null;
+  /** Its English when it was written in another language (the sheet's, card or not). */
+  readonly translation?: PostTranslation;
+}
+
+function useCards(storyId: string, sheet: StorySheet | null, rows: readonly Evidence[]): { readonly cards: ReadonlyMap<string, RisingPost>; readonly faces: ReadonlyMap<string, Face> } {
   const [more, setMore] = useState<ReadonlyMap<string, RisingPost>>(new Map());
+  const [moreFaces, setMoreFaces] = useState<ReadonlyMap<string, Face>>(new Map());
   const asked = useRef(new Set<string>());
   const fromSheet = useMemo(() => new Map((sheet?.members ?? []).flatMap((m) => (m.post === null ? [] : [[m.id, m.post] as const]))), [sheet]);
+  const facesFromSheet = useMemo(() => new Map((sheet?.members ?? []).map((m) => [m.id, { url: m.authorPictureUrl, file: m.authorPictureFile, ...(m.translation === undefined ? {} : { translation: m.translation }) }] as const)), [sheet]);
   const carried = useMemo(() => new Set((sheet?.members ?? []).map((m) => m.id)), [sheet]);
   const want = sheet === null ? [] : rows.map((e) => e.evidenceId).filter((id) => !carried.has(id) && !asked.current.has(id));
   const key = want.join(',');
@@ -296,11 +364,16 @@ function useCards(storyId: string, sheet: StorySheet | null, rows: readonly Evid
     for (const id of ask) asked.current.add(id);
     /* Not aborted when the ids change: marking them asked changes them, and the answer is still wanted. */
     fetchStoryPosts(storyId, ask)
-      .then((ms) => setMore((m) => new Map([...m, ...ms.flatMap((x) => (x.post === null ? [] : [[x.id, x.post] as const]))])))
+      .then((ms) => {
+        setMore((m) => new Map([...m, ...ms.flatMap((x) => (x.post === null ? [] : [[x.id, x.post] as const]))]));
+        setMoreFaces((f) => new Map([...f, ...ms.map((x) => [x.id, { url: x.authorPictureUrl, file: x.authorPictureFile, ...(x.translation === undefined ? {} : { translation: x.translation }) }] as const)]));
+      })
       .catch(() => undefined);
     /* Keyed on the ids asked for, not the array: a new array of the same ids asks nothing new. */
   }, [storyId, key]);
-  return useMemo(() => new Map([...fromSheet, ...more]), [fromSheet, more]);
+  const cards = useMemo(() => new Map([...fromSheet, ...more]), [fromSheet, more]);
+  const faces = useMemo(() => new Map([...facesFromSheet, ...moreFaces]), [facesFromSheet, moreFaces]);
+  return { cards, faces };
 }
 
 /** A ref for the list's end: `onEnd` each time it comes into view (the next screenful). */
@@ -326,7 +399,8 @@ function useEndInView(onEnd: () => void): (el: HTMLDivElement | null) => void {
  * narrative's own line with no button.
  */
 function CoinBar({ state, coins, onBuy, onOpen, onAll, onCreate }: {
-  state: StoryCoinState;
+  /* `unclear`: coins exist but none is the narrative's; they are listed on the page, and the bar offers Create. */
+  state: StoryCoinState | { readonly kind: 'unclear' };
   coins: number;
   onBuy: (c: CoinFace) => void;
   onOpen: (c: CoinFace) => void;
@@ -353,15 +427,23 @@ function CoinBar({ state, coins, onBuy, onOpen, onAll, onCreate }: {
               <span className={styles['barText']}>
                 <span className={styles['barTop']}>
                   <b>{tickerText(face.ticker ?? face.name ?? face.address.slice(0, 4))}</b>
-                  {face.changePct.known ? <span className={face.changePct.amount >= 0 ? styles['up'] : styles['down']}>{pctText(face.changePct.amount)}</span> : null}
+                  {face.changePct.known ? <Num className={face.changePct.amount >= 0 ? styles['up'] : styles['down']}>{pctText(face.changePct.amount)}</Num> : null}
                 </span>
                 <span className={styles['barSub']}>
-                  {state.kind === 'top' ? <span>Top coin, not checked</span> : cap.known ? <Value r={formatUsd(cap)} /> : null}
+                  {state.kind === 'top' ? <span>Top coin, not checked</span> : cap.known ? <Value r={formatUsd(cap)} num /> : null}
                   {all}
                 </span>
               </span>
             </div>
             <button type="button" className={styles['buy']} onClick={() => onBuy(face)}>Buy</button>
+          </>
+        ) : state.kind === 'unclear' ? (
+          <>
+            <span className={styles['barNone']}>
+              <b>No clear runner yet</b>
+              {all}
+            </span>
+            <button type="button" className={styles['buy']} onClick={onCreate}>Create</button>
           </>
         ) : state.kind === 'none' ? (
           <>

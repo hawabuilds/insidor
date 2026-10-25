@@ -1,5 +1,7 @@
 /**
- * The alert service, assembled. The routes always answer. With NOTIFY=on, these loops run:
+ * The alert service, assembled. The routes always answer. With NOTIFY=on, these loops run (since
+ * 2026-10-20 only a coin just launched for a For You post, launch.ts, and the owner's alarms reach a
+ * phone; the rest are written to the list, core alerts.ts 4i):
  * deliver what is queued and push the held groups of follows and likes (seconds), check the
  * watched posts (seconds, watch.ts), check prices, curves and created coins' first buyers
  * (minutes), check the pipeline, what is blowing up on For You and the starred narratives, the owner's outage alarm (each minute, alarm.ts) and his
@@ -21,6 +23,7 @@ import { curveOf } from '@insidor/venue-solana-pumpfun/curve-facts.ts';
 
 import { ALARM_LOOP_MS, alarmMemory, checkAlarms, JUDGE_VENDOR_OF_ROLE } from './alarm.ts';
 import { checkJunk, JUNK_LOOP_MS, junkMemory } from './junk.ts';
+import { checkLaunches } from './launch.ts';
 import { loadNotifyConfig } from './config.ts';
 import { checkBlowingUp } from './blowing-up.ts';
 import { checkCreatorBuyers, type CreatorState } from './creator-buyers.ts';
@@ -41,9 +44,19 @@ const cfg = loadNotifyConfig(process.env);
    process's pool adds up against the same pooler, and a request here is short. */
 const POOL_MAX = 3;
 const IDLE_CLIENT_MS = 10_000;
-const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: POOL_MAX, idleTimeoutMillis: IDLE_CLIENT_MS, application_name: 'insidor-notify' });
+const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: POOL_MAX, idleTimeoutMillis: IDLE_CLIENT_MS, application_name: 'insidor-notify', keepAlive: true });
 const db = { query: async <R>(sql: string, params?: readonly unknown[]) => (await pool.query(sql, params as unknown[])).rows as R[] };
 const log = (level: 'info' | 'error', msg: string, f: Record<string, unknown> = {}) => (level === 'error' ? console.error : console.log)(JSON.stringify({ level, msg, ...f }));
+/* ★ A DROPPED IDLE CONNECTION IS LOGGED, NEVER FATAL. When the database's pooler drops a
+   connection this pool holds idle, pg emits 'error' on the pool, and an 'error' event nobody listens
+   for ends the process. On 2026-10-21 at about 12:09 UTC it did, in this service and its twin at once
+   ("Connection terminated unexpectedly", then ELIFECYCLE exit 1), and both were down until Railway
+   restarted them at 12:18: every Notifications open in between said it could not load. The TLS
+   fields in that dump (authorizationError SELF_SIGNED_CERT_IN_CHAIN) are the socket's own record of
+   an unverified certificate, which this connection accepts and had worked under for days; they are
+   not why it dropped. The pool opens a new connection on the next query; a query that was on the
+   dropped one fails alone, as a 500 for that one request. */
+pool.on('error', (e) => log('error', 'idle database connection dropped; the next query opens a new one', { err: e.message.slice(0, 200) }));
 /* The push service's last answer per device, filed by endpoint for devices.ts; each one logged by host. */
 const answers = new Map<string, Answer>();
 const push = webPushSender(cfg.vapid, undefined, (r) => {
@@ -107,13 +120,15 @@ if (cfg.notifyOn) {
   every(P.deliverLoopMs, 'delivered', async () => (await deliverQueued(deps)).length);
   /* New followers and likes, pushed as one group (deliver.ts `deliverGroups`). */
   every(P.deliverLoopMs, 'grouped pushes', async () => (await deliverGroups(deps)).length);
+  /* THE ONE PUSH (2026-10-20, launch.ts): a coin just launched and picked for a For You post, to everyone. Every other kind below is listed only. */
+  every(P.pipelineLoopMs, 'launch alerts', () => checkLaunches(db, { policy: P, now: Date.now, quotes }));
   /* The notification design (2026-10-18): For You posts and new narratives blowing up, starred narratives' speed and big accounts. */
   every(P.pipelineLoopMs, 'blowing up alerts', () => checkBlowingUp(db, DEFAULT_POLICY, Date.now()));
   every(P.pipelineLoopMs, 'starred narrative alerts', () => checkStarred(db, P, Date.now()));
   /* The owner's outage alarm (alarm.ts): For You stalled, no judge answering, the backup failing too, the database unreadable —
      watched from here because this service is neither the runner nor the projector. */
   const alarm = alarmMemory();
-  every(ALARM_LOOP_MS, 'outage alarms', () => checkAlarms({ db, now: Date.now, ownerWallets: DEFAULT_POLICY.owner.wallets, primaryJudgeVendor: JUDGE_VENDOR_OF_ROLE[DEFAULT_POLICY.judge.primary], push, ttlS: P.pushTtlS, log }, alarm));
+  every(ALARM_LOOP_MS, 'outage alarms', () => checkAlarms({ db, now: Date.now, ownerWallets: DEFAULT_POLICY.owner.wallets, primaryJudgeVendor: JUDGE_VENDOR_OF_ROLE[DEFAULT_POLICY.judge.primary], push, ttlS: P.pushTtlS, directPush: P.launch.ownerAlarmsPush, log }, alarm));
   /* The owner's Not-a-meme alarm (junk.ts): his taps per 100 For You posts shown, clearly above the 3 days before. */
   const junk = junkMemory();
   every(JUNK_LOOP_MS, 'not a meme alarms', () => checkJunk({ db, now: Date.now, ownerWallets: DEFAULT_POLICY.owner.wallets, log }, junk));

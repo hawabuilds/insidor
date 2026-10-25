@@ -27,6 +27,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { fetchTradeVenue, type PostSheetData, type SheetCoin, type TradeLimits } from '../../shared/api/index.ts';
 import { useNow } from '../../shared/hooks.ts';
 import { useWallet } from '../../shared/wallet.tsx';
+import { Button } from '../../shared/ui/Button.tsx';
 import { useDismiss } from '../../shared/ui/dismiss.ts';
 import { BackIcon, CloseIcon } from '../../shared/ui/icons.tsx';
 import { SheetBody, SheetFoot, SheetHead } from '../../shared/ui/Sheet.tsx';
@@ -36,13 +37,15 @@ import { effectiveChoice, outcomeLine, quickAmounts, quickBuy, quickSlippages, r
 import { BoltIcon } from './sheet-icons.tsx';
 import styles from './post-sheet.module.css';
 
-export function ChooseCoin({ data, onBack, onOpenCoin, onCreate, onNote }: {
+export function ChooseCoin({ data, onBack, onOpenCoin, onCreate, onNote, order = 'Highest MC first' }: {
   /* The post sheet's reply, or the narrative page's coins in its shape: only these three are read. */
   data: Pick<PostSheetData, 'coins' | 'coinName' | 'sourcesMissing'>;
   onBack: () => void;
   onOpenCoin: (c: SheetCoin) => void;
   onCreate: () => void;
   onNote: (n: SheetNote) => void;
+  /** How `data.coins` is ordered, said under the title: the post sheet's highest cap first, a narrative's oldest first. */
+  order?: string;
 }) {
   const now = useNow();
   const { wallet, state } = useWallet();
@@ -98,7 +101,7 @@ export function ChooseCoin({ data, onBack, onOpenCoin, onCreate, onNote }: {
         <button type="button" className={styles['round']} aria-label="Back to the post" onClick={onBack}><BackIcon size={20} /></button>
         <span className={styles['chooseTitle']}>
           <b>{name} coins</b>
-          <span>Highest MC first</span>
+          <span>{order}</span>
         </span>
         {choice !== null ? (
           <button type="button" className={styles['chip']} aria-expanded={panel} onClick={() => setPanel((p) => !p)}>
@@ -112,7 +115,10 @@ export function ChooseCoin({ data, onBack, onOpenCoin, onCreate, onNote }: {
       <SheetBody>
         <div className={styles['scroll']}>
           {TRADING && limits === null && data.coins.length > 0 ? <p className={styles['note']}>Quick buy isn't available just now. Tap a coin to buy from its page.</p> : null}
-          {noneProven ? <p className={styles['banner']}>None proven from this post. Tap a coin to check its chart.</p> : null}
+          {data.coins.length === 0 ? (
+            /* Every coin with the name launched before the post went up (shared/coins-made.ts): none was made from it. */
+            <p className={styles['banner']}>No coin has been made from this yet. Coins with this name from before it went up are left out.</p>
+          ) : noneProven ? <p className={styles['banner']}>None proven from this post. Tap a coin to check its chart.</p> : null}
           {data.sourcesMissing > 0 ? <p className={styles['note']}>The market could not be read, so some numbers are missing.</p> : null}
 
           <div className={styles['chooseList']}>
@@ -133,7 +139,11 @@ export function ChooseCoin({ data, onBack, onOpenCoin, onCreate, onNote }: {
       </SheetBody>
 
       <SheetFoot>
-        <button type="button" className={`${styles['dark']} ${styles['wide']}`} onClick={onCreate}>None of these, create one</button>
+        {data.coins.length === 0 ? (
+          <Button look="primary" size="large" className={styles['wide']} onClick={onCreate}>Create a coin</Button>
+        ) : (
+          <Button look="link" size="large" className={styles['wide']} onClick={onCreate}>None of these, create one</Button>
+        )}
       </SheetFoot>
 
       {panel && choice !== null ? (

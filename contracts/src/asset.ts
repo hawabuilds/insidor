@@ -135,9 +135,24 @@ export const ASSET_ORIGINS = [
    * whole bug rebuilt inside the mechanism meant to fix it.
    */
   'unrecorded',
+  /**
+   * ★ A REAL TOKEN WE MET ONLY AS WHAT A LAUNCH WAS PRICED IN, NEVER A LAUNCH ITSELF: a
+   * stablecoin, a tokenised stock (MSTRx, NVDAx…), any token with no curve of its own on the
+   * venue. The launch socket filed such tokens as the coins launched against them (MSTRx under
+   * "LAURA"); this value is what the row becomes once that is known (0121).
+   *
+   * Not observed, so every surface asserting a launch excludes it by the allowlist below, with
+   * no edit anywhere. And it is final: the store never lets a later launch frame rename it or
+   * promote it back (repo/assets.ts), because the next coin launched against MSTRx would
+   * otherwise file MSTRx under its name again.
+   */
+  'paired_token',
 ] as const;
 
 export type AssetOrigin = (typeof ASSET_ORIGINS)[number];
+
+/** The origin a token takes once it is known to be what launches are paired against, not a launch. */
+export const PAIRED_TOKEN_ORIGIN: AssetOrigin = 'paired_token';
 
 /**
  * The origins that are a CLAIM ABOUT THE WORLD — the ones a surface may present as
@@ -278,6 +293,13 @@ export interface TransferRules {
  * disagreeing is routine; a disagreement you cannot attribute is a bug report nobody
  * can act on.
  */
+/** One hour of a coin's trading: dollars traded, and the buy and sell transactions that did it. */
+export interface LastHourTrading {
+  readonly volumeUsd: number;
+  readonly buys: number;
+  readonly sells: number;
+}
+
 export interface MarketState {
   readonly asset: AssetRef;
   readonly venue: VenueId;
@@ -306,6 +328,14 @@ export interface MarketState {
   /** NULL on a curve. Absence is not illiquidity. NOTHING GATES ON THIS. */
   readonly liquidityUsd: number | null;
   readonly depth: Depth;
+
+  /**
+   * The coin's trading over the hour before `observedAt`, summed over its pools, as the venue
+   * reports it: what says a coin is trading NOW, where the 24-hour move can still be carrying
+   * yesterday. NULL when the venue did not report it, never an hour of zeros; a real zero (a
+   * reported hour with no trade) stays zero.
+   */
+  readonly lastHour: LastHourTrading | null;
 
   /** Copied from the asset record, never derived from market data. */
   readonly mintedAt: MintTime;

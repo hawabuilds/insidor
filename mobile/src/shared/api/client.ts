@@ -18,6 +18,9 @@
 
 import { notImplemented } from '../not-implemented.ts';
 import { decodeCoinAbout, type CoinAbout } from './about.ts';
+import { decodeCatches, type Catches } from './catches.ts';
+import { decodeRunningCoins, type RunningCoin } from './running.ts';
+import { decodeSellCard, type SellCard } from './sell-card.ts';
 import { decodePostSheet, type PostSheetData } from './post-sheet.ts';
 import { decodeStorySheet, type StoryMember, type StorySheet } from './story-sheet.ts';
 import { decodeBoardTick, decodeCoinMarket, decodeNameIdeas, decodeNarratives, decodeNarrativesPage, decodePortfolio, decodeRisingFeed, decodeRisingPage, decodeRisingSorted, decodeSameNameCoins, decodeSearch, decodeSearchedCoin, decodeStory, decodeTickerCoins } from './decode.ts';
@@ -248,7 +251,7 @@ export async function fetchPortfolio(address: string, range: PortfolioRange, sig
 }
 
 /** The balance chart's points for a wallet, oldest first. Empty until the wallet has been read over time. */
-export async function fetchWalletHistory(address: string, range: '1d' | '1w' | '1m' | 'all', signal?: AbortSignal): Promise<readonly { readonly t: number; readonly value: number }[]> {
+export async function fetchWalletHistory(address: string, range: '1d' | '1w' | '1m' | '3m' | 'all', signal?: AbortSignal): Promise<readonly { readonly t: number; readonly value: number }[]> {
   const raw = await read(`/wallet/${encodeURIComponent(address)}/history?range=${range}`, signal);
   const points = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['points'] : null;
   if (!Array.isArray(points)) return [];
@@ -256,6 +259,21 @@ export async function fetchWalletHistory(address: string, range: '1d' | '1w' | '
     const o = typeof p === 'object' && p !== null ? (p as Record<string, unknown>) : {};
     return typeof o['t'] === 'number' && typeof o['value'] === 'number' && Number.isFinite(o['value']) && o['value'] >= 0 ? [{ t: o['t'], value: o['value'] }] : [];
   });
+}
+
+/** A profile's stats strip and its "Early" tags: the wallet's catches (services/read catches.ts). */
+export async function fetchCatches(address: string, signal?: AbortSignal): Promise<Catches> {
+  return decodeCatches(await read(`/wallet/${encodeURIComponent(address)}/catches`, signal));
+}
+
+/** The flex card's facts for one sell, by its signature (services/read trade-card.ts). */
+export async function fetchSellCard(signature: string, signal?: AbortSignal): Promise<SellCard> {
+  return decodeSellCard(await read(`/sell/${encodeURIComponent(signature)}/card`, signal));
+}
+
+/** The running coins strip on For You and the Narratives tab (GET /running/coins), in the server's order. */
+export async function fetchRunningCoins(signal?: AbortSignal): Promise<readonly RunningCoin[]> {
+  return decodeRunningCoins(await read('/running/coins', signal));
 }
 
 /** The Search tab: narratives, posts and coins matching a term. A 429 means slow down. */
@@ -295,6 +313,11 @@ export async function fetchNarratives(viewId: string, signal?: AbortSignal): Pro
 export type NarrativeListSort = 'new' | 'trending' | 'today' | 'week' | 'viewed';
 export async function fetchAllNarratives(viewId: string, sort: NarrativeListSort, offset: number, on: 'x' | 'tiktok' | null = null, noCoin = false, signal?: AbortSignal): Promise<NarrativesPage> {
   return decodeNarrativesPage(await read(`/narratives/${encodeURIComponent(viewId)}/all?sort=${sort}&offset=${offset}${on === null ? '' : `&on=${on}`}${noCoin ? '&coin=none' : ''}`, signal));
+}
+
+/** The narratives that are online meme wars between countries, most viewed first (services/read GET /narratives/:view/fights). */
+export async function fetchFightNarratives(viewId: string, signal?: AbortSignal): Promise<NarrativesList> {
+  return decodeNarratives(await read(`/narratives/${encodeURIComponent(viewId)}/fights`, signal));
 }
 
 /** A narrative's page, or null when it has none (a 404): a starred id with no page is left out, never an error. */
@@ -376,7 +399,9 @@ export async function fetchTradeQuote(
     return { kind: 'refused', why: 'The price came back unreadable.' };
   }
   const impact = typeof o['priceImpactPct'] === 'number' && Number.isFinite(o['priceImpactPct']) ? o['priceImpactPct'] : null;
-  return { kind: 'quote', quote: { venue: o['venue'], side: q.side, inAmount, outAmount, bound, slippageBps: typeof o['slippageBps'] === 'number' ? o['slippageBps'] : q.slippageBps, priceImpactPct: impact, sent: raw } };
+  /* Beside the quote, not in it (the quote goes back to /build unchanged); only a pool quote has one. */
+  const via = o['venue'] === 'pool' && (r.body['via'] === 'curve' || r.body['via'] === 'pool') ? r.body['via'] : null;
+  return { kind: 'quote', quote: { venue: o['venue'], side: q.side, inAmount, outAmount, bound, slippageBps: typeof o['slippageBps'] === 'number' ? o['slippageBps'] : q.slippageBps, priceImpactPct: impact, ...(via !== null ? { via } : {}), sent: raw } };
 }
 
 /** The quote as an unsigned, simulated transaction — or the reason it would fail, and nothing to sign. */

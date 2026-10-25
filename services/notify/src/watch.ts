@@ -39,23 +39,31 @@
  * later line coin — stays `watch_coin`, which is listed, not pushed (core `LIST_ONLY`): a coin that
  * merely shares the post's name is not its coin.
  *
+ * ★ ONE POST, ONE COIN (Policy.oneCoin.mode 'live', `onPick`): a saved post is saved-post.ts's.
+ * The owner, 2026-10-24: "a saved post always pushes" — on the first coin tied to it that launched
+ * after the save, not on the pick, and once more if the pick is another coin. This file then only
+ * hands it the watches and the posts; none of the steps above run.
+ *
  * Cost: our own tables, plus one free read of a new coin's metadata document (at most
  * Policy.notify.watchMetadataPerPass a look), only while someone watches a post that has an id to
  * look for. No paid call.
  */
 
-import type { NotifyPolicy } from '@insidor/contracts/policy.ts';
+import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
 
 import { coinFacts, type Quotes } from './coin-facts.ts';
 import { queue, type Db } from './deliver.ts';
 import { tokenHref } from './pipeline.ts';
 import { firstKey, lineCoin, watchStream } from './post-watch.ts';
+import { checkSavedPosts } from './saved-post.ts';
 
 /** Marks that the first look has remembered every watched post's existing line coin. */
 const FIRST_STREAM = 'watch-first';
 
 export interface WatchPorts {
   readonly policy: NotifyPolicy;
+  /** Policy.oneCoin.mode 'live': a saved post is saved-post.ts's; absent: read from the policy in force. */
+  readonly onPick?: boolean;
   readonly now: () => number;
   readonly quotes?: Quotes;
   /** A coin's metadata document as text, or null when it cannot be read in time. */
@@ -194,6 +202,7 @@ export async function checkWatched(db: Db, ports: WatchPorts, state: WatchState)
   if (watches.length === 0) return 0;
   const itemIds = [...new Set(watches.map((w) => w.itemId))];
   const posts = await postsOf(db, itemIds);
+  if (ports.onPick ?? DEFAULT_POLICY.oneCoin.mode === 'live') return checkSavedPosts(db, ports, watches, posts);
   const firstLook = (await db.query(`select 1 from people.pipeline_seen where stream = $1 and key = '#seeded'`, [FIRST_STREAM])).length === 0;
   if (firstLook) {
     /* The first look: every watched post that already shows a line coin has had its first. */

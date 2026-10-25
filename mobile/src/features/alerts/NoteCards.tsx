@@ -1,7 +1,7 @@
 /**
  * THE NOTIFICATIONS ABOUT A POST OR A NARRATIVE, AS COMPACT CARDS (the owner's approved design,
  * 2026-10-18). A row about a post is the post itself, drawn small: the reason on top with its icon
- * ("Rising fast, no coin yet", "First coin on a post you saved"), then a 62px cover (a play mark on a
+ * ("$PUMPKIN launched for a post you may have seen", "First coin on a post you saved"), then a 62px cover (a play mark on a
  * video, the site's badge), its words, who posted it and when, the green fact of how fast it is
  * gaining when the reason is that, its views at the right, and under a dashed rule the coin when it
  * has one. A narrative's row is the same card with a flame: its picture, its title, the last hour's
@@ -28,6 +28,7 @@ import { CoinLogo } from '../../shared/ui/CoinLogo.tsx';
 import { CoinIcon, FlameIcon, TrendingUpIcon } from '../../shared/ui/icons.tsx';
 import { Thumb } from '../../shared/ui/Thumb.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
+import { Avatar } from '../portfolio/Avatar.tsx';
 import { linkOf } from './split.ts';
 import styles from './alerts.module.css';
 
@@ -45,7 +46,7 @@ export function cardOf(a: Alert): RisingPost | null {
 function reasonOf(a: Alert): { readonly icon: ReactNode; readonly text: string } {
   if (a.kind === 'blowing_up' || a.kind === 'rising_post') return { icon: <TrendingUpIcon size={15} />, text: a.title };
   if (a.kind === 'watched_first_coin') return { icon: <CoinIcon size={15} />, text: 'First coin on a post you saved' };
-  if (a.kind === 'fyp_coin' || a.kind === 'fyp_proven' || a.kind === 'watch_coin' || a.kind === 'story_post') return { icon: <CoinIcon size={15} />, text: a.title };
+  if (a.kind === 'coin_launched' || a.kind === 'fyp_coin' || a.kind === 'fyp_proven' || a.kind === 'watch_coin' || a.kind === 'story_post') return { icon: <CoinIcon size={15} />, text: a.title };
   return { icon: <FlameIcon size={15} />, text: a.title };
 }
 
@@ -67,11 +68,15 @@ export function PostNote({ a, post, now, unread }: { a: Alert; post: RisingPost;
     <a href={linkOf(a.href)} className={`${styles['noteCard']} ${unread ? styles['noteCardUnread'] : ''}`}>
       <Reason a={a} now={now} />
       <div className={styles['cardRow']}>
-        <Thumb url={post.thumbUrl} video={post.thumbIsVideo} size={62} radius={10} platform={platform} platformLabel={post.sourceLabel} />
+        <Thumb url={post.thumbUrl} file={post.thumbFile} video={post.thumbIsVideo} size={62} radius={10} platform={platform} platformLabel={post.sourceLabel} />
         <div className={styles['cardText']}>
           <p className={styles['cardTitle']}>{post.translation?.text ?? post.excerpt}</p>
           <p className={styles['cardMeta']}>
-            <span>{post.authorLabel}</span>
+            {/* Every @handle with its picture (the owner, 2026-10-21): the stored copy, then the link, then the letter. */}
+            <span className={styles['cardWho']}>
+              <Avatar name={post.authorLabel.replace(/^@/, '')} seed={post.authorLabel} src={post.authorPictureUrl} file={post.authorPictureFile} size={18} />
+              <span>{post.authorLabel}</span>
+            </span>
             <Value r={formatAge(post.postedAt, now as never)} />
           </p>
           {a.speed != null && a.speed.gain > 0 ? <p className={styles['cardUp']}>+{compact(a.speed.gain)} views in {Math.round(a.speed.minutes)}m</p> : null}
@@ -85,7 +90,7 @@ export function PostNote({ a, post, now, unread }: { a: Alert; post: RisingPost;
         <div className={styles['cardCoin']}>
           <CoinLogo small address={own.address} ticker={own.ticker} imageUrl={own.imageUrl ?? null} size={22} />
           <b>{tickerText(own.ticker)}</b>
-          <Value r={formatUsd(own.marketCapUsd)} />
+          <Value r={formatUsd(own.marketCapUsd)} num />
           <span className={styles['cardCoinLabel']}>market cap</span>
         </div>
       ) : null}

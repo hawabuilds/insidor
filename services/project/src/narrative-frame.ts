@@ -45,8 +45,15 @@
  * then the longest since), so an old narrative's page, its posts' tags and its search entry stay,
  * and its numbers are never more than one turn of that queue old. A page is deleted only when its
  * narrative is no longer one: the owner said "Not a narrative" (or hid enough of its posts that
- * fewer than `minPosts` are left), or it was merged — then public.story_alias sends its link to
- * the narrative it was merged into.
+ * fewer than `minPosts` are left), his "Not a meme" and removals left it no post, or it was merged —
+ * then public.story_alias sends its link to the narrative it was merged into.
+ *
+ * ★ ONCE LISTED, LISTED (0135 `listed_at`; the owner, 2026-10-24: "never remove narratives, bring
+ * them back"). The rules above (two accounts, `minPosts`, the viral floor) decide only whether a
+ * narrative is listed the FIRST time. Until then each re-check held every page to that frame's rules,
+ * so the viral floor of 23 Oct deleted ~940 older pages on their next turn in the queue, and the tab's
+ * oldest narrative became a day old. A narrative with `listed_at` is held to the owner's calls only;
+ * its page is rewritten with whatever posts it can still cite, even one.
  *
  * ★ DEAD (core `narrativeDead`): its newest listed post went up `narrative.dead.afterMs` ago or
  * more. Said on the page (`dead`, `lastPostAt`), given no trending place, and so left out of
@@ -64,12 +71,13 @@
 
 import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
-import { coinCallFor, foldNarrativeCalls, gainedSeries, hiddenByOwner, isShillText, narrativeCoin, narrativeDead, narrativeReach, narrativeShown, narrativeSpeeds, reachGained, narrativeStanding, survivorOf, type NarrativeCoin, type NarrativeMemberCoin } from '@insidor/core';
+import { barWindowMs, coinCallFor, foldNarrativeCalls, linkReach, standsOnViralPost, withReproductions, gainedSeries, hiddenByOwner, isShillText, narrativeCoin, narrativeDead, narrativeReach, narrativeShown, narrativeSpeeds, reachGained, narrativeStanding, survivorOf, type NarrativeCoin, type NarrativeMemberCoin } from '@insidor/core';
 import { PgNarrativeRepo, type Db, type NarrativePostRow, type StoredNarrative } from '@insidor/store';
 
 import { loadCoinFactsByAddress, loadReach, nextTick, pictureOf, previousBoardStoryIds, sourceLabel, writeBoard, writeStories } from './db.ts';
 import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.ts';
 import { loadCoinCalls } from './owner-calls.ts';
+import { loadNarrativePicks } from './one-coin-cards.ts';
 import { loadPostLookups } from './rising.ts';
 import { checkedCoinOf, loadTrendCoins, trendWindows, type TrendSubject } from './narrative-trend.ts';
 import { permalinkFor } from './permalinks.ts';
@@ -101,6 +109,9 @@ interface MemberRow {
   author_key: string;
 }
 
+/** The source whose posts are held to the short-video bars (as rising.ts). */
+const SHORT_VIDEO_SOURCE = 'tiktok';
+
 const toMs = (v: Date | string | null): number | null => (v === null ? null : v instanceof Date ? v.getTime() : Date.parse(v));
 
 /** One narrative this frame shows, with the posts it lists. */
@@ -109,6 +120,10 @@ export interface ShownNarrative {
   readonly title: string | null;
   readonly members: readonly string[];
   readonly firstShownAtMs: number | null;
+  /** The countries of the online meme war the titler said it is (0130); empty or null: not one, or never asked. Absent from an older caller. */
+  readonly fight?: readonly string[] | null;
+  /** ★ Listed before (0135 `listed_at`): held only to the owner's calls, and its page is written with any post it can still cite. */
+  readonly kept?: boolean;
 }
 
 /**
@@ -123,7 +138,15 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
   const callRows = await repo.calls();
   const calls = foldNarrativeCalls(callRows);
   /* Room for the hidden ones among the newest, so the board still fills to its limit. */
-  const newest = await repo.newest(BOARD_LIMIT + calls.hidden.length);
+  const newestFirst = await repo.newest(BOARD_LIMIT + calls.hidden.length);
+  /* ★ A LIVE MEME WAR STAYS ON THE BOARD (the owner, 2026-10-25: "i cant see the multiple countries
+     under twitter world war"): the newest 200 by their last post drop a war that went quiet for a
+     day while its countries still count it live for `fight.activeMs`, and the tab's World War card
+     is gathered only from the narratives the board lists. China vs Turkey's last post was a day old. */
+  const quietWars = policy.narrative.fight.on
+    ? (await repo.liveWars(Date.now() - policy.narrative.fight.activeMs)).filter((w) => !newestFirst.some((n) => n.id === w.id))
+    : [];
+  const newest = [...newestFirst, ...quietWars];
   const onBoard = new Set(newest.map((n) => n.id));
   const due = (await repo.pagesDue(policy.narrative.dead.pagesPerFrame, [...onBoard, ...skip])).filter((n) => !onBoard.has(n.id));
   /* ★ Every narrative an owner's hide could reach, wherever it is, so its page goes the frame he says so. */
@@ -133,6 +156,16 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
   const all: StoredNarrative[] = [...newest, ...due, ...hideCheck];
   const rows = await repo.standingRows([...new Set(all.flatMap((n) => n.members))]);
   const byId = new Map(rows.map((r) => [r.itemId, r] as const));
+  /* ★ The viral floor's readings (Policy.narrative.origin.viralFloor): each post's early readings and its highest. */
+  const bar = policy.narrative.origin.viralFloor ? await repo.barReadings([...new Set(all.flatMap((n) => n.members))], barWindowMs(policy)) : new Map();
+  const viral = (listed: readonly string[]): boolean =>
+    standsOnViralPost(
+      listed.map((m) => {
+        const b = bar.get(m);
+        return { readings: b?.readings ?? [], postedAtMs: b?.postedAtMs ?? null, scale: b?.source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoReachScale : 1 };
+      }),
+      policy,
+    );
   const good = (r: NarrativePostRow | undefined): boolean => {
     if (r === undefined) return false;
     const answer = r.coinable === null || r.confidence === null || r.lookedAt === null ? null : { coinable: r.coinable, confidence: r.confidence, lookedAt: r.lookedAt, proposedName: r.proposedName };
@@ -145,19 +178,39 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
     if (!n.shown) return null;
     /* A post the owner removed from beside these posts is off the list at once, before the regroup. */
     const removed = (m: string) => [...(calls.removed.get(m) ?? [])].some((x) => x !== m && n.members.includes(x));
-    const listed = n.members.filter((m) => good(byId.get(m)) && !removed(m)).sort((a, b) => (byId.get(a)?.atMs ?? 0) - (byId.get(b)?.atMs ?? 0) || a.localeCompare(b));
+    /* ★ A post the owner added ("Add a post", 0130) is listed whatever its kind or the shill rule say; only his own "Not a meme" takes it off. */
+    const ownerAdded = (m: string) => calls.added.has(m) && byId.get(m) !== undefined && byId.get(m)?.ownerCall !== 'not';
+    const listed = n.members.filter((m) => (good(byId.get(m)) || ownerAdded(m)) && !removed(m)).sort((a, b) => (byId.get(a)?.atMs ?? 0) - (byId.get(b)?.atMs ?? 0) || a.localeCompare(b));
+    /* ★ ONCE LISTED, LISTED (the owner, 2026-10-24: "never remove narratives, bring them back"): a
+       narrative whose page was ever written is held to his own calls only — his "Not a narrative" (or
+       hiding enough of its posts), or his "Not a meme" and removals leaving it no post. A rule that
+       moved since (the viral floor of 23 Oct deleted ~940 pages on their next turn), two posts from
+       one account, a post judged an ad since: none takes the page. With no post it can cite now, it is
+       not written and its last page stays. Merges never reach here: a merged narrative is not open. */
+    if (n.listedAtMs !== null && n.listedAtMs !== undefined) {
+      const ownerLeft = n.members.filter((m) => byId.get(m)?.ownerCall !== 'not' && !removed(m)).length;
+      if (hiddenByOwner(n.id, listed, calls, policy) || ownerLeft === 0) {
+        dropped.push(n.id);
+        return null;
+      }
+      if (listed.length === 0) return null;
+      return { id: n.id, title: n.title, members: listed, firstShownAtMs: n.firstShownAtMs, fight: n.fight ?? null, kept: true };
+    }
     /* A narrative of one is shown only as the runner found it: huge and climbing at its last pass. */
     const single = n.members.length === 1 && n.shown;
     /* ★ Two accounts at least (the owner, 2026-10-18): one account's two posts are not a narrative; a
        post whose account is not known counts as its own. Under the rule its page goes (below) and it
        is kept, listed again the frame it grows. */
     const accounts = new Set(listed.map((m) => byId.get(m)?.authorKey ?? `post:${m}`)).size;
-    if (narrativeShown(listed.length, single, hiddenByOwner(n.id, listed, calls, policy), policy, accounts) !== 'shown') {
+    /* ★ AND ON A VIRAL POST (the owner, 2026-10-23): at least one listed post clears For You's views
+       bar. Small posts may join a viral story; two small posts are never listed as one. Kept, and
+       listed again the frame a viral post joins — a viral starting post traced back late included. */
+    if (narrativeShown(listed.length, single, hiddenByOwner(n.id, listed, calls, policy), policy, accounts) !== 'shown' || !viral(listed)) {
       dropped.push(n.id);
       return null;
     }
     if (single) singles.add(n.id);
-    return { id: n.id, title: n.title, members: listed, firstShownAtMs: n.firstShownAtMs };
+    return { id: n.id, title: n.title, members: listed, firstShownAtMs: n.firstShownAtMs, fight: n.fight ?? null };
   };
   const shown = newest.flatMap((n) => {
     const h = held(n);
@@ -168,6 +221,17 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
     return h === null ? [] : [h];
   });
   return { shown, pages, dropped, standing: byId, single: singles };
+}
+
+/**
+ * The countries a page says are fighting: the titler's answer (two or more) while it lists at least
+ * `narrative.fight.minPosts` posts and its newest is inside `activeMs`, else null — never for an
+ * unknown post time, never when the question is switched off.
+ */
+export function countriesOf(fight: readonly string[] | null, lastPostAtMs: number | null, nowMs: number, policy: Policy, posts: number): readonly string[] | null {
+  const f = policy.narrative.fight;
+  if (!f.on || fight === null || fight.length < 2 || lastPostAtMs === null || posts < f.minPosts) return null;
+  return nowMs - lastPostAtMs <= f.activeMs ? fight : null;
 }
 
 /** Each post's coin as its own card shows it, and the list behind a card's "See N coins". */
@@ -304,6 +368,21 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
     [ids],
   );
   const rowOf = new Map(rows.map((r) => [r.item_id, r] as const));
+  /* ★ "STARTED BY" ONLY ON PROOF (project.ts `projectEarliestPost`): the posts each listed post quotes
+     or links, `origin.maxHops` steps out, so a narrative whose later posts quote its earliest one says
+     so. Read by primary key; a post never read with its links proves nothing. */
+  /* ★ And what each quotes (public.item `reproduction_of`, policy.v145): a quote names its quoted post in
+     the payload, not among its links, so @liistrk's post, quoted by the Japanese and French posts it set
+     off, proves "Started by" only through these. */
+  const refs = new Map<string, readonly string[]>();
+  let front: readonly string[] = ids;
+  for (let hop = 0; hop < policy.narrative.origin.maxHops && front.length > 0; hop += 1) {
+    const ask = front.filter((id) => !refs.has(id));
+    const repo = new PgNarrativeRepo(db);
+    const got = withReproductions(await repo.references(ask), await repo.quotes(ask));
+    for (const [k, v] of got) refs.set(k, v);
+    front = [...new Set([...got.values()].flat())].filter((id) => !refs.has(id));
+  }
   /* Every reading of the narrative window: a post's newest count may be older than the board's reach window. */
   /* ★ Back a week: Most viewed's Week counts each post's gain over the last 7 days (about 12K readings, 18 Oct). */
   const weekMs = policy.rising.forYouSorts.mostViewedSpansMs.week;
@@ -315,10 +394,22 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
   const cards = await cardCoins(db, ids, options.nowMs);
   const calls = foldNarrativeCalls(await new PgNarrativeRepo(db).calls());
 
+  /* ★ ONE NARRATIVE, ONE COIN (one-coin-cards.ts), only in live mode: the owner's coin stays first;
+     otherwise the runner's pick for the narrative, or no coin (Create) — never its posts' lists. */
+  const live = policy.oneCoin.mode === 'live';
+  const narrativePicks = live ? await loadNarrativePicks(db, shown.map((n) => n.id)) : new Map<string, string | null>();
   const coinOf = new Map<string, NarrativeCoin>();
   for (const n of shown) {
     const members = n.members.map((m) => cards.get(m) ?? { itemId: m, confirmed: null, proven: null, listed: null });
-    coinOf.set(n.id, narrativeCoin(members, coinCallFor(n.id, new Set(n.members), calls), policy.postCoin.list.maxCoins));
+    const call = coinCallFor(n.id, new Set(n.members), calls);
+    const decided = narrativeCoin(members, call, policy.postCoin.list.maxCoins);
+    if (!live || decided.kind === 'confirmed') {
+      coinOf.set(n.id, decided);
+      continue;
+    }
+    const picked = narrativePicks.get(n.id);
+    if (picked === undefined) coinOf.set(n.id, decided.kind === 'pending' ? decided : { kind: 'none' });
+    else coinOf.set(n.id, picked === null || call?.wrong.has(picked) === true ? { kind: 'none' } : { kind: 'proven', addresses: [picked] });
   }
   const addresses = [...new Set([...coinOf.values()].flatMap((c) => (c.kind === 'confirmed' ? [c.address] : c.kind === 'proven' || c.kind === 'fitting' ? c.addresses : [])))];
   const coinFacts = await loadCoinFactsByAddress(db, addresses);
@@ -330,6 +421,9 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
   const deadIds = new Set<string>();
   for (const n of shown) {
     /* ★ Only posts the page can cite (a link we can build): the list, the count and the summary are one set. */
+    /* The earliest listed post by when it went up, and which of the others lead back to it by quotes. */
+    const earliest = [...n.members].filter((m) => toMs(rowOf.get(m)?.posted_at ?? null) !== null).sort((a, b) => (toMs(rowOf.get(a)?.posted_at ?? null) ?? 0) - (toMs(rowOf.get(b)?.posted_at ?? null) ?? 0) || a.localeCompare(b))[0] ?? null;
+    const quotesFirst = (m: string): boolean => earliest !== null && m !== earliest && linkReach(m, refs, policy.narrative.origin.maxHops).has(earliest);
     const members: MemberFacts[] = n.members.flatMap((m) => {
       const r = rowOf.get(m);
       const link = r === undefined ? null : permalinkFor(r.source, r.handle, r.source_item_id);
@@ -342,11 +436,12 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
         excerpt: r.body,
         thumbUrl: pictureOf(r.media)?.uri ?? null,
         permalink: link,
-        relation: { kind: 'representation' as const },
+        relation: quotesFirst(m) ? { kind: 'lineage' as const, via: 'reproduction' as const, toItem: earliest } : { kind: 'representation' as const },
         reach: readingsOf(m),
       }];
     });
-    if (members.length < policy.narrative.minPosts && !(members.length === 1 && single.has(n.id))) continue;
+    /* A listed one is written with any post it can cite: its page must not wait for a rule to pass again. */
+    if (members.length < (n.kept === true ? 1 : policy.narrative.minPosts) && !(members.length === 1 && single.has(n.id))) continue;
     const latest = (m: MemberFacts): number => {
       const last = [...m.reach].reverse().find((x) => x.count !== undefined && x.count !== null);
       return last?.count ?? -1;
@@ -359,6 +454,7 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
     const newestAt = Math.max(...used.map((r) => toMs(r.posted_at) ?? toMs(r.first_seen_at) ?? 0));
     const lastPostAtMs = Number.isFinite(newestAt) && newestAt > 0 ? newestAt : null;
     const dead = narrativeDead(lastPostAtMs, options.nowMs, policy);
+    const countries = countriesOf(n.fight ?? null, lastPostAtMs, options.nowMs, policy, members.length);
     if (dead) deadIds.add(n.id);
     facts.push({
       storyId: n.id,
@@ -389,7 +485,7 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
       id: n.id,
       input: {
         foundAtMs,
-        posts: members.map((m, i) => ({ authorKey: rowOf.get(m.itemId)?.author_key ?? m.itemId, sourceKey: rowOf.get(m.itemId)?.source ?? '', foundAtMs: foundOf(m), reach: memberReach[i] ?? { postedAtMs: null, points: [] } })),
+        posts: members.map((m, i) => ({ authorKey: rowOf.get(m.itemId)?.author_key ?? m.itemId, sourceKey: rowOf.get(m.itemId)?.source ?? '', foundAtMs: foundOf(m), reach: memberReach[i] ?? { postedAtMs: null, points: [] }, reachScale: rowOf.get(m.itemId)?.source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoReachScale : 1 })),
       },
       coin: checkedCoinOf(coin),
     });
@@ -412,6 +508,9 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
       foundAt: instant(foundAtMs, 'not_reported'),
       dead,
       lastPostAt: instant(lastPostAtMs, 'not_reported'),
+      /* ★ An online meme war between countries (Policy.narrative.fight): said while a listed post went up
+         in the last `activeMs`, so the app's umbrella holds only fights still being posted. */
+      ...(countries === null ? {} : { countries }),
       /* ★ The top coin when none is settled (fitting, or several proven equally): shown as "Top coin,
          not checked", never as the narrative's coin. The coins most posts list come first. */
       ...(coin.kind === 'fitting' || (coin.kind === 'proven' && coin.addresses.length > 1) ? topCoinOf(coin.addresses, coinFacts, options) : {}),
@@ -456,8 +555,13 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
   const paged = new Set(pages.map((p) => p.id));
   const rowsWithPages = board.rows.filter((r) => paged.has(r.id));
   for (const n of offBoard) if (!paged.has(n.id)) unwritten.set(n.id, options.nowMs);
+  /* ★ And one the rule dropped (too few posts, no viral post): tried, nothing to write, so it waits
+     `UNWRITTEN_RETRY_MS` instead of taking a place in the page queue every frame. */
+  for (const id of dropped) unwritten.set(id, options.nowMs);
   const boardRows = await writeBoard(db, viewId, tick, rowsWithPages, { kind: 'observed' });
   const storyViews = await writeStories(db, pages);
+  /* ★ Every page written is listed from now on (0135): no later rule takes it. */
+  await new PgNarrativeRepo(db).markListed([...paged]);
   /* ★ A PAGE GOES ONLY WITH ITS NARRATIVE: one the owner hid (or left under `minPosts` good posts),
      one merged, and anything that is not a narrative at all. Every other page stays — the board
      moving on is not a reason — so a story page, search, the post sheet and alerts keep serving it. */

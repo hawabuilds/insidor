@@ -1,0 +1,390 @@
+/**
+ * ONE POST, ONE COIN, IN THE RUNNER: every few seconds, new launches matched to the posts of the
+ * last hours, their trades watched, and every open post's and narrative's single coin judged again
+ * (core match/one-coin.ts), written to internal.post_coin_pick and narrative_coin_pick (0113).
+ *
+ * ★ WHY THE RUNNER AND NOT THE PROJECTOR. The decision has to be made within seconds of a launch and
+ * re-made on every trade update; the projector runs a frame a minute inside one transaction and may
+ * not call anything, while the matcher may pay to embed a picture and must register coins with the
+ * trade feed (internal.coin_watch, 0112) the moment they become candidates — the runner's own job
+ * shape, on its own supervised loop (loops/one-coin.ts) so a slow pass here never holds up discovery
+ * or the judge. The projector only READS the pick, and only in `live` mode.
+ *
+ * One pass:
+ *   match    launches of the last `rematchMs` (metadata and picture hashes arrive seconds to
+ *            minutes after a launch, so each is looked at again until then) against the coinable
+ *            posts of the last `postWindowMs`: link, exact judge/namer name, picture hash, and the
+ *            picture's embedding where both are embedded. A name or link hit whose picture is not
+ *            embedded is embedded now (the existing paid path, work/coin-match.ts), at most
+ *            `perPass.embeds`, and compared on a later pass. Candidates written, coins watched
+ *            until launch + `watchMs`. A post a launch LINKS — itself, or through the quote or
+ *            re-share the coin links — is read by id whatever its age (core: a link is not bound
+ *            by the window).
+ *            The coin-first route's coins (Policy.rising.coinFirst) are matched again for the whole
+ *            watch: their post is judged only once the coin runs, after the rematch window. And
+ *            each is tied to the original the route walked to from the post it links (0118).
+ *   existing a post new to this process whose coin already exists (it was launched more than
+ *            `launchLeadMs` before the post): the biggest coin of its exact name with a recent
+ *            reading over the bar (core `biggestOfName`), and beside it the most traded coins
+ *            launched within `existing.lookbackMs` before the post that its names or its own words
+ *            tie, with no reading bar (core `priorCoins`) — each a candidate judged from now.
+ *   decide   every post with a candidate found or launched within `watchMs`, and every open
+ *            narrative one of them belongs to (over all its posts' candidates): the rule on the
+ *            trade feed's minutes when it is running, else on market readings — the pick's
+ *            evidence says which, with the reason "no trade data" — written with every change of
+ *            coin recorded (coin_pick_change). A post whose pick the runner hand-over wrote is
+ *            left to that rule.
+ *   early    on the same pass, before the posts' picks are written: a coin made for the post, under
+ *            $20K and rising five times every rival of its launch wave, takes the pick and the owner
+ *            is told (work/early-pick.ts, Policy.oneCoin.early); held against this rule's "waiting".
+ *   hand over every Policy.runnerLink.handover.everyMs, each held post pick against the later coins
+ *            made for the post that run now (work/runner-handover.ts): a pick held on a dead first
+ *            coin goes to the runner.
+ *
+ * ★ THE STATED NAME (Policy.runnerLink.stated, core match/stated-name.ts). A launch carrying a post's
+ * whole stated name and ticker ties it up to two days after the post, and a post new to this process
+ * is also matched against the coins launched since it was posted that carry its stated name — the
+ * launch path met those before the post was ours. Once such a coin clears the bars, every look-alike
+ * is out of the pick (core `behindStated`). Except on a post the owner made a coin call on: there
+ * the stated tie is dropped before judging, so his word is never re-opened by it.
+ *
+ * ★ SHADOW AND LIVE WRITE THE SAME. Policy.oneCoin.mode only decides whether the cards and pushes
+ * read the pick (services/project, services/notify); here it is recorded on each change so the
+ * shadow report can tell shadow picks from live ones.
+ *
+ * What breaks if changed carelessly: the holder. Each judgement starts from the coin stored for the
+ * subject; judging without it would hand a coin over on any rival's lead instead of three times its
+ * own, and the card would flip between coins every pass. The holder's `underShareSinceMs` rides in
+ * the pick's evidence: dropped, every pass would start the rug grace afresh and a held coin that
+ * crashed would never be let go.
+ */
+
+import type { Millis } from '@insidor/contracts';
+import type { Policy } from '@insidor/contracts/policy.ts';
+import { biggestOfName, launchMatches, oneCoinBars, pickOneCoin, priorCoins, statedInText, statesName, type Contender, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinOutcome } from '@insidor/core';
+import type { CandidateRow, PgOneCoinRepo, PickWrite, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
+
+import { errorText, type Logger } from '../log.ts';
+import { HASH_VERSION } from './picture-hash.ts';
+import { decideEarly, holdEarly, tellEarly, type EarlyDecision, type EarlyPickDeps, type EarlyRecord } from './early-pick.ts';
+import { heldByRunner, runnerHandoverPass, type Handover, type RunnerHandoverDeps } from './runner-handover.ts';
+
+/** The recent posts are read again this often, not every pass: a launch is rematched for minutes, so a post judged since is still met. */
+const POSTS_REFRESH_MS = 30_000;
+/** The recent posts read at most: six hours of coinable posts was about 650 on 19 Oct. */
+const POSTS_READ = 5_000;
+/** How many coins of a name the second path reads before core picks the biggest. */
+const NAMED_COINS_READ = 50;
+/**
+ * How many coins of the lookback a post reads before core keeps the tied ones: a post's words are
+ * looked up as tickers, and a common word is the ticker of dozens of coins in two days.
+ */
+const PRIOR_COINS_READ = 500;
+/** A post's words looked up as tickers, at most: a long post's tail adds lookups, not subjects. */
+const WORDS_READ = 64;
+
+/** A post's distinct words of two letters or more, as the ticker lookup reads them. */
+const wordsOf = (text: string | null): string[] =>
+  text === null ? [] : [...new Set(text.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2))].slice(0, WORDS_READ);
+
+export interface OneCoinDeps {
+  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'>;
+  /**
+   * The coin-first route's launches (store `coinFirstLaunches`): coins tying a post the route recorded,
+   * looked at for the whole watch rather than `rematchMs`, since such a post is judged only once its
+   * coin runs. Absent: none, as before 2026-10-20.
+   */
+  readonly coinFirstLaunches?: (sinceMs: number, limit: number, hashVersion: string) => Promise<readonly RecentLaunch[]>;
+  /**
+   * The posts of these ids the owner made a coin call on ("Right coin", "Wrong coin", "No coin"):
+   * their stated-name tie is never used, so the call stands. Absent: none.
+   */
+  readonly ownerCalled?: (itemIds: readonly string[]) => Promise<ReadonlySet<string>>;
+  /**
+   * The runner hand-over's own reads (work/runner-handover.ts, Policy.runnerLink.handover): the held
+   * post picks and the coins' last hours. Absent: no hand-over step, as before policy.v160.
+   */
+  readonly handover?: Pick<RunnerHandoverDeps, 'heldPostPicks' | 'lastHours'>;
+  /**
+   * The early pick's reads and its push (work/early-pick.ts, Policy.oneCoin.early). Absent: no early
+   * pick is made, as before policy.v163 — an early pick already held is still kept by its discipline.
+   */
+  readonly early?: EarlyPickDeps;
+  /** The paid picture path (work/coin-match.ts `embedCoinPictures`); absent: pictures are compared by hash only. */
+  readonly embed?: (coins: readonly { readonly assetKey: string; readonly uri: string }[]) => Promise<number>;
+  readonly policy: Policy;
+  readonly log: Logger;
+  readonly now: () => Millis;
+}
+
+/** What one process remembers between passes: the recent posts and which it has given the second path. */
+export interface OneCoinState {
+  postsReadAt: number;
+  posts: readonly RecentPost[];
+  existingDone: Set<string>;
+  watchMissingSaid: boolean;
+  /** When the runner hand-over step last ran: it runs every Policy.runnerLink.handover.everyMs, not every pass. */
+  handoverAt: number;
+}
+
+export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0 });
+
+export interface OneCoinResult {
+  readonly launches: number;
+  readonly candidates: number;
+  readonly existing: number;
+  readonly judged: number;
+  readonly changed: number;
+  readonly basis: 'trades' | 'market_readings' | null;
+  /** The runner hand-overs this pass wrote (empty on a pass the step did not run). */
+  readonly handovers: readonly Handover[];
+  /** The early picks this pass wrote. */
+  readonly early: readonly { readonly itemId: string; readonly address: string; readonly capUsd: number; readonly ageMs: number }[];
+}
+
+const evidenceOf = (m: LaunchMatch): Record<string, unknown> => ({ ties: m.evidence, hashDistance: m.hashDistance, similarity: m.similarity, launchedAfterMs: m.launchedAfterMs, ...(m.linkedThrough === null ? {} : { linkedThrough: m.linkedThrough }) });
+
+/** A launch as the matcher reads it: its links as sets, the one-hop originals by the post that reaches them. */
+const sideOf = (c: RecentLaunch, similarity: ReadonlyMap<string, number>) => ({
+  ...c,
+  linksPosts: new Set(c.linksPosts),
+  linksThrough: new Map(c.linksThrough.map((t) => [t.itemId, t.via] as const)),
+  similarity,
+});
+
+/** The ties a stored candidate carries, as core's evidence words. */
+function tiesOf(c: CandidateRow): MatchEvidence[] {
+  const t = c.evidence['ties'];
+  const ties = Array.isArray(t) ? t.filter((x): x is MatchEvidence => typeof x === 'string') : [];
+  return c.path === 'existing' && !ties.includes('existing') ? [...ties, 'existing'] : ties;
+}
+
+/** Contenders from candidate rows (a narrative's may name a coin twice: the ties are merged, the earliest find kept). */
+export function contendersOf(rows: readonly CandidateRow[], trades: ReadonlyMap<string, TradeRollup> | null, watched: ReadonlySet<string>, market: ReadonlyMap<string, MarketFacts>): Contender[] {
+  const by = new Map<string, { rows: CandidateRow[] }>();
+  for (const r of rows) by.set(r.address, { rows: [...(by.get(r.address)?.rows ?? []), r] });
+  return [...by].map(([address, { rows: rs }]) => {
+    const existing = rs.every((r) => r.path === 'existing') ? Math.min(...rs.map((r) => r.foundAtMs)) : null;
+    const t = trades?.get(address);
+    return {
+      address,
+      launchedAtMs: rs.find((r) => r.launchedAtMs !== null)?.launchedAtMs ?? null,
+      existingSinceMs: existing,
+      evidence: [...new Set(rs.flatMap(tiesOf))],
+      trades: t !== undefined ? t : trades !== null && watched.has(address) ? 'quiet' : null,
+      market: market.get(address) ?? null,
+    };
+  });
+}
+
+/** The pick row for an outcome: the coin and since when, or no coin; the standings as the evidence. */
+export function pickWrite(subjectId: string, o: OneCoinOutcome, prev: StoredPick | undefined, nowMs: number, mode: 'shadow' | 'live'): PickWrite {
+  if (o.kind === 'none') return { subjectId, address: null, outcome: 'none', decidedAtMs: prev?.outcome === 'none' ? prev.decidedAtMs : nowMs, evidence: { mode, reason: 'no_candidates' }, basis: null };
+  const note = o.basis === 'market_readings' ? 'no trade data: judged on market readings' : null;
+  const standings = o.standings.map((s) => ({ address: s.address, ties: s.evidence, visible: s.visible, measured: s.measured, strength: s.strength, uniqueBuyers: s.uniqueBuyers, capUsd: s.capUsd, out: s.out, clears: s.clears }));
+  if (o.kind === 'waiting') {
+    return { subjectId, address: null, outcome: 'waiting', decidedAtMs: prev?.outcome === 'waiting' ? prev.decidedAtMs : nowMs, evidence: { mode, basis: o.basis, reason: o.reason, droppedHolder: o.droppedHolder, note, standings }, basis: o.basis };
+  }
+  return { subjectId, address: o.address, outcome: 'picked', decidedAtMs: o.sinceMs, evidence: { mode, basis: o.basis, confirmed: o.confirmed, handedOverFrom: o.handedOverFrom, underShareSinceMs: o.underShareSinceMs, note, standings }, basis: o.basis };
+}
+
+/**
+ * The coin a subject holds, from its stored pick: the coin, since when, and since when it has been
+ * under the rug share on grace (written by `pickWrite`, so the grace survives a restart).
+ */
+export function holderOf(prev: StoredPick | undefined): Holder | null {
+  if (prev?.outcome !== 'picked' || prev.address === null) return null;
+  const under = prev.evidence['underShareSinceMs'];
+  return { address: prev.address, sinceMs: prev.decidedAtMs, underShareSinceMs: typeof under === 'number' && Number.isFinite(under) ? under : null };
+}
+
+export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promise<OneCoinResult> {
+  const P = deps.policy.oneCoin;
+  const now = deps.now();
+  const { repo } = deps;
+  if (now - state.postsReadAt >= POSTS_REFRESH_MS) {
+    state.posts = await repo.recentPosts(now - P.postWindowMs, POSTS_READ, HASH_VERSION);
+    state.postsReadAt = now;
+  }
+  const posts = state.posts;
+  const S = deps.policy.runnerLink.stated;
+  const statedBars = S.on ? { minVariantLength: deps.policy.postCoin.minVariantLength, genericWords: S.genericWords, withinMs: S.withinMs } : undefined;
+  const bars = { launchLeadMs: P.launchLeadMs, postWindowMs: P.postWindowMs, linkMaxAgeMs: P.linkMaxAgeMs, maxHashDistance: P.picture.maxHashDistance, minSimilarity: P.picture.minSimilarity, minVariantLength: deps.policy.postCoin.minVariantLength, ...(statedBars === undefined ? {} : { stated: statedBars }) };
+
+  /* ── match: new launches to recent posts ─────────────────────────── */
+  const recent = await repo.recentLaunches(now - P.rematchMs, P.perPass.launches, HASH_VERSION);
+  /* ★ And the coin-first route's coins for the whole watch: their posts were judged after the rematch window. */
+  const extra = deps.coinFirstLaunches !== undefined && deps.policy.rising.coinFirst.on ? await deps.coinFirstLaunches(now - P.watchMs, P.perPass.launches, HASH_VERSION) : [];
+  const recentAddresses = new Set(recent.map((c) => c.address));
+  /* A coin in both keeps the route's originals beside its own hop (store `coinFirstLaunches`: through the pointer it links). */
+  const extraBy = new Map(extra.map((c) => [c.address, c] as const));
+  const launches = [
+    ...recent.map((c) => {
+      const e = extraBy.get(c.address);
+      return e === undefined ? c : { ...c, linksThrough: [...c.linksThrough, ...e.linksThrough.filter((t) => !c.linksThrough.some((o) => o.itemId === t.itemId))] };
+    }),
+    ...extra.filter((c) => !recentAddresses.has(c.address)),
+  ];
+  /* A linked post older than the window is read by id: only a link may reach it. */
+  const known = new Set(posts.map((p) => p.itemId));
+  const linkedIds = [...new Set(launches.flatMap((c) => [...c.linksPosts, ...c.linksThrough.map((t) => t.itemId)]))].filter((id) => !known.has(id));
+  const matchable = linkedIds.length === 0 ? posts : [...posts, ...(await repo.postsByIds(linkedIds, HASH_VERSION))];
+  const noSimilarity = new Map<string, number>();
+  const firstLook = launches.map((c) => ({ c, matches: launchMatches(sideOf(c, noSimilarity), matchable, bars) }));
+  /* The embedding is compared only where a name or link tied the coin: read what is held, embed what is not. */
+  const pairs = firstLook.flatMap(({ c, matches }) => matches.filter((m) => m.evidence.some((e) => e !== 'picture')).map((m) => ({ assetKey: c.assetKey, itemId: m.itemId })));
+  const sims = await repo.similarities(pairs, deps.policy.group.image.space);
+  const rows: CandidateRow[] = [];
+  const wantPictures = new Map<string, string>();
+  const watch: { address: string; untilMs: number }[] = [];
+  for (const { c, matches } of firstLook) {
+    if (matches.length === 0) continue;
+    const similarity = new Map(matches.flatMap((m) => {
+      const s = sims.get(`${c.assetKey}|${m.itemId}`);
+      return s === undefined ? [] : [[m.itemId, s] as const];
+    }));
+    const final = similarity.size === 0 ? matches : launchMatches(sideOf(c, similarity), matchable, bars);
+    for (const m of final) {
+      rows.push({ itemId: m.itemId, address: c.address, path: 'launch', evidence: evidenceOf(m), launchedAtMs: c.launchedAtMs, foundAtMs: now });
+      if (m.wantsPicture && c.imageUri !== null) wantPictures.set(c.assetKey, c.imageUri);
+    }
+    watch.push({ address: c.address, untilMs: c.launchedAtMs + P.watchMs });
+  }
+
+  /* ── existing: a new post whose coin already trades ──────────────── */
+  let existing = 0;
+  const fresh = posts.filter((p) => !state.existingDone.has(p.itemId)).slice(0, P.perPass.posts);
+  for (const p of fresh) {
+    state.existingDone.add(p.itemId);
+    const names = [...p.judgeNames, ...p.guessNames];
+    const coins = await repo.coinsNamed(names, NAMED_COINS_READ);
+    /* Only a coin the launch path cannot reach: launched more than the lead before the post. */
+    const older = coins.filter((c) => c.launchedAtMs !== null && c.launchedAtMs < p.postedAtMs - P.launchLeadMs);
+    const best = biggestOfName(p, older, { minVariantLength: bars.minVariantLength, readingWithinMs: P.existing.readingWithinMs, minCapUsd: P.existing.minCapUsd }, now);
+    const pool = await repo.coinsLaunchedBetween(names, wordsOf(p.text), p.postedAtMs - P.existing.lookbackMs, p.postedAtMs - P.launchLeadMs, PRIOR_COINS_READ);
+    const prior = priorCoins(p, pool, { minVariantLength: bars.minVariantLength, launchLeadMs: P.launchLeadMs, lookbackMs: P.existing.lookbackMs, lookbackCoins: P.existing.lookbackCoins, minLiquidityUsd: P.minLiquidityUsd });
+    const chosen = new Map<string, { launchedAtMs: number | null; capUsd: number | null; ties: MatchEvidence[] }>();
+    if (best !== null) chosen.set(best.address, { launchedAtMs: best.launchedAtMs, capUsd: best.capUsd, ties: ['existing'] });
+    for (const { coin, ties } of prior) chosen.set(coin.address, { launchedAtMs: coin.launchedAtMs, capUsd: coin.capUsd, ties: [...ties, 'existing'] });
+    for (const [address, c] of chosen) {
+      existing += 1;
+      rows.push({ itemId: p.itemId, address, path: 'existing', evidence: { ties: c.ties, capUsd: c.capUsd, launchedAfterMs: c.launchedAtMs === null ? null : c.launchedAtMs - p.postedAtMs }, launchedAtMs: c.launchedAtMs, foundAtMs: now });
+      watch.push({ address, untilMs: now + P.watchMs });
+    }
+    /* ★ A coin carrying the post's stated name, launched after the post but before it was ours: the launch path never met them. */
+    if (statedBars !== undefined) {
+      const stated = [...names, ...statedInText(p.text)];
+      const since = await repo.coinsLaunchedBetween(stated, wordsOf(p.text), p.postedAtMs, Math.min(now, p.postedAtMs + statedBars.withinMs), PRIOR_COINS_READ);
+      for (const c of since) {
+        if (c.launchedAtMs === null || chosen.has(c.address) || !statesName(stated, c, statedBars)) continue;
+        rows.push({ itemId: p.itemId, address: c.address, path: 'launch', evidence: { ties: ['name_stated'], capUsd: c.capUsd, launchedAfterMs: c.launchedAtMs - p.postedAtMs }, launchedAtMs: c.launchedAtMs, foundAtMs: now });
+        watch.push({ address: c.address, untilMs: now + P.watchMs });
+      }
+    }
+  }
+  /* A post that left the window is forgotten, so the set stays the window's size. */
+  const inWindow = new Set(posts.map((p) => p.itemId));
+  for (const id of state.existingDone) if (!inWindow.has(id)) state.existingDone.delete(id);
+
+  await repo.upsertCandidates(rows, now);
+  for (const until of new Set(watch.map((w) => w.untilMs))) {
+    const ok = await repo.watch(watch.filter((w) => w.untilMs === until).map((w) => w.address), 'one_coin', now, until);
+    if (!ok && !state.watchMissingSaid) {
+      state.watchMissingSaid = true;
+      deps.log.warn('trade feed watch list not there yet (0112); candidates are judged on market readings', {});
+    }
+  }
+  if (deps.embed !== undefined && wantPictures.size > 0) {
+    const missing = await repo.unembedded([...wantPictures.keys()], deps.policy.group.image.space);
+    const due = [...wantPictures].filter(([k]) => missing.has(k)).slice(0, P.perPass.embeds).map(([assetKey, uri]) => ({ assetKey, uri }));
+    if (due.length > 0) {
+      try {
+        await deps.embed(due);
+      } catch (e) {
+        deps.log.error('one coin: pictures not embedded; those coins are compared by hash only', { err: errorText(e) });
+      }
+    }
+  }
+
+  /* ── decide: every open post and its narratives ──────────────────── */
+  const open = await repo.openCandidates(now - P.watchMs, P.perPass.subjects);
+  const byPost = new Map<string, CandidateRow[]>();
+  for (const r of open) byPost.set(r.itemId, [...(byPost.get(r.itemId) ?? []), r]);
+  const narratives = await repo.narrativesOf([...byPost.keys()]);
+  const memberRows = await repo.candidatesOf([...new Set([...narratives.values()].flat())].filter((m) => !byPost.has(m)));
+  const allRows = [...open, ...memberRows];
+  const addresses = [...new Set(allRows.map((r) => r.address))];
+  const [trades, feedAt, watched, market, fit] = await Promise.all([
+    repo.tradeFacts(addresses),
+    repo.tradeFeedAt(),
+    repo.watched(addresses, now),
+    repo.marketFacts(addresses, now - P.postWindowMs - P.watchMs),
+    repo.appliedFit(),
+  ]);
+  const running = trades !== null && feedAt !== null && now - feedAt <= P.tradeFeedFreshMs;
+  const ruleBars = oneCoinBars(P, fit);
+  const judge = (rs: readonly CandidateRow[], prev: StoredPick | undefined): OneCoinOutcome =>
+    pickOneCoin(contendersOf(rs, running ? trades : null, watched, market), holderOf(prev), now, running, ruleBars);
+  /* ★ The owner's coin call stands: his posts are judged without the stated-name tie. */
+  const called = deps.ownerCalled === undefined || byPost.size === 0 ? new Set<string>() : await deps.ownerCalled([...byPost.keys()]);
+  const withoutStated = (rs: readonly CandidateRow[]): CandidateRow[] => rs.map((r) => (Array.isArray(r.evidence['ties']) && r.evidence['ties'].includes('name_stated') ? { ...r, evidence: { ...r.evidence, ties: r.evidence['ties'].filter((t: unknown) => t !== 'name_stated') } } : r));
+
+  const prevPosts = await repo.picks('post', [...byPost.keys()]);
+  /* ★ A pick the runner hand-over wrote is that rule's (work/runner-handover.ts): judged here again on first-hour buying, it would go straight back. */
+  const open1 = [...byPost].filter(([id]) => !heldByRunner(prevPosts.get(id)));
+  /* ★ The early pick (work/early-pick.ts): a coin made for the post, under $20K and rising five times every rival. Never over his call. */
+  let early: readonly EarlyDecision[] = [];
+  if (deps.early !== undefined && deps.policy.oneCoin.early.on) {
+    try {
+      early = await decideEarly(new Map(open1.filter(([id]) => !called.has(id))), market, prevPosts, deps.early, deps.policy, now);
+    } catch (e) {
+      deps.log.error('one coin: the early pick failed; the posts are judged as before', { err: errorText(e) });
+    }
+  }
+  const earlyIds = new Set(early.map((d) => d.itemId));
+  /* ★ An early pick is held against this rule's "waiting", and its record kept on every later write (early-pick.ts `holdEarly`). */
+  const judged = open1.filter(([id]) => !earlyIds.has(id)).map(([id, rs]) => pickWrite(id, judge(called.has(id) ? withoutStated(rs) : rs, prevPosts.get(id)), prevPosts.get(id), now, P.mode));
+  const launchedOf = new Map(open.filter((r) => r.launchedAtMs !== null).map((r) => [r.address, r.launchedAtMs] as const));
+  const postPicks = [...holdEarly(judged, prevPosts, launchedOf, deps.policy.oneCoin.early.rivalWithinMs), ...early.map((d) => d.write)];
+  const changedPosts = await repo.writePicks('post', postPicks, prevPosts, P.mode, now);
+  if (early.length > 0 && deps.early !== undefined) {
+    for (const d of early) deps.log.info('early pick', { itemId: d.itemId, address: d.pick.address, capUsd: d.pick.capUsd, ageMs: d.pick.ageMs, riseUsd: d.pick.riseUsd, rivalRiseUsd: d.pick.rivalRiseUsd, rivals: d.pick.rivals, rivalsUnread: d.pick.rivalsUnread, told: (d.write.evidence['earlyPick'] as EarlyRecord).told });
+    await tellEarly(early, deps.early, deps.log);
+  }
+
+  const rowsByItem = new Map<string, CandidateRow[]>();
+  for (const r of allRows) rowsByItem.set(r.itemId, [...(rowsByItem.get(r.itemId) ?? []), r]);
+  const prevNarratives = await repo.picks('narrative', [...narratives.keys()]);
+  const narrativePicks = [...narratives].map(([id, members]) => {
+    const rs = members.flatMap((m) => rowsByItem.get(m) ?? []);
+    return pickWrite(id, judge(rs, prevNarratives.get(id)), prevNarratives.get(id), now, P.mode);
+  });
+  const changedNarratives = await repo.writePicks('narrative', narrativePicks, prevNarratives, P.mode, now);
+
+  /* ── hand over: a later coin made for a held post, running now ──── */
+  let handovers: readonly Handover[] = [];
+  const H = deps.policy.runnerLink.handover;
+  if (deps.handover !== undefined && H.on && now - state.handoverAt >= H.everyMs) {
+    state.handoverAt = now;
+    try {
+      handovers = await runnerHandoverPass({
+        ...deps.handover,
+        candidatesOf: (ids) => repo.candidatesOf(ids),
+        ...(deps.ownerCalled === undefined ? {} : { ownerCalled: deps.ownerCalled }),
+        writePicks: (picks, previous, mode, nowMs) => repo.writePicks('post', picks, previous, mode, nowMs),
+        policy: deps.policy,
+        log: deps.log,
+        now: () => now,
+      });
+    } catch (e) {
+      deps.log.error('one coin: the runner hand-over step failed; trying again next time', { err: errorText(e) });
+    }
+  }
+
+  const changed = changedPosts + changedNarratives + handovers.length;
+  const basis = byPost.size === 0 ? null : running ? 'trades' : 'market_readings';
+  if (rows.length > 0 || changed > 0) {
+    deps.log.info('one coin: launches matched and picks judged', { launches: launches.length, candidates: rows.length, existing, posts: postPicks.length, narratives: narrativePicks.length, changed, basis, mode: P.mode });
+  }
+  return { launches: launches.length, candidates: rows.length, existing, judged: postPicks.length + narrativePicks.length, changed, basis, handovers, early: early.map((d) => ({ itemId: d.itemId, address: d.pick.address, capUsd: d.pick.capUsd, ageMs: d.pick.ageMs })) };
+}

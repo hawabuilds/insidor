@@ -7,7 +7,8 @@
  * built, kept that way on purpose: the owner asked for the old look back.
  * A post with no picture or video has no thumbnail box at all, so its words use the card's full
  * width; a card with media is unchanged. The picture is asked for at the card's size
- * (picture-size.ts), never the full posted size: a long feed decodes hundreds of them.
+ * (picture-size.ts, inside Thumb, which falls back to the link as it came), never the full posted
+ * size: a long feed decodes hundreds of them.
  *
  * A post written in another language shows its English, with "Translated from <language>" and
  * "Show original" under it (shared/ui/Translated.tsx); a tap there swaps the words and never opens
@@ -39,9 +40,19 @@
  * 2026-10-18). It is the fact the list is about, never the list's own key, which is not sent. On
  * Most viewed there is no line: the big views number is what the list is ordered by.
  *
+ * ★ A POST THAT QUOTES ANOTHER SHOWS IT INSIDE THE CARD (QuoteInset.tsx, the owner 2026-10-24): the
+ * quoted account's picture, name and @handle, its words and its picture. A quote with no picture of
+ * its own leads with the quoted post's picture (the server's `thumbUrl`), so the meme shows at a
+ * glance, and the box then shows no second copy of it.
+ *
  * ★ A POST IN A REAL NARRATIVE CARRIES A SMALL TAG ("GTA 6 story, 12 posts", the read service's
  * `inStory`) that opens the narrative, when the screen passes `openStory`; the narrative's own page
  * does not, since the post is already in front of its narrative there.
+ *
+ * ★ A POST DELETED FROM ITS SOURCE SAYS SO ("Deleted on X", the owner 2026-10-24) under the byline,
+ * and keeps everything we stored: its words, picture and views as last read. The server sends
+ * `deletedAt` only with proof (services/runner work/gone-posts.ts); a post we merely could not read
+ * again carries nothing and shows as before.
  *
  * What breaks if changed carelessly: a button that skips `stopPropagation` fires the card's tap
  * as well, and a card that opens anything but the post sheet sends the person out of the flow.
@@ -49,23 +60,24 @@
 
 import type { ReactNode } from 'react';
 import type { RisingPost } from '../api/index.ts';
-import type { PostInStory } from '../api/wire/rising.ts';
+import { quotePictureLeads, type PostInStory } from '../api/wire/rising.ts';
 import { storyWords } from '../story-words.ts';
 import { postCoinStatus, seeCoinsLabel, type PostAction } from '../coin-status.ts';
 import { useCoinCap } from '../useCoinCap.ts';
 import { formatAge } from '../format/duration.ts';
 import { compact, formatCount } from '../format/number.ts';
 import { tickerText } from '../format/ticker.ts';
-import { platformOf } from '../platform.ts';
+import { deletedLine, platformOf } from '../platform.ts';
 import { Button } from './Button.tsx';
 import { CoinLogo } from './CoinLogo.tsx';
+import { QuoteInset } from './QuoteInset.tsx';
 import { usePosterPic } from './usePosterPic.ts';
 import { Sparkline } from './Sparkline.tsx';
 import { Thumb } from './Thumb.tsx';
 import { TranslatedLine, useShownWords } from './Translated.tsx';
-import { cardPictureUrl } from './picture-size.ts';
 import { Value } from './Value.tsx';
 import styles from './row.module.css';
+import { Nums } from './Num.tsx';
 
 export interface PostHandlers {
   /** Opens the post sheet: a tap on the card, its title, Buy or View coins. */
@@ -86,14 +98,15 @@ const NO_COIN = { known: false, pending: 'not_minted' } as const;
  * `extra`: a strip under the coin line that the card does not decide (the owner's controls).
  * `watch`: the Watch star, last on the coin line's row, drawn by the caller (shared/ui/WatchStar.tsx).
  * `cardRef`: the card's element, for a caller that times what is on screen (the owner's, features/owner/useSeen.ts).
+ * `owner`: the owner is looking, so a list kept for the owner (`ownerList`) is offered; false for everyone else.
  */
-export function PostRow({ post, now, handlers, extra = null, watch = null, sortLine = null, cardRef }: { post: RisingPost; now: number; handlers: PostHandlers; extra?: ReactNode; watch?: ReactNode; sortLine?: { readonly text: string; readonly up: boolean } | null; cardRef?: ((el: Element | null) => void) | undefined }) {
+export function PostRow({ post, now, handlers, extra = null, watch = null, sortLine = null, cardRef, owner = false }: { post: RisingPost; now: number; handlers: PostHandlers; extra?: ReactNode; watch?: ReactNode; sortLine?: { readonly text: string; readonly up: boolean } | null; cardRef?: ((el: Element | null) => void) | undefined; owner?: boolean }) {
   /* The coin line's cap is the shared one (shared/coin-cap.ts): live while a fresh price is held,
      so the card says what the sheet and token page say. The card itself never polls. */
   const own = post.coins.kind === 'one' || post.coins.kind === 'matched' ? post.coins.coin : null;
   const cap = useCoinCap(own?.address ?? '', own?.marketCapUsd ?? NO_COIN, false, own?.priceUsd ?? null);
   const coins = own !== null && (post.coins.kind === 'one' || post.coins.kind === 'matched') ? { ...post.coins, coin: { ...own, marketCapUsd: cap } } : post.coins;
-  const status = postCoinStatus(coins);
+  const status = postCoinStatus(coins, owner);
   /* The English when the post was written in another language, with its line (Translated.tsx). */
   const words = useShownWords(post);
 
@@ -103,7 +116,8 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
         {/* A post with no picture or video has no thumbnail box: its words take the card's width. */}
         {post.thumbUrl !== null || post.thumbIsVideo ? (
           <Thumb
-            url={post.thumbUrl === null ? null : cardPictureUrl(post.thumbUrl)}
+            url={post.thumbUrl}
+            file={post.thumbFile}
             video={post.thumbIsVideo}
             width={84}
             height={98}
@@ -140,10 +154,14 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
               </span>
               <Value r={formatAge(post.postedAt, now)} className={styles['age']} />
             </div>
+            {post.deletedAt !== undefined ? <span className={styles['gone']}>{deletedLine(post.sourceLabel)}</span> : null}
             {sortLine !== null ? <span className={sortLine.up ? styles['gained'] : styles['speed']}>{sortLine.text}</span> : null}
           </div>
         </div>
       </div>
+
+      {/* The post this one quotes, inside the card (QuoteInset.tsx); its picture only when it is not already the card's. */}
+      {post.quote !== undefined ? <QuoteInset quote={post.quote} showPicture={!quotePictureLeads(post)} now={now} /> : null}
 
       {post.inStory !== undefined && handlers.openStory !== undefined ? <StoryTag tag={post.inStory} open={handlers.openStory} /> : null}
 
@@ -157,8 +175,8 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
               <CoinLogo small address={post.coins.coin.address} ticker={post.coins.coin.ticker} imageUrl={post.coins.coin.imageUrl} size={22} />
             </span>
           ) : null}
-          {status.line}
-          {status.facts !== undefined && status.facts.length > 0 ? <span className={styles['facts']}>{status.facts.join(', ')}</span> : null}
+          <Nums text={status.line} />
+          {status.facts !== undefined && status.facts.length > 0 ? <span className={styles['facts']}><Nums text={status.facts.join(', ')} /></span> : null}
         </span>
         {status.actions.length > 0 || watch !== null ? (
           <span className={styles['actions']}>
@@ -178,8 +196,8 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
  * picture stored or none of them will load.
  */
 function PosterPic({ file, url, label }: { file: string | null; url: string | null; label: string }) {
-  const { src, onError } = usePosterPic(file, url);
-  if (src !== null) return <img className={styles['posterPic']} src={src} alt="" loading="lazy" onError={onError} />;
+  const { src, tryKey, onError } = usePosterPic(file, url);
+  if (src !== null) return <img key={tryKey} className={styles['posterPic']} src={src} alt="" loading="lazy" onError={onError} />;
   return <span className={styles['posterLetter']} aria-hidden="true">{(label.replace(/^@/, '').trim()[0] ?? '?').toUpperCase()}</span>;
 }
 

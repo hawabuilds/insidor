@@ -121,6 +121,8 @@ export function cutWords(raw: unknown, max: number): string | null {
 }
 /** How much of a post's words a push carries: about a line on a lock screen. */
 const EXCERPT_CHARS = 50;
+/** How much of a narrative's title a push's first line carries after "launched from the post that started". */
+const STARTED_CHARS = 40;
 
 /** A span of time as the owner says it: "33m", "5h", "3d"; never "0m". */
 export function span(ms: number): string {
@@ -133,6 +135,22 @@ const cap = (f: Facts): string | null => {
   const v = n(f['mcUsd']);
   return v === null || v <= 0 ? null : `$${compact(v)} MC`;
 };
+/**
+ * The early pick's push (services/runner work/early-pick.ts), facts only: "$BALDCAT from
+ * @x's post: $14K cap, 9 min old, 5× the other coins", the post's words below. The multiple is how
+ * many times the other coins' rise this one rose since it opened; with no other coin, it says so.
+ */
+function earlyText(f: Facts): { title: string; body: string } {
+  const who = s(f['author'], '');
+  const v = n(f['mcUsd']);
+  const age = n(f['ageMs']);
+  const rivals = n(f['rivals']) ?? 0;
+  const times = n(f['multiple']);
+  const lead = rivals === 0 ? 'the only coin for it' : times === null ? `the other ${rivals === 1 ? 'coin' : `${rivals} coins`} flat` : `${times >= 100 ? '100+' : Math.floor(times)}× the other coins`;
+  const parts = [v === null || v <= 0 ? null : `$${compact(v)} cap`, age === null ? null : `${Math.max(1, Math.round(age / 60_000))} min old`, lead].filter((x): x is string => x !== null);
+  const words = cutWords(f['excerpt'], EXCERPT_CHARS);
+  return { title: `${ticker(f)} from ${who === '' ? 'a post on For You' : `${possessive(who)} post`}: ${parts.join(', ')}`, body: words !== null ? `"${words}".` : 'A post on For You.' };
+}
 const moved = (f: Facts): string | null => {
   const c = n(f['change24h']);
   if (c === null || Math.round(c) === 0) return null;
@@ -264,13 +282,35 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       const tail = [ticker(f), mc, moved(f)].filter((x): x is string => x !== null).join(', ');
       return { title: 'Watchlist: coin found', body: `${post} now has a coin: ${tail}.` };
     }
+    case 'coin_launched': {
+      /* The one push (launch.ts): "$FALCON launched for a post you may have seen" / '"Falcon 9 lands…" (@SpaceX). $48K MC.' */
+      const words = cutWords(f['excerpt'], EXCERPT_CHARS);
+      const who = s(f['author'], '');
+      const post = words !== null ? `"${words}"${who === '' ? '' : ` (${who})`}` : who === '' ? 'A post on For You' : `A post by ${who}`;
+      const mc = cap(f);
+      /* The early pick widened to everyone (services/runner work/early-pick.ts): the same words as the owner's. */
+      if (f['early'] === true) return earlyText(f);
+      /* The runner hand-over (launch.ts): "A new coin from @X's post is running: $TICKER, $45K cap" / '"Falcon 9 lands…".' */
+      if (f['runner'] === true) {
+        const v = n(f['mcUsd']);
+        const from = who === '' ? 'a post on For You' : `${possessive(who)} post`;
+        const said = words !== null ? `"${words}".` : who === '' ? 'A post on For You.' : `A post by ${who}.`;
+        return { title: `A new coin from ${from} is running: ${ticker(f)}${v === null || v <= 0 ? '' : `, $${compact(v)} cap`}`, body: said };
+      }
+      /* The post that started a narrative (launch.ts, starting-post.ts): "$DOGZILLA launched from the post that started Dogzilla". */
+      const started = cutWords(f['started'], STARTED_CHARS);
+      const title = started !== null ? `${ticker(f)} launched from the post that started ${started}` : `${ticker(f)} launched for a post you may have seen`;
+      return { title, body: `${post}.${mc === null ? '' : ` ${mc}.`}` };
+    }
     case 'watched_first_coin': {
       /* "$FALCON is the first coin for a post you saved" / '"Falcon 9 lands…" (@SpaceX). $3K MC.' */
       const words = cutWords(f['excerpt'], EXCERPT_CHARS);
       const who = s(f['author'], '');
       const post = words !== null ? `"${words}"${who === '' ? '' : ` (${who})`}` : who === '' ? 'A post you saved' : `${possessive(who)} post`;
       const mc = cap(f);
-      return { title: `${ticker(f)} is the first coin for a post you saved`, body: `${post}.${mc === null ? '' : ` ${mc}.`}` };
+      /* A saved post's two pushes (saved-post.ts): "$KURIBO launched from a post you saved", then, if the pick is another coin, "$KURIBO is the one running for a post you saved". */
+      const what = f['saved'] === 'launched' ? 'launched from a post you saved' : f['saved'] === 'running' ? 'is the one running for a post you saved' : f['handover'] === true ? 'is now the coin for a post you saved' : 'is the first coin for a post you saved';
+      return { title: `${ticker(f)} ${what}`, body: `${post}.${mc === null ? '' : ` ${mc}.`}` };
     }
     case 'blowing_up': {
       /* A narrative: "New narrative taking off: Pancake the cat" / "6 new posts, +2.1M views in the last hour". */
@@ -308,6 +348,8 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
     case 'starred_first_coin': {
       /* "Pancake the cat has its first coin: $PANCAKE" / "$12K MC. A narrative you starred." */
       const mc = cap(f);
+      /* The one-coin pick handed over (live mode): "Pancake the cat's coin is now $PANCAKE". */
+      if (f['handover'] === true) return { title: `${s(f['title'], 'A narrative you starred')}'s coin is now ${ticker(f)}`, body: `${mc === null ? '' : `${mc}. `}A narrative you starred.` };
       return { title: `${s(f['title'], 'A narrative you starred')} has its first coin: ${ticker(f)}`, body: `${mc === null ? '' : `${mc}. `}A narrative you starred.` };
     }
     case 'coin_matched':
@@ -400,6 +442,38 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
         return {
           title: `${what} down${fell}`,
           body: `${finds === null ? 'Few' : finds} ${language === null ? '' : `${language} `}posts found by the ${source} searches in ${window}, against ${base ?? 'many more'} in the same hours the day before.${language === null ? ' Every language fell together.' : ''}`,
+        };
+      }
+      /* The early pick, the owner's own (services/runner work/early-pick.ts): a coin made for a For You post, under $20K, far ahead of its rivals. */
+      if (f['what'] === 'early-pick') return earlyText(f);
+      if (f['what'] === 'missed-runner') {
+        /* The runner's missed-runner net (services/runner work/missed-runners.ts): a coin over the cap
+           bar that no post's or narrative's coin was, and the post we held it came from, if any. */
+        const ticker = typeof f['ticker'] === 'string' && f['ticker'] !== '' ? `$${f['ticker']}` : s(f['name'], 'A coin');
+        const cap = n(f['capUsd']);
+        const handle = typeof f['handle'] === 'string' && f['handle'] !== '' ? `@${f['handle']}` : null;
+        const views = n(f['views']);
+        const title = `${ticker} ran to ${cap === null ? 'a big cap' : `$${compact(cap)}`} past us`;
+        if (f['itemId'] === null || f['itemId'] === undefined) return { title, body: 'It ran without a post we hold. No search found the post it came from.' };
+        const post = `${handle ?? 'a post'}'s post${views === null ? '' : ` (${views.toLocaleString('en-US')} views)`}`;
+        if (f['linked'] === true) return { title, body: `It came from ${post}. That post now shows it as its coin.` };
+        if (f['keptBigger'] === true) return { title, body: `It came from ${post}, which already shows a coin of the same name that ran higher, so that one was kept.` };
+        return { title, body: `It came from ${post}. You made a coin call on that post, so it was left as you set it.` };
+      }
+      if (f['what'] === 'judge-cost') {
+        /* The runner's judge cost alarm (services/runner judge-cost-alarm.ts): the last hour's booked
+           cost a call against the median hour of the days before. Said as the ledger's numbers. */
+        const per = n(f['perCallUsd']);
+        const med = n(f['medianUsd']);
+        const ratio = n(f['ratio']);
+        const calls = n(f['calls']);
+        const total = n(f['usd']);
+        const minutes = n(f['windowMinutes']);
+        const days = n(f['baselineDays']);
+        const cents = (x: number | null): string => (x === null ? '–' : `$${x.toFixed(4)}`);
+        return {
+          title: `The judge costs ${ratio === null ? 'far more than usual' : `${ratio}× its usual`} per call`,
+          body: `${cents(per)} a call over the last ${minutes ?? 60} minutes${calls === null ? '' : ` (${calls} calls${total === null ? '' : `, ${usd(total)}`})`}, against a median of ${cents(med)} over the ${days ?? 7} days before. A call that got no reply is booked at its estimate.`,
         };
       }
       if (f['what'] === 'disk') {

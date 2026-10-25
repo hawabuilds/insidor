@@ -25,7 +25,9 @@
  */
 
 import type { Db, Row } from './queries.ts';
-import { withTranslations } from './translations.ts';
+import { withPictureFiles } from './post-pics.ts';
+import { quoteFaces, withQuoteFace } from './quote-faces.ts';
+import { translationsOf, withTranslations } from './translations.ts';
 
 /** The most posts one narrative's sheet carries. */
 export const MEMBERS_MAX = 60;
@@ -41,6 +43,9 @@ select e.value ->> 'evidenceId' as item_id,
          (select r.payload from public.rising_row r where r.item_id = e.value ->> 'evidenceId' order by (r.feed_id = 'fyp') desc limit 1),
          (select f.payload from public.feed_post f where f.item_id = e.value ->> 'evidenceId' and f.payload is not null order by (f.feed_id = 'fyp') desc limit 1)
        ) as post,
+       (select jsonb_build_object('url', to_jsonb(a) ->> 'picture_url', 'copy', to_jsonb(a) ->> 'picture_copy')
+          from public.item i join public.author a on a.author_key = i.author_key
+         where i.item_id = e.value ->> 'evidenceId') as face,
        jsonb_array_length(coalesce(v.payload -> 'evidence', '[]'::jsonb)) as listed,
        v.payload -> 'coins' as coins,
        v.payload -> 'foundAt' as found_at
@@ -133,17 +138,37 @@ async function members(db: Db, storyId: string, only: readonly string[] | null =
 
 /** One listed post as the sheet sends it: its feed card (translated), readings and when it went up. */
 async function membersOut(db: Db, rows: readonly Row[]) {
-  /* The English of each post written in another language, as the feed shows it (translations.ts). */
-  const cards = await withTranslations(db, rows.map((r) => r['post'] ?? null).filter((p) => p !== null));
+  /* The English of each post written in another language, as the feed shows it (translations.ts),
+     and our copy of its picture (post-pics.ts): the two reads sent at once, then put together. */
+  const posts = rows.map((r) => r['post'] ?? null).filter((p) => p !== null);
+  const ids = rows.flatMap((r) => str(r['item_id']) ?? []);
+  const [translated, pictured, faces, english] = await Promise.all([withTranslations(db, posts), withPictureFiles(db, posts), quoteFaces(db, posts), translationsOf(db, ids)]);
+  const cards = translated.map((p, i) => {
+    const file = rec(pictured[i])['thumbFile'];
+    const quote = rec(pictured[i])['quote'];
+    /* The quoted post with our copy of its picture (post-pics.ts) and its account's face (quote-faces.ts). */
+    const withQuote = quote === undefined ? p : { ...rec(p), quote };
+    return withQuoteFace(typeof file === 'string' ? { ...rec(withQuote), thumbFile: file } : withQuote, faces);
+  });
   const byId = new Map(cards.map((p) => [str(rec(p)['id']) ?? '', p] as const));
   return rows.flatMap((r) => {
     const itemId = str(r['item_id']);
     if (itemId === null) return [];
     const post = r['post'] === null || r['post'] === undefined ? null : (byId.get(itemId) ?? r['post']);
     const at = num(r['posted_at']);
+    /* The account's picture for every listed post, card or not (the owner, 2026-10-25: X faces on the
+       narrative page). A post no feed holds has no card, and without this its handle drew a letter. */
+    const face = rec(r['face']);
+    const url = str(face['url']);
+    const copy = str(face['copy']);
     return [{
       itemId,
       postedAt: at === null ? { at: null, why: 'not_reported' } : { at },
+      authorPictureUrl: url !== null && url.startsWith('https://') ? url : null,
+      authorPictureFile: copy !== null && /^[0-9a-f]{32}$/.test(copy) ? copy : null,
+      /* Its English when it was written in another language, card or not (the owner, 2026-10-25):
+         the page lists it in English as For You does. Absent when there is none, as on a card. */
+      ...(english.has(itemId) ? { translation: english.get(itemId) } : {}),
       post,
       /* Only what a feed projected; a post never on a feed has none, never a zero. */
       views: readingsOf(post),

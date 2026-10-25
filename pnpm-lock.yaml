@@ -36,6 +36,18 @@ importers:
         specifier: workspace:*
         version: link:../../kit/vendor
 
+  adapters/embed/selfhost:
+    dependencies:
+      '@insidor/contracts':
+        specifier: workspace:*
+        version: link:../../../contracts
+      '@insidor/meter':
+        specifier: workspace:*
+        version: link:../../meter/spend
+      '@insidor/vendor-kit':
+        specifier: workspace:*
+        version: link:../../kit/vendor
+
   adapters/embed/voyage:
     dependencies:
       '@insidor/contracts':
@@ -435,6 +447,9 @@ importers:
       '@insidor/contracts':
         specifier: workspace:*
         version: link:../../contracts
+      '@insidor/market-geckoterminal':
+        specifier: workspace:*
+        version: link:../../adapters/market/geckoterminal
       '@insidor/store':
         specifier: workspace:*
         version: link:../../store
@@ -584,6 +599,9 @@ importers:
       '@insidor/core':
         specifier: workspace:*
         version: link:../../core
+      '@insidor/embed-selfhost':
+        specifier: workspace:*
+        version: link:../../adapters/embed/selfhost
       '@insidor/embed-voyage':
         specifier: workspace:*
         version: link:../../adapters/embed/voyage
@@ -638,6 +656,9 @@ importers:
       '@insidor/market-geckoterminal':
         specifier: workspace:*
         version: link:../../adapters/market/geckoterminal
+      '@insidor/storage-supabase':
+        specifier: workspace:*
+        version: link:../../adapters/storage/supabase
       '@insidor/venue-solana-pumpfun':
         specifier: workspace:*
         version: link:../../adapters/venue/solana-pumpfun

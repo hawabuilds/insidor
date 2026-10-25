@@ -5,8 +5,8 @@
 
 export type { BoardProvenance, BoardRow, BoardTick, Spark, SparkPoint, Tone } from './wire/board.ts';
 export type { Coin, CoinEvidence, CoinLink, PostCoinLink } from './wire/coin.ts';
-export type { Candle, CoinMarket, MarketTimeframe, MarketTrade } from './wire/market.ts';
-export type { DiscussionPost, Evidence, InWindow, NarrativeStage, NarrativesList, NarrativesPage, PostViews, Story, StoryProvenance, ViewsGained } from './wire/story.ts';
+export type { Candle, CoinMarket, MarketPair, MarketTimeframe, MarketTrade, PairToken } from './wire/market.ts';
+export type { DiscussionPost, Evidence, InWindow, NarrativeStage, NarrativesList, NarrativesPage, PostViews, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
 export type { OlderCoin, PostSortBy, PostSortWindow, PostSpeeds, RisingFeed, RisingFeedId, RisingPage, RisingPost, RisingSorted } from './wire/rising.ts';
 export type { LaunchPreview, LaunchRules, NarrativeListSort } from './client.ts';
 export type { AboutLink, AboutLinkKind, AboutPost, CoinAbout } from './about.ts';
@@ -14,6 +14,9 @@ export type { PostSheetData, SheetCoin, SheetMedia, ViewReading } from './post-s
 export type { StoryMember, StorySheet } from './story-sheet.ts';
 export type { BuildResult, Holding as TradeHolding, TradeLimits, TradeQuote, TradeVenue } from './wire/trade.ts';
 export type { CreatedCoin, Gain, Holding, Portfolio, PortfolioRange } from './wire/wallet.ts';
+export type { Catches, CatchStat, CatchWhy } from './catches.ts';
+export type { RunningCoin } from './running.ts';
+export type { SellCard, SellCardPost, SellFact, SellFactWhy } from './sell-card.ts';
 export type { NameIdea, OriginGap, SameNameCoin, SameNameCoins, SearchCoin, TickerUse, SearchCoins, SearchedCoin, SearchNarrative, SearchPost, SearchResults } from './wire/search.ts';
 
 export {
@@ -25,6 +28,7 @@ export {
   fetchPostSheet,
   fetchNarratives,
   fetchAllNarratives,
+  fetchFightNarratives,
   fetchRising,
   fetchRisingOlder,
   fetchRisingSorted,
@@ -37,6 +41,9 @@ export {
   previewLaunch,
   buildTransfer,
   fetchPortfolio,
+  fetchCatches,
+  fetchSellCard,
+  fetchRunningCoins,
   fetchWalletHistory,
   fetchHolding,
   fetchSearch,

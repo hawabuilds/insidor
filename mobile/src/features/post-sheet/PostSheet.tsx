@@ -45,12 +45,16 @@ import { formatAge } from '../../shared/format/duration.ts';
 import { compact, formatCount } from '../../shared/format/number.ts';
 import { tickerText } from '../../shared/format/ticker.ts';
 import { Thumb } from '../../shared/ui/Thumb.tsx';
+import { QuoteInset } from '../../shared/ui/QuoteInset.tsx';
+import { quotePictureLeads } from '../../shared/api/wire/rising.ts';
+import { Button } from '../../shared/ui/Button.tsx';
 import { useLoad, useNow } from '../../shared/hooks.ts';
-import { platformOf } from '../../shared/platform.ts';
+import { deletedLine, platformOf } from '../../shared/platform.ts';
 import { storyWords } from '../../shared/story-words.ts';
 import { hrefFor } from '../../shared/route.ts';
 import { CoinLogo } from '../../shared/ui/CoinLogo.tsx';
-import { ChevronIcon } from '../../shared/ui/icons.tsx';
+import { ChevronIcon, ShareIcon } from '../../shared/ui/icons.tsx';
+import { useToast } from '../../shared/ui/ComingSoon.tsx';
 import { WatchStar } from '../../shared/ui/WatchStar.tsx';
 import { PlatformBadge } from '../../shared/ui/PlatformMark.tsx';
 import { Sheet, SheetBody, SheetFoot, SheetHead } from '../../shared/ui/Sheet.tsx';
@@ -66,13 +70,17 @@ import { CoinLine } from './CoinLine.tsx';
 import { PostMedia } from './PostMedia.tsx';
 import { tiktokVideoId } from './tiktok-player.ts';
 import { OpenIcon } from './sheet-icons.tsx';
-import { followersText, provenWhy } from './sheet-view.ts';
+import { followersText, listIsOwners, provenWhy } from './sheet-view.ts';
+import { useIsOwner } from '../owner/hooks.ts';
 import { GainChart, type ChartMarker } from './GainChart.tsx';
 import { firstWords, hm, lastGain, launchTime, plus, postSlots } from './gain-chart.ts';
 import { pctText } from './mc-change.ts';
 import { useMcChange } from './useMcChange.ts';
 import { useOpenedPost } from '../owner/useSeen.ts';
 import styles from './post-sheet.module.css';
+import { Num } from '../../shared/ui/Num.tsx';
+import { coinsMadeAfter } from '../../shared/coins-made.ts';
+import { sharePage } from '../../shared/share-link.ts';
 
 export interface PostSheetProps {
   /** The feed post's id: `RisingPost.id`, or `AboutPost.postId` on a coin page. */
@@ -101,8 +109,8 @@ const COLUMN = 480;
  * squashed; a tap opens it full screen (PostMedia.tsx).
  */
 const MEDIA_TALLEST = 160;
-/** How many lines of the post's words show before a tap: fewer above media, more with none. */
-const TEXT_LINES = { withMedia: 2, alone: 6 } as const;
+/** How many lines of the post's words show before a tap: fewer above media, more with none; and a quoted post's. */
+const TEXT_LINES = { withMedia: 2, alone: 6, quote: 3 } as const;
 
 /**
  * The media box's height: the media's own shape at the sheet's real width, so the whole frame
@@ -129,11 +137,19 @@ export function PostSheet({ postId, onClose, start = 'post' }: PostSheetProps) {
   const [note, setNote] = useState<SheetNote | null>(null);
   const clearNote = useCallback(() => setNote(null), []);
 
-  const data = loaded.state === 'ready' ? loaded.value : null;
-  /* Leaving for another screen: the sheet closes, then the address changes (dismiss.ts steps over
-     the sheet's history entry, so back from that screen comes straight here). */
+  /* Only the coins made after the post (shared/coins-made.ts): older same-name coins are not its. */
+  const data = useMemo(() => {
+    if (loaded.state !== 'ready') return null;
+    const v = loaded.value;
+    /* A post in a narrative: from the narrative's oldest post, so a coin its first post made still shows. */
+    const own = v.post.postedAt.known ? v.post.postedAt.at : null;
+    const first = v.narrative?.firstPostedAt ?? null;
+    return { ...v, coins: coinsMadeAfter(v.coins, own === null ? first : first === null ? own : Math.min(own, first)) };
+  }, [loaded]);
+  /* Leaving for another screen: the sheet stays open on the page it was opened over, which stays
+     drawn behind (App.tsx, shared/ui/dismiss.ts), so Back from that screen finds this sheet as it
+     was, on the same view (the owner, 2026-10-21: Back must not reset the page it returns to). */
   const go = (href: string) => {
-    onClose();
     window.location.hash = href;
   };
   /* A coin's page, always (coin-opening.ts): the post's proven coin with its narrative around it,
@@ -165,7 +181,7 @@ export function PostSheet({ postId, onClose, start = 'post' }: PostSheetProps) {
                       : "Couldn't read this post just now."}
                   </p>
                   {!(loaded.error instanceof ReadError && loaded.error.said === 'not found') ? (
-                    <button type="button" className={styles['dark']} onClick={reload}>Try again</button>
+                    <Button look="link" size="large" onClick={reload}>Try again</Button>
                   ) : null}
                 </div>
               ) : null}
@@ -224,6 +240,7 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
   onNarrative: (storyId: string) => void;
 }) {
   const now = useNow();
+  const toast = useToast();
   const post = data.post;
   const platform = platformOf(post.sourceLabel);
   const [mediaGone, setMediaGone] = useState(false);
@@ -246,13 +263,19 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
   const slots = useMemo(() => postSlots(data.views, minute), [data.views, minute]);
   const gain = lastGain(slots, '5m');
   const media = data.media !== null && !mediaGone ? data.media : null;
+  /* The post this one quotes; `quoteLeads` when its picture is the card's (and so the sheet's media). */
+  const quote = post.quote ?? null;
+  const quoteLeads = quotePictureLeads(post);
   const handle = post.authorLabel;
   /* With no name stored, the handle is the name, said once. */
   const name = data.author.name ?? handle;
   const age = formatAge(post.postedAt, now);
 
   const proven = data.coins.find((c) => c.proven) ?? null;
-  const main = proven ?? data.coins[0] ?? null;
+  /* ★ One post, one coin: the coins that only share the name are the owner's list (listIsOwners). */
+  const owner = useIsOwner();
+  const listShown = owner || !listIsOwners(post.coins);
+  const main = proven ?? (listShown ? (data.coins[0] ?? null) : null);
   const matched = post.coins.kind === 'matched';
   const why = proven !== null ? provenWhy(post.coins, evidenceFacts) : null;
   /* Who was first, against the post's own proven coin only: an unproven coin is not "the" coin. */
@@ -281,11 +304,22 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
             {data.author.name !== null && handle.startsWith('@') ? <span>{handle}</span> : null}
             {data.author.followers.known ? <span>{followersText(data.author.followers.amount)}</span> : null}
             {age.kind === 'value' ? <span>{age.text}</span> : null}
+            {post.deletedAt !== undefined ? <span>{deletedLine(post.sourceLabel)}</span> : null}
           </span>
         </span>
         {/* Watch this post (the owner, 2026-10-14): its coin, when one launches or is found, is pushed within seconds. */}
         <WatchStar postId={post.id} size="sheet" />
-        {post.permalink !== null ? (
+        {/* Share this post's page in the app (shared/share-link.ts): the phone's share sheet, or the link copied. */}
+        <button type="button" className={styles['open']} aria-label="Share this post" onClick={() => {
+          void sharePage({ screen: 'post', postId: post.id }, `${name} on Insidor`).then((o) => {
+            if (o === 'copied') toast('Link copied');
+            else if (o === 'failed') toast("Couldn't share the link");
+          });
+        }}>
+          <ShareIcon size={18} />
+        </button>
+        {/* A deleted post's page is gone: no link out offered as if it worked (RisingPost.deletedAt). */}
+        {post.permalink !== null && post.deletedAt === undefined ? (
           <a className={styles['open']} href={post.permalink} target="_blank" rel="noopener noreferrer" aria-label={`Open the post on ${post.sourceLabel}`}>
             <OpenIcon size={18} />
           </a>
@@ -294,7 +328,7 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
 
       <SheetBody>
         <div ref={middle} className={styles['scroll']}>
-          {post.excerpt !== '' || media !== null ? (
+          {post.excerpt !== '' || media !== null || quote !== null ? (
             <section className={styles['postCard']}>
               {post.excerpt !== '' ? (
                 <div>
@@ -302,7 +336,11 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
                   <TranslatedLine line={words.line} className={styles['wordsLine']} />
                 </div>
               ) : null}
-              {media !== null ? <PostMedia media={media} height={mediaHeight(media.width, media.height)} onGone={() => setMediaGone(true)} postUrl={post.permalink} sourceLabel={post.sourceLabel} tiktokId={platform === 'tiktok' ? tiktokVideoId(post.id) : null} /> : null}
+              {/* ★ The quoted post (QuoteInset.tsx). With no media of its own the media below IS the
+                  quoted post's, so the box comes first and shows no picture; else after the media, with it. */}
+              {quote !== null && quoteLeads ? <QuoteInset quote={quote} showPicture={false} now={now} lines={TEXT_LINES.quote} link /> : null}
+              {media !== null ? <PostMedia media={media} height={mediaHeight(media.width, media.height)} onGone={() => setMediaGone(true)} postUrl={post.deletedAt === undefined ? post.permalink : null} sourceLabel={post.sourceLabel} tiktokId={platform === 'tiktok' ? tiktokVideoId(post.id) : null} /> : null}
+              {quote !== null && !quoteLeads ? <QuoteInset quote={quote} showPicture now={now} lines={TEXT_LINES.quote} link /> : null}
             </section>
           ) : null}
 
@@ -319,7 +357,7 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
               ) : null}
               {proven !== null && mc !== null ? (
                 <span>
-                  MC <b className={mc >= 0 ? styles['upText'] : styles['downText']}>{pctText(mc)}</b>
+                  MC <b className={mc >= 0 ? styles['upText'] : styles['downText']}><Num>{pctText(mc)}</Num></b>
                 </span>
               ) : null}
               {first !== null ? (
@@ -365,21 +403,26 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
               } />
             </>
           ) : (
-            <div className={styles['coinHead']}><span>No coin with this name yet</span></div>
+            <div className={styles['coinHead']}><span>{listShown ? 'No coin with this name yet' : 'No coin for this post yet'}</span></div>
           )}
-          <div className={styles['pair']}>
-            <button type="button" className={styles['dark']} onClick={onCreate}>Create</button>
-            {data.coins.length > 0 ? (
-              <button type="button" className={styles['dark']} onClick={onAll}>
-                <span className={styles['stack']}>
-                  {data.coins.slice(0, 3).map((c) => (
-                    <span key={c.address} className={styles['stackItem']}><CoinLogo small address={c.address} ticker={c.ticker ?? c.name} imageUrl={c.imageUrl} size={26} /></span>
-                  ))}
-                </span>
-                {data.coins.length === 1 ? 'All 1 coin' : `All ${data.coins.length} coins`}
-              </button>
-            ) : null}
-          </div>
+          {/* One main button at the bottom: Buy when there is a coin, Create when there is none. The
+              other choices are words under it, never a second filled button (the approved system). */}
+          {main === null ? <Button look="primary" size="large" className={styles['wide']} onClick={onCreate}>Create</Button> : null}
+          {main !== null || (listShown && data.coins.length > 0) ? (
+            <div className={styles['links']}>
+              {main !== null ? <Button look="link" size="large" onClick={onCreate}>Create</Button> : null}
+              {listShown && data.coins.length > 0 ? (
+                <Button look="link" size="large" onClick={onAll}>
+                  <span className={styles['stack']}>
+                    {data.coins.slice(0, 3).map((c) => (
+                      <span key={c.address} className={styles['stackItem']}><CoinLogo small address={c.address} ticker={c.ticker ?? c.name} imageUrl={c.imageUrl} size={22} /></span>
+                    ))}
+                  </span>
+                  {data.coins.length === 1 ? 'All 1 coin' : `All ${data.coins.length} coins`}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       </SheetFoot>
     </>
@@ -394,7 +437,7 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
 function StoryCard({ card, onOpen }: { card: NonNullable<PostSheetData['storyCard']>; onOpen: (storyId: string) => void }) {
   return (
     <button type="button" className={styles['storyCard']} onClick={() => onOpen(card.storyId)}>
-      <Thumb url={card.thumbUrl} size={44} radius={10} />
+      <Thumb url={card.thumbUrl} file={card.thumbFile} size={44} radius={10} />
       <span className={styles['storyCardText']}>
         <span className={styles['storyCardKicker']}>Part of a story</span>
         <span className={styles['storyCardTitle']}>
@@ -429,7 +472,7 @@ function topLine(main: SheetCoin, shared: string | null): string {
 
 /** The poster's picture (our copy, else the source's link), or the first letter of their name when there is none or none will load. */
 function Avatar({ file, url, letter }: { file: string | null; url: string | null; letter: string }) {
-  const { src, onError } = usePosterPic(file, url);
-  if (src !== null) return <img key={src} className={styles['avatarImg']} src={src} alt="" onError={onError} />;
+  const { src, tryKey, onError } = usePosterPic(file, url);
+  if (src !== null) return <img key={tryKey} className={styles['avatarImg']} src={src} alt="" onError={onError} />;
   return <span className={styles['avatarLetter']} aria-hidden="true">{(letter.trim()[0] ?? '?').toUpperCase()}</span>;
 }

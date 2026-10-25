@@ -9,19 +9,42 @@
  * replies naming a coin — never passes. A post with no score yet is not here: it waits, and is
  * never shown as if it had passed.
  * And it must clear the feed's view bar (core's `clearsReachBar`): For You at 40k views or fast
- * early growth, Popular at 250k. A post whose views we have not read is on neither — except that
+ * early growth, Popular at 250k (For You's speed path from `rising.speedBar.forYouMinAgeMs`, not the
+ * scorer's age: `forYouBarPolicy`). A post whose views we have not read is on neither — except that
  * For You also takes a post a coin vouches for (`rising.coinLinked`, core `coinVouches`): the first
  * observed coin naming it launched within six hours of the post, which had 5,000 approvals. The
  * coin stands in for the views only; the judge, the kind and the six hours still decide.
+ * ★ And For You takes a post by the coin-first route (`rising.coinFirst`, coin-first.ts): a coin whose
+ * own link ties it (or its repost, one hop) launched within 48 hours of the post, the judge said yes,
+ * and the one-coin rule picked that coin. No view bar, score bar, six hours or junk bar for it; the
+ * post may be up to two days old, so it is loaded and counted in the window whatever its age.
+ * ★ And For You takes a post by the late route (`lateNoCoin`, late-no-coin.ts): found after the six
+ * hours had closed, judged yes (a yes just under the bar counts there alone), over the views bar, and
+ * no coin for it running yet; loaded whatever its age and whoever found it, For You's only. Under the
+ * frame's cut — where For You's newest-first order puts most of them — it joins For You's list all the
+ * same (`lateJoins`).
+ * ★ And For You takes a post whose picked coin is running now (`runnerLink.running`, running-picks.ts):
+ * the coin trading — the running coins strip's last-hour test, or a cap bar — pulls its post back,
+ * past the view bar, the six hours, the junk bar and a held kind, with the judge's yes and the
+ * owner's word still deciding. Loaded whatever its age and whichever route stored it.
  * With `rising.fypMaxAgeOn`, For You also turns away a post over `rising.fypMaxAgeMs` old unless it
  * is still growing fast (fyp-freshness.ts) — but only one that is not on it yet: a post already on
  * For You (feed-members.ts, 0075) stays while it is inside the window (the owner, 2026-10-14: the
  * six hours stop a post joining late and never take one off). Off, it keeps every post inside the
  * window, as it has since the News tab went. Everything a frame ever showed stays on the infinite
  * scroll (public.feed_post), whatever later frames show.
+ * ★ And no route lets a PROMOTION onto either feed (promotions.ts, `rising.promotion`, the owner
+ * 2026-10-24): a post under For You's views bar that only re-shares, quotes or links another
+ * account's bigger post is taken out after every route has spoken, and withdrawn from the scroll if
+ * it was a member. Its picked coin is carried on the original's card, and a running one pulls the
+ * original back by the running route.
+ * With `rising.junkBar.on`, a post the re-tune's junk fit puts at or over its own held-out For You
+ * bar does not join For You either (junk-bar.ts); like the six hours it never takes a member off.
  *
  * How much of For You one topic may take (the owner, 2026-10-15): at most a few cards in any run of
  * twenty (variety.ts, `rising.variety*`); the rest of the topic leave the live list, never reordered.
+ * And one account (the owner, 2026-10-23): at most two cards on the list (`rising.authorShare`), its
+ * most-viewed ones; the next post in line takes the freed place.
  *
  * In what order (the owner, 2026-10-13): `fyp` newest first, by when the post went up on its source
  * (`forYouOrder`); the pass routes (judge, judge with the signal, the signal) decide only whether a
@@ -35,7 +58,8 @@
  * What each row says: facts only — where it was posted, by whom, a link to it, its text
  * (without the trailing short links X appends), its picture (a video's preview counts, flagged
  * so the card draws a play icon), when, how many saw it and when we read that, and the views
- * line. Never the score, never anything
+ * line; and the post it quotes, when it quotes one we hold (quoted.ts) — whose picture leads the card
+ * when the post has none of its own. Never the score, never anything
  * TRACK or the judge computed.
  *
  * ★ EVERY ROW SAYS WHERE ITS COIN STANDS. `coins` is never null; it is one of these, decided in
@@ -102,24 +126,31 @@ import { COIN_MODEL_TARGETS, DEFAULT_POLICY, type CoinModelTarget } from '@insid
 import { clearsReachBar, coinVouches, heldKind, type PostCoinCalls, type StoryCoin, isShillText, passesWithSignal, postRankScore, postScoreReason, postSignals, type CryptoSignal, type HeldKind, type PassRoute, type ReachLevel, type ScoreFit } from '@insidor/core';
 import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.ts';
 import { freshForYou, recentGrowthPerMinute } from './fyp-freshness.ts';
+import { overJunkBar } from './junk-bar.ts';
 import { loadMembership, writeMembership, type Membership } from './feed-members.ts';
 import { changedPosts, frameCursor, lockForYou, type QuickCursor } from './for-you-lock.ts';
 import { PgFeedRejectionRepo, PgFinderRepo, type CoinVouchRow, type Db, type FeedRejectionReason } from '@insidor/store';
 import { PgScoreModelRepo } from '@insidor/store/repo/score-model.ts';
 
 import { loadCoinFactsByAddress, loadReach, pictureOf, sourceLabel } from './db.ts';
+import { loadQuotedPosts, mainPicture, type QuotedRow } from './quoted.ts';
 
 /** The source whose posts are held to the short-video bars. */
 const SHORT_VIDEO_SOURCE = 'tiktok';
 import { loadNameIdeas, weighPostCoins, writeNameIdeas, type PostMatch } from './post-match.ts';
+import { coinFirstLets, loadCoinFirst, recordAdmitted } from './coin-first.ts';
+import { beyondCap, lateAnswerPolicy, lateLets, loadLateNoCoin } from './late-no-coin.ts';
+import { loadRunningPicks, runningLets } from './running-picks.ts';
+import { loadPromotedPicks, loadPromotions, NO_PROMOTED_PICKS, promotionOn, withCarried, type OwnReachOf } from './promotions.ts';
 import { projectCoin } from './project.ts';
 import { loadCoinCalls, withOwnerCall, type OwnerPostCall } from './owner-calls.ts';
 import { loadStoryCoins } from './story-coins.ts';
 import { withPlausibleLists } from './coin-list.ts';
+import { liveCoinLine, loadPostPicks, type CardPick } from './one-coin-cards.ts';
 import { writeSameNameCoins } from './same-name.ts';
 import { loadRunningOlder, type WireOlderCoin } from './older-coins.ts';
 import { permalinkFor } from './permalinks.ts';
-import { loadTopicLinks, topicsOf, withVariety } from './variety.ts';
+import { accountKey, loadTopicLinks, topicsOf, withVariety, type ShareRule } from './variety.ts';
 import { projectReach, projectSpark } from './project.ts';
 import type { ReachReading } from './project.ts';
 import { assertNoInternalVocabulary, instant, WireLeakError } from './wire.ts';
@@ -129,6 +160,8 @@ export const RISING_FEEDS = ['fyp', 'popular'] as const;
 export type RisingFeed = (typeof RISING_FEEDS)[number];
 
 const EXCERPT_MAX_CHARS = 280;
+/** A quoted post's words are clamped on screen; this only bounds the payload. */
+const QUOTE_EXCERPT_MAX_CHARS = 280;
 
 /** One single post on a feed. Fourteen keys, every one a fact. */
 export interface WireRisingPost {
@@ -158,6 +191,37 @@ export interface WireRisingPost {
    * before it existed.
    */
   readonly sheet?: WirePostSheetFacts;
+  /**
+   * The post this one quotes, drawn inside the card as the source draws it (quoted.ts). Absent when
+   * the post quotes none, or quotes one we hold nothing of. When the post has no picture of its
+   * own, `thumbUrl` above is this post's picture, so the meme leads the card.
+   */
+  readonly quote?: WireQuotedPost;
+  /**
+   * ★ When the post was found deleted from its source, as ms: absent while it is not known to be.
+   * Only ever set with proof (0131): the source stopped returning the post while the same account
+   * was still readable. A post merely not returned (its account private or suspended, or one short
+   * answer) carries nothing, because "we cannot tell" is not "deleted". The card keeps what we stored.
+   */
+  readonly deletedAt?: number;
+}
+
+/**
+ * A quoted post on a card: who posted it, a link to it, its words and its picture. The read
+ * service adds the account's face (`authorPictureUrl`, `authorPictureFile`) and our copy of the
+ * picture (`thumbFile`) at read time, as it does for the card's own.
+ */
+export interface WireQuotedPost {
+  readonly id: string;
+  /** "@handle", else the account's name; never an internal key. */
+  readonly authorLabel: string;
+  /** The account's display name; null when the source gave none. */
+  readonly authorName: string | null;
+  readonly permalink: string | null;
+  readonly excerpt: string;
+  readonly thumbUrl: string | null;
+  readonly thumbIsVideo: boolean;
+  readonly postedAt: WireInstant;
 }
 
 /**
@@ -198,6 +262,8 @@ export interface RisingRow {
   handle: string | null;
   display_name: string | null;
   source_author_id: string;
+  /** The post this one quotes (quoted.ts), or null; absent from a row built by hand. */
+  reproduction_of?: string | null;
   /* Null together when the judge has not answered: such a row is loaded only when the owner
      called it a meme. */
   coinable: boolean | null;
@@ -220,6 +286,10 @@ export interface RisingRow {
    * Policy.judge.coinModel.on, absent otherwise. The score itself is never loaded.
    */
   net_add?: boolean | null;
+  /** A catch-all lane credited the post (internal.item_found_by); false for a late post loaded by id alone. Absent on a row built by hand. */
+  credited?: boolean;
+  /** When the post was found deleted from its source (0131, `loadDeleted`); absent or null when it is not known to be. */
+  deleted_at?: Date | string | null;
 }
 
 /**
@@ -241,21 +311,37 @@ const toMs = (value: Date | string | null): Millis | null => {
  * role reads `internal`; the score never leaves
  * this function except as the yes or no `postScore` makes of it.
  */
-export async function loadCandidates(db: Db, sinceMs: Millis, members: readonly string[] = [], only: readonly string[] | null = null, net: CoinModelTarget | null = null): Promise<readonly RisingRow[]> {
+export async function loadCandidates(
+  db: Db,
+  sinceMs: Millis,
+  members: readonly string[] = [],
+  only: readonly string[] | null = null,
+  net: CoinModelTarget | null = null,
+  /**
+   * Posts loaded though no catch-all lane credited them (late-no-coin.ts: a late post is often found
+   * by a coin's link or a narrative's search, which credit nothing). Each must also be in `members`
+   * or inside the window to be read. `credited` says which rows a lane found.
+   */
+  uncredited: readonly string[] = [],
+): Promise<readonly RisingRow[]> {
   /* ★ The safety net's one bit, joined only while it is on: before 0096 is applied the table does not
      exist, and with the net off nothing here may depend on it. Only the live target's would-add
      (Policy.judge.coinModel.liveTarget, 0099): a shadowed target never lets a post through. The
      target is one of COIN_MODEL_TARGETS, so it is spelled into the query rather than bound. */
   const netColumn = net !== null && COIN_MODEL_TARGETS.includes(net) ? `exists (select 1 from internal.coin_model_score cms where cms.item_id = i.item_id and cms.would_add and cms.target = '${net}') as net_add` : `null::boolean as net_add`;
-  return db.query<RisingRow>(
-    `select i.item_id, i.source, i.source_item_id, i.posted_at, i.first_seen_at, i.body, i.media,
+  const rows = await db.query<RisingRow>(
+    `select i.item_id, i.source, i.source_item_id, i.posted_at, i.first_seen_at, i.body, i.media, i.reproduction_of,
             a.handle, a.display_name, a.source_author_id,
             j.coinable, j.confidence, j.looked_at, j.proposed_name, j.judge_id,
             k.kind_label, ${netColumn},
             pic.similarity as picture_similarity,
             s.story_id,
-            oc.verdict as owner_call
-       from internal.item_found_by f
+            oc.verdict as owner_call,
+            f.credited
+       from (select fb.item_id, true as credited from internal.item_found_by fb
+             union all
+             select u.item_id, false from unnest($4::text[]) as u(item_id)
+              where not exists (select 1 from internal.item_found_by g where g.item_id = u.item_id)) f
        join public.item i on i.item_id = f.item_id
        join public.author a on a.author_key = i.author_key
        /* ★ The first question's newest answer, never a kind answer: a kind label is not a name, and
@@ -286,11 +372,12 @@ export async function loadCandidates(db: Db, sinceMs: Millis, members: readonly 
                limit 1
             ) oc on true
        /* The picture boost's one number: how close this post's picture is to a coined post's.
-          Read here and nowhere else; it decides, and never reaches the wire. */
+          Read here and nowhere else; it decides, and never reaches the wire. In the policy's picture
+          space only ($5): the bar was measured in it, and a max over two models' vectors is no number. */
        left join lateral (
               select max(1 - (e.embedding <=> c.embedding)) as similarity
                 from internal.image_embedding e
-                join internal.coined_picture c on c.space = e.space
+                join internal.coined_picture c on c.space = e.space and c.space = $5
                where e.subject_kind = 'item' and e.subject_id = i.item_id
             ) pic on true
        left join lateral (
@@ -305,8 +392,28 @@ export async function loadCandidates(db: Db, sinceMs: Millis, members: readonly 
         and (coalesce(i.posted_at, i.first_seen_at) >= $1 or i.item_id = any($2::text[]))
         and (j.coinable is not null or oc.verdict = 'meme')
         and ($3::text[] is null or f.item_id = any($3::text[]))`,
-    [new Date(sinceMs).toISOString(), [...members], only === null ? null : [...only]],
+    [new Date(sinceMs).toISOString(), [...members], only === null ? null : [...only], [...uncredited], DEFAULT_POLICY.group.image.space],
   );
+  const gone = await loadDeleted(db, rows.map((r) => r.item_id));
+  return gone.size === 0 ? rows : rows.map((r) => (gone.has(r.item_id) ? { ...r, deleted_at: gone.get(r.item_id) ?? null } : r));
+}
+
+/**
+ * The posts among these known to be deleted from their source (0131 `public.item.deleted_at`, set by
+ * the runner's work/gone-posts.ts only with proof), with when. Its own query, so a database without
+ * 0131 projects every card as before rather than failing the frame: the card then says nothing.
+ */
+export async function loadDeleted(db: Db, itemIds: readonly string[]): Promise<ReadonlyMap<string, Date | string>> {
+  if (itemIds.length === 0) return new Map();
+  try {
+    const rows = await db.query<{ item_id: string; deleted_at: Date | string }>(
+      `select item_id, deleted_at from public.item where item_id = any($1::text[]) and deleted_at is not null`,
+      [[...itemIds]],
+    );
+    return new Map(rows.map((r) => [r.item_id, r.deleted_at] as const));
+  } catch {
+    return new Map();
+  }
 }
 
 /**
@@ -349,6 +456,19 @@ export async function loadPostLookups(
  * A finished search for a post's name — the coins it kept that we can list, newest launch first,
  * and whether it found more than it kept — or none in time.
  */
+/** How long before a post a coin may launch and still be counted as made from it (mobile shared/coins-made.ts COIN_LEAD_MS). */
+export const COIN_LEAD_MS = 10 * 60_000;
+
+/** Each address's launch time in ms, where the asset row has one. */
+async function loadLaunches(db: Db, addresses: readonly string[]): Promise<ReadonlyMap<string, number>> {
+  if (addresses.length === 0) return new Map();
+  const rows = await db.query<{ address: string; at: number | string | null }>(
+    `select address, (extract(epoch from minted_at) * 1000)::float8 as at from public.asset where chain = 'solana' and address = any($1::text[]) and minted_at is not null`,
+    [[...addresses]],
+  );
+  return new Map(rows.flatMap((r) => (r.at === null || !Number.isFinite(Number(r.at)) ? [] : [[r.address, Number(r.at)] as const])));
+}
+
 export type PostLookup = { readonly coins: readonly string[]; readonly more: boolean; readonly match?: PostLookupMatch } | { readonly gaveUp: true };
 
 /**
@@ -470,6 +590,37 @@ function trimTo(text: string, max: number): string {
   return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
 }
 
+/**
+ * A quoted post as the card carries it; null when there is nothing to draw (no words, no picture)
+ * or when its own words carry a word the wire refuses — then the card goes out without it, never
+ * withheld whole for another account's post.
+ */
+export function projectQuote(row: QuotedRow): WireQuotedPost | null {
+  const handle = (row.handle ?? '').trim().replace(/^@/, '');
+  const name = (row.display_name ?? '').trim();
+  const picture = pictureOf(row.media);
+  const excerpt = trimTo(withoutTrailingShortLinks(row.body ?? ''), QUOTE_EXCERPT_MAX_CHARS);
+  if (excerpt === '' && picture === null) return null;
+  const quote: WireQuotedPost = {
+    id: row.item_id,
+    authorLabel: handle !== '' ? `@${handle}` : name,
+    authorName: name === '' ? null : name,
+    permalink: handle === '' ? null : permalinkFor(row.source, handle, row.source_item_id),
+    excerpt,
+    thumbUrl: picture?.uri ?? null,
+    thumbIsVideo: picture?.isVideo ?? false,
+    postedAt: instant(toMs(row.posted_at), 'not_reported'),
+  };
+  if (quote.authorLabel === '') return null;
+  try {
+    assertNoInternalVocabulary(quote, `$.quote[${row.item_id}]`);
+  } catch (error: unknown) {
+    if (error instanceof WireLeakError) return null;
+    throw error;
+  }
+  return quote;
+}
+
 export function projectRisingPost(
   row: RisingRow,
   readings: readonly ReachReading[],
@@ -479,12 +630,16 @@ export function projectRisingPost(
   runningOlder: readonly WireOlderCoin[] = [],
   sheet: WirePostSheetFacts | null = null,
   check: CoinCheck | null = null,
+  quoted: QuotedRow | null = null,
 ): WireRisingPost {
   const latest = readings[readings.length - 1];
   const link = row.story_id === null ? undefined : coinsByStory.get(row.story_id);
   const coin = postCoins(link, lookup, check);
   const handle = (row.handle ?? '').trim().replace(/^@/, '');
-  const picture = pictureOf(row.media);
+  const quote = quoted === null ? null : projectQuote(quoted);
+  /* ★ The post's own picture first; with none, the quoted post's leads the card (quoted.ts). */
+  const picture = mainPicture(row.media, quote);
+  const deletedMs = toMs(row.deleted_at ?? null);
   const post: WireRisingPost = {
     id: row.item_id,
     sourceLabel: sourceLabel(row.source),
@@ -501,6 +656,8 @@ export function projectRisingPost(
     coins: coin.coins,
     runningOlder,
     ...(sheet === null ? {} : { sheet }),
+    ...(quote === null ? {} : { quote }),
+    ...(deletedMs === null ? {} : { deletedAt: deletedMs }),
   };
   assertNoInternalVocabulary(post, `$.rising[${row.item_id}]`);
   return post;
@@ -525,6 +682,21 @@ export interface RisingFrame {
    * without 0075. A member the judge has since turned down is here too: it keeps its place.
    */
   readonly members: readonly WireRisingPost[];
+  /**
+   * The posts this frame lets onto For You by the coin-first route alone (coin-first.ts): not members
+   * yet, and no other gate would have let them in. The writer records the ones it shows (0116); never
+   * sent. Absent on a frame built by hand.
+   */
+  readonly coinFirst?: ReadonlySet<string>;
+  /** The posts on this frame's For You list by the late route (late-no-coin.ts), cut or not. Absent on a frame built by hand. */
+  readonly late?: ReadonlySet<string>;
+  /**
+   * The late route's posts the cut left under the frame, not members yet: they join For You's list for
+   * good all the same (`beyondCap`), at their own place on the scroll. Absent on a frame built by hand.
+   */
+  readonly lateJoins?: readonly WireRisingPost[];
+  /** The feed members this frame found to be promotions (promotions.ts): withdrawn from the scroll by the writer. Absent on a frame built by hand. */
+  readonly promotions?: ReadonlySet<string>;
 }
 
 /** What a post's newest split crypto read said (0064): other accounts' coin talk, and the author's own. */
@@ -702,6 +874,19 @@ export function withVouchingCoin(lookup: PostLookup | undefined, address: string
 /** Whether the first coin naming a post puts it past For You's view bar (core `coinVouches`); no coin, no. */
 export const coinVouchesFor = (facts: CoinVouchRow | undefined, policy = DEFAULT_POLICY): boolean => facts !== undefined && coinVouches(facts, policy);
 
+/**
+ * ★ THE POLICY FOR YOU'S VIEWS BAR IS HELD TO (`rising.speedBar.forYouMinAgeMs`, 2026-10-20): the speed
+ * bar from its own youngest age instead of the shared `minAgeMs`. Here only, never in core: the scorer
+ * asks core's bar to decide whether a post is judged now, and a younger age there would judge more
+ * posts. A post already judged yes and on pace at 15 minutes waited for 30 on that shared number.
+ * Null, or the speed bar off: the policy as it is.
+ */
+export function forYouBarPolicy<P extends typeof DEFAULT_POLICY>(policy: P): P {
+  const s = policy.rising.speedBar;
+  if (s.forYouMinAgeMs === null || s.forYouMinAgeMs === s.minAgeMs) return policy;
+  return { ...policy, rising: { ...policy.rising, speedBar: { ...s, minAgeMs: s.forYouMinAgeMs } } };
+}
+
 /** Load, filter by the per-post score and each feed's view bar, project, and order both feeds. Writes nothing. */
 export async function buildRising(
   db: Db,
@@ -718,7 +903,16 @@ export async function buildRising(
   const sinceMs = (nowMs - policy.rising.windowMs) as Millis;
   const whyNot = new Map<string, FeedRejectionReason>();
   const heldBy = new Map<string, HeldKind>();
-  const candidates = await loadCandidates(db, sinceMs, membership?.refresh ?? [], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null);
+  /* ★ THE COIN-FIRST ROUTE's posts (coin-first.ts): loaded whatever their age, as a member is. */
+  const coinFirst = await loadCoinFirst(db, nowMs, policy, only, membership === null ? [] : [...membership.fyp]);
+  /* ★ THE LATE ROUTE's posts (late-no-coin.ts): found after the six hours, no coin running yet; loaded whatever their age and whoever found them. */
+  const late = await loadLateNoCoin(db, nowMs, policy, only);
+  /* ★ THE PICKS ON PROMOTIONS (promotions.ts): each one's coin is its original's, young or running. */
+  const ownReachOf: OwnReachOf = (source) => policy.rising.fypMinReach * (source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoReachScale : 1);
+  const promoted = promotionOn(policy) ? await loadPromotedPicks(db, nowMs, ownReachOf, policy) : NO_PROMOTED_PICKS;
+  /* ★ THE RUNNING PICKS (running-picks.ts): loaded whatever their age, and whichever route stored them; a promotion's, as its original. */
+  const running = await loadRunningPicks(db, nowMs, policy, only, promoted.byPromo);
+  const candidates = await loadCandidates(db, sinceMs, [...(membership?.refresh ?? []), ...coinFirst.records.keys(), ...late.keys(), ...running.keys()], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null, [...new Set([...late.keys(), ...running.keys()])]);
   const crypto = await loadCryptoReads(db, candidates.map((row) => row.item_id));
   const atOf = (row: RisingRow): number => toMs(row.posted_at) ?? toMs(row.first_seen_at) ?? 0;
   /* Whether each loaded post passes now; a member that no longer does is still projected for its
@@ -727,15 +921,22 @@ export async function buildRising(
   const passing = new Set<string>();
   /* Passed only through the safety net: For You's, never Popular's. */
   const netOnly = new Set<string>();
+  /* Passed only by the late route's near-the-bar yes (late-no-coin.ts `lateAnswerPolicy`): that route's alone. */
+  const nearOnly = new Set<string>();
   const rows = candidates.filter((row) => {
-    const { why, route } = postRoute(row, policyForAnswer(row.judge_id, answers), cryptoSignalFor(row, crypto.get(row.item_id), policy));
-    const inWindow = atOf(row) >= sinceMs;
+    const signal = cryptoSignalFor(row, crypto.get(row.item_id), policy);
+    const own = postRoute(row, policyForAnswer(row.judge_id, answers), signal);
+    const inWindow = atOf(row) >= sinceMs || coinFirst.records.has(row.item_id) || late.has(row.item_id) || running.has(row.item_id);
+    const near = own.route === null && late.has(row.item_id) ? postRoute(row, lateAnswerPolicy(policyForAnswer(row.judge_id, answers), policy), signal) : null;
+    const nearYes = near !== null && near.route !== null && near.route !== 'net';
+    if (nearYes && inWindow) nearOnly.add(row.item_id);
+    const { why, route } = nearYes && near !== null ? near : own;
     if (why !== 'passes' && inWindow) whyNot.set(row.item_id, why);
     const held = postHeldKind(row, policy);
     if (why !== 'passes' && held !== null && inWindow) heldBy.set(row.item_id, held);
     if (why === 'passes' && inWindow) passing.add(row.item_id);
     if (route === 'net' && inWindow) netOnly.add(row.item_id);
-    return passing.has(row.item_id) || membership?.all.has(row.item_id) === true;
+    return passing.has(row.item_id) || membership?.all.has(row.item_id) === true || running.has(row.item_id);
   });
   /* A refreshed member's readings start before the window: read from its own time. */
   const readFromMs = Math.min(sinceMs, ...rows.map(atOf)) as Millis;
@@ -759,11 +960,50 @@ export async function buildRising(
     if (listed !== undefined) lookups.set(id, listed);
   }
   const older = await loadRunningOlder(db, rows.map((row) => row.item_id));
+  /* The posts these quote (quoted.ts): the card draws each inside it. */
+  const quoted = await loadQuotedPosts(db, rows.map((row) => row.reproduction_of));
+  /* ★ ONE POST, ONE COIN (one-coin-cards.ts): only in live mode is the runner's pick read, and then
+     it is the card's coin, or Create; in shadow nothing here is read and every card is as before. */
+  const live = policy.oneCoin.mode === 'live';
+  /* ★ An original carries its promotion's coin where it has none picked of its own (promotions.ts `withCarried`). */
+  const picks: ReadonlyMap<string, CardPick> = live ? withCarried(await loadPostPicks(db, rowIds), promoted.byOriginal, rowIds) : new Map();
+  /* ★ THE PROMOTIONS (promotions.ts): a post only pointing at another account's bigger post is on neither feed, by any route. */
+  const promotions = promotionOn(policy) ? await loadPromotions(db, rowIds, ownReachOf) : new Map();
+  const pickedFacts = live ? await loadCoinFactsByAddress(db, [...new Set([...picks.values()].flatMap((p) => (p.outcome === 'picked' && p.address !== null ? [p.address] : [])))]) : new Map();
+  const pickOptions = { nowMs, sparkWindowMs, marketFreshnessMs: policy.market.readingFreshnessMs, feedFreshnessMs: policy.assets.feedFreshnessMs };
+  /* ★ THE OWNER'S "SEE N COINS" COUNTS ONLY COINS MADE AFTER THE POST (the owner, 2026-10-24: the
+     count said 5 and the list, which leaves out older same-name coins — mobile shared/coins-made.ts —
+     was empty). Launched no earlier than COIN_LEAD_MS before the post; a coin of unknown launch is
+     not counted, as the list does not show it. */
+  const launchOf = live ? await loadLaunches(db, [...new Set([...lookups.values()].flatMap((l) => ('coins' in l ? l.coins : [])))]) : new Map<string, number>();
+  const madeAfter = (row: RisingRow, coins: readonly string[]): number => {
+    const posted = toMs(row.posted_at);
+    if (posted === null) return 0;
+    return coins.filter((a) => {
+      const at = launchOf.get(a);
+      return at !== undefined && at >= posted - COIN_LEAD_MS;
+    }).length;
+  };
+  const withPick = (row: RisingRow, post: WireRisingPost, lookup: PostLookup | null): WireRisingPost => {
+    if (!live) return post;
+    const check = checks.get(row.item_id);
+    const owners = lookup !== null && 'coins' in lookup && lookup.match?.kind === 'matched' && (lookup.match.owner === true || lookup.match.story === true);
+    if (check?.none === true || owners) return post;
+    const pick = picks.get(row.item_id);
+    const f = pick?.address === null || pick?.address === undefined ? undefined : pickedFacts.get(pick.address);
+    const listed = lookup !== null && 'coins' in lookup ? { count: madeAfter(row, lookup.coins), more: false } : { count: 0, more: false };
+    const coins = liveCoinLine(post.coins, pick, f === undefined ? null : projectCoin(f, pickOptions), listed, check?.wrong ?? new Set());
+    const out: WireRisingPost = { ...post, coins, storyId: coins === post.coins ? post.storyId : null };
+    assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
+    return out;
+  };
   /* The order model: the latest applied fit, and crypto attention only when the fit weighs it. */
   const scores = new PgScoreModelRepo(db);
   const applied = await scores.latestApplied();
   const fit: ScoreFit | null = applied === null ? null : { intercept: applied.intercept, terms: applied.terms };
   const attention = fit !== null && fit.terms.some((t) => t.signal === 'attention') ? await scores.attention(rows.map((row) => row.item_id)) : new Map<string, number>();
+  /* For You's views bar only (`forYouBarPolicy`); Popular, freshness and the order model keep `policy`. */
+  const fypBar = forYouBarPolicy(policy);
   const build = (row: RisingRow) => {
     const readings = reach.get(row.item_id) ?? [];
     /* Measured counts only: a censored reading's last level is an older number, and read at a
@@ -783,11 +1023,42 @@ export async function buildRising(
       readings: views, postedAtMs: postedAt, reachScale: scale, attention: attention.get(row.item_id) ?? null,
     }, policy), fit);
     const underBar = underScoreBar(score, policy.rising.scorePassBar, row.owner_call ?? null);
+    const member = membership?.fyp.has(row.item_id) === true;
+    /* ★ THE COIN-FIRST ROUTE: the judge's own yes (never the safety net), and the pick a coin that ties it. */
+    const check = checks.get(row.item_id);
+    const pick = picks.get(row.item_id);
+    const byCoin = coinFirst.records.has(row.item_id) && coinFirstLets({
+      itemId: row.item_id,
+      postedAtMs: postedAt,
+      judgedYes: passing.has(row.item_id) && !netOnly.has(row.item_id) && !nearOnly.has(row.item_id),
+      pick: pick === undefined ? null : { outcome: pick.outcome, address: pick.address },
+      member,
+      ownerNone: check?.none === true,
+      wrong: check?.wrong ?? new Set(),
+    }, coinFirst, nowMs, policy);
+    const byViews = !underBar && (clearsReachBar('fyp', barViews, postedAt, fypBar, scale) || coinVouchesFor(vouch.get(row.item_id), policy));
+    /* ★ THE LATE ROUTE: the judge's own yes, the views bar, and no coin on the card or in the owner's word. */
+    const byLate = lateLets({
+      itemId: row.item_id,
+      judgedYes: passing.has(row.item_id) && !netOnly.has(row.item_id),
+      byViews,
+      picked: pick?.outcome === 'picked',
+      ownerCoin: calls.get(row.item_id)?.own !== null && calls.get(row.item_id)?.own !== undefined,
+    }, late);
+    /* ★ THE RUNNING PICK: the post's coin is trading now, the judge said yes once, the owner did not say no. */
+    const byRunning = runningLets(running.get(row.item_id), { ownerNotMeme: row.owner_call === 'not', ownerNone: check?.none === true, wrong: check?.wrong ?? new Set() }, nowMs, policy);
     return {
       passes: passing.has(row.item_id),
+      byCoin,
+      byLate,
+      byRunning,
+      /* Loaded by the running route alone, no lane credited it: For You's, never Popular's. */
+      runningOnly: running.has(row.item_id) && row.credited === false,
+      /* Loaded by the late route alone: For You's, never Popular's. */
+      lateOnly: late.has(row.item_id) && (row.credited === false || atOf(row) < sinceMs),
       score,
       underBar,
-      post: projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
+      post: withPick(row, projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
         views: views.map((v) => ({ atMs: v.atMs, value: v.reach })),
         counts: readings.map((x) => ({ atMs: x.atMs, value: x.rate.kind === 'measured' ? x.rate.level : firstCount(x) })),
         perMinute: (() => {
@@ -795,16 +1066,17 @@ export async function buildRising(
           return g === null ? null : Math.round(g);
         })(),
         tickersInReplies: crypto.get(row.item_id)?.othersTickers ?? null,
-      }, checks.get(row.item_id) ?? null),
+      }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup),
       sameName: postCoins(row.story_id === null ? undefined : coinsByStory.get(row.story_id), lookup, checks.get(row.item_id) ?? null).sameName,
       at: postedAt ?? toMs(row.first_seen_at) ?? 0,
-      fyp: !underBar && (clearsReachBar('fyp', barViews, postedAt, policy, scale) || coinVouchesFor(vouch.get(row.item_id), policy)),
+      fyp: byViews || byCoin || byRunning,
+      byViews,
       /* Six hours, unless still climbing fast (fyp-freshness.ts), with `rising.fypMaxAgeOn`. For
          You only: Popular keeps old posts. Ageing out is not a rejection, so it records no reason. */
       fresh: !policy.rising.fypMaxAgeOn || freshForYou(views, postedAt ?? toMs(row.first_seen_at) ?? 0, nowMs, policy, scale),
       /* ★ The six hours only stop a post JOINING For You late (the owner, 2026-10-14): a post already
          on it (feed-members.ts) stays while it is inside the window and passes. */
-      member: membership?.fyp.has(row.item_id) === true,
+      member,
       unread: barViews.every((v) => v.reach === null),
       popular: clearsReachBar('popular', barViews, postedAt, policy, scale),
     };
@@ -812,7 +1084,7 @@ export async function buildRising(
   /* One post whose own words carry a word the wire refuses (a post about a vendor, say) is left out
      of this frame on its own, printed, as a launch is in main.ts: it must never stop both feeds
      updating, which is what one such post did for five hours on 2026-10-15. */
-  const posts = rows.flatMap((row) => {
+  const built = rows.flatMap((row) => {
     try {
       return [build(row)];
     } catch (error: unknown) {
@@ -821,12 +1093,24 @@ export async function buildRising(
       return [];
     }
   });
+  /* ★ A PROMOTION IS NEVER SHOWN: taken out after every route has had its say, so none puts it back.
+     Its card is still projected for the members list below; leaving the frame records no reason. */
+  const posts = built.filter((p) => !promotions.has(p.post.id));
 
-  const fypAll = posts.filter((p) => p.passes && p.fyp && (p.fresh || p.member)).sort((a, b) => forYouOrder({ at: a.at, id: a.post.id }, { at: b.at, id: b.post.id }));
-  /* ★ No one topic fills For You (variety.ts): only who is on it changes, never the order. */
-  const fyp = policy.rising.varietyOn ? await varied(db, fypAll, rows, policy) : fypAll;
+  /* ★ FOR YOU'S JUNK BAR (junk-bar.ts, `rising.junkBar`): of the posts about to JOIN For You, the ones
+     the junk fit puts over its own held-out bar stay off. A member is never re-asked. Ageing out and
+     this bar only stop a post joining, so neither records a reason. */
+  const junk = await overJunkBar(db, posts.filter((p) => p.passes && p.fyp && (p.fresh || p.byLate) && !p.member && !p.byCoin && !p.byRunning).map((p) => p.post.id), policy);
+  /* By the views and the other gates, or by the coin-first route, which none of the six hours and the junk bar hold;
+     or by the late route, which the six hours do not hold and the junk bar does. */
+  const byGates = (p: (typeof posts)[number]): boolean => !nearOnly.has(p.post.id) && p.byViews && (p.member || (p.fresh && !junk.has(p.post.id)));
+  const byLateRoute = (p: (typeof posts)[number]): boolean => p.byLate && (p.member || !junk.has(p.post.id));
+  const fypAll = posts.filter((p) => (p.passes && (byGates(p) || p.byCoin || byLateRoute(p))) || p.byRunning).sort((a, b) => forYouOrder({ at: a.at, id: a.post.id }, { at: b.at, id: b.post.id }));
+  const coinFirstAlone = new Set(posts.filter((p) => p.passes && p.byCoin && !p.member && !byGates(p)).map((p) => p.post.id));
+  /* ★ No one topic and no one account fills For You (variety.ts): only who is on it changes, never the order. */
+  const fyp = await varied(db, fypAll, rows, policy);
   const views = (p: WireRisingPost): number | null => p.reach.v;
-  const popular = posts.filter((p) => p.passes && p.popular && !netOnly.has(p.post.id)).sort((a, b) => {
+  const popular = posts.filter((p) => p.passes && p.popular && !netOnly.has(p.post.id) && !nearOnly.has(p.post.id) && !p.lateOnly && !p.runningOnly).sort((a, b) => {
     const va = views(a.post);
     const vb = views(b.post);
     if (va === null || vb === null) return va === null ? (vb === null ? b.at - a.at : 1) : -1;
@@ -835,7 +1119,10 @@ export async function buildRising(
   const cap = (list: typeof posts) => list.slice(0, policy.rising.maxRows).map((p) => p.post);
   for (const p of posts) if (p.passes && !p.fyp) whyNot.set(p.post.id, p.underBar ? 'under_score_bar' : p.unread ? 'reach_unread' : 'under_reach_bar');
   const shown = { fyp: cap(fyp), popular: cap(popular) };
-  const ids = new Set([...shown.fyp, ...shown.popular].map((p) => p.id));
+  /* ★ The late route's posts under the cut join For You's list all the same (late-no-coin.ts `beyondCap`). */
+  const lateIds = new Set(posts.filter((p) => p.passes && byLateRoute(p)).map((p) => p.post.id));
+  const lateJoins = beyondCap(fyp.map((p) => p.post), policy.rising.maxRows, lateIds, membership?.fyp ?? new Set());
+  const ids = new Set([...shown.fyp, ...shown.popular, ...lateJoins].map((p) => p.id));
   const sameName: Map<string, readonly string[]> = new Map(posts.filter((p) => ids.has(p.post.id) && p.sameName.length > 0).map((p) => [p.post.id, p.sameName] as const));
   const sameNameEvidence = new Map<string, ReadonlyMap<string, WireCoinEvidence>>();
   const evidenceOf = (id: string): void => {
@@ -843,29 +1130,44 @@ export async function buildRising(
     if (l !== undefined && 'coins' in l && l.match?.kind === 'unsure') sameNameEvidence.set(id, l.match.evidence);
     if (l !== undefined && 'coins' in l && l.match?.kind === 'matched') sameNameEvidence.set(id, new Map([[l.match.coin.address, l.match.evidence]]));
   };
-  const members = posts.filter((p) => membership?.all.has(p.post.id) === true).map((p) => p.post);
+  const members = built.filter((p) => membership?.all.has(p.post.id) === true).map((p) => p.post);
   /* A member's list of same-named coins is kept with its card, so See N coins opens on an old card too. */
   for (const p of posts) if (!ids.has(p.post.id) && membership?.all.has(p.post.id) === true && p.sameName.length > 0) sameName.set(p.post.id, p.sameName);
   for (const id of sameName.keys()) evidenceOf(id);
-  return { ...shown, whyNot, heldBy, sameName, sameNameEvidence, members };
+  /* The members that are promotions: withdrawn from the scroll too (feed-members.ts), so none stays on screen. */
+  const promotionMembers = new Set([...promotions.keys()].filter((id) => membership?.all.has(id) === true));
+  return { ...shown, whyNot, heldBy, sameName, sameNameEvidence, members, coinFirst: coinFirstAlone, late: lateIds, lateJoins, promotions: promotionMembers };
 }
 
 /**
- * For You's posts with no topic over its share (variety.ts), in the order given. The topic facts are
- * read for these posts alone: the story and the judge's name from the loaded rows, the namer's guess
- * and the meaning vectors from `internal`.
+ * For You's posts with no topic and no account over its share (variety.ts), in the order given. The
+ * topic facts are read for these posts alone: the story and the judge's name from the loaded rows,
+ * the namer's guess and the meaning vectors from `internal`; the account from the loaded rows. With
+ * both rules off the list comes back as given, and the topic reads are made only with the topic rule on.
  */
 export async function varied<P extends { readonly at: number; readonly post: WireRisingPost }>(db: Db, list: readonly P[], rows: readonly RisingRow[], policy: typeof DEFAULT_POLICY): Promise<P[]> {
   const ids = list.map((p) => p.post.id);
-  const { guesses, alike } = await loadTopicLinks(db, ids, policy.rising.varietySameMeaning);
   const byId = new Map(rows.map((row) => [row.item_id, row] as const));
-  const facts = new Map(ids.map((id) => {
-    const row = byId.get(id);
-    return [id, { storyId: row?.story_id ?? null, name: row?.proposed_name ?? guesses.get(id) ?? null }] as const;
-  }));
-  const topics = topicsOf(ids, facts, alike);
+  const rules: ShareRule[] = [];
+  if (policy.rising.varietyOn) {
+    const { guesses, alike } = await loadTopicLinks(db, ids, policy.rising.varietySameMeaning, policy.group.image.postSpace);
+    const facts = new Map(ids.map((id) => {
+      const row = byId.get(id);
+      return [id, { storyId: row?.story_id ?? null, name: row?.proposed_name ?? guesses.get(id) ?? null }] as const;
+    }));
+    rules.push({ groupOf: topicsOf(ids, facts, alike), perWindow: policy.rising.varietyPerWindow, window: policy.rising.varietyWindow });
+  }
+  if (policy.rising.authorShare.on) {
+    /* A post whose row was not loaded has no known account and is its own group. */
+    const accounts = new Map(ids.flatMap((id) => {
+      const row = byId.get(id);
+      return row === undefined ? [] : [[id, accountKey(row.source, row.source_author_id)] as const];
+    }));
+    rules.push({ groupOf: accounts, perWindow: policy.rising.authorShare.perWindow, window: policy.rising.authorShare.window });
+  }
+  if (rules.length === 0) return [...list];
   const cards = list.map((p) => ({ id: p.post.id, views: p.post.reach.v, at: p.at, p }));
-  return withVariety(cards, topics, policy.rising.varietyPerWindow, policy.rising.varietyWindow).map((c) => c.p);
+  return withVariety(cards, rules).map((c) => c.p);
 }
 
 /**
@@ -1042,11 +1344,12 @@ export async function withNewerCards(db: Db, frame: RisingFrame, began: QuickCur
   if (!touched) return { frame, deferred: [] };
   const sinceMs = (nowMs - policy.rising.windowMs) as Millis;
   const ids = [...new Set([...frame.fyp.map((p) => p.id), ...committed.map((p) => p.id)])];
-  const rows = await loadCandidates(db, sinceMs, ids, ids);
+  /* Uncredited too: a late post (late-no-coin.ts) has no lane's credit and must still be found here. */
+  const rows = await loadCandidates(db, sinceMs, ids, ids, null, ids);
   const rowAt = new Map(rows.map((r) => [r.item_id, new Date(r.posted_at ?? r.first_seen_at).getTime()] as const));
   const at = (p: WireRisingPost): number => rowAt.get(p.id) ?? p.postedAt.at ?? 0;
   const cards = mergeForYou(frame.fyp, changed, committed, at).map((post) => ({ at: at(post), post }));
-  const fyp = (policy.rising.varietyOn ? await varied(db, cards, rows, policy) : cards).slice(0, policy.rising.maxRows).map((c) => c.post);
+  const fyp = (await varied(db, cards, rows, policy)).slice(0, policy.rising.maxRows).map((c) => c.post);
   const deferred = committed.map((p) => p.id);
   const sameName = new Map([...frame.sameName].filter(([id]) => !deferred.includes(id)));
   return { frame: { ...frame, fyp, sameName }, deferred };
@@ -1101,8 +1404,11 @@ export async function projectRisingFeeds(
   /* A post the quick frame placed since this frame began keeps the list the quick frame wrote: its card's count is that list's length. */
   await writeSameNameCoins(db, 'post', frame.sameName, frame.sameNameEvidence, [...unrefreshed, ...deferred]);
   /* Each shown post's name ideas for Create (0058), with the feeds they belong to. */
-  await writeNameIdeas(db, await loadNameIdeas(db, [...new Set([...frame.fyp, ...frame.popular].map((p) => p.id))]));
+  await writeNameIdeas(db, await loadNameIdeas(db, [...new Set([...frame.fyp, ...frame.popular, ...(frame.lateJoins ?? [])].map((p) => p.id))]));
   const written = (await writeRising(db, 'fyp', frame.fyp)) + (await writeRising(db, 'popular', frame.popular));
-  if (membership !== null) await writeMembership(db, nowMs, frame, frame.members, membership.refresh);
+  /* The late route's posts under the cut join For You's list beside the frame's own (late-no-coin.ts). */
+  if (membership !== null) await writeMembership(db, nowMs, { fyp: [...frame.fyp, ...(frame.lateJoins ?? [])], popular: frame.popular }, frame.members, membership.refresh, [...(frame.promotions ?? [])]);
+  /* The posts shown by the coin-first route alone: recorded once, so each joins by it once (0116). */
+  await recordAdmitted(db, frame.fyp.filter((p) => frame.coinFirst?.has(p.id) === true).map((p) => p.id), nowMs);
   return written;
 }

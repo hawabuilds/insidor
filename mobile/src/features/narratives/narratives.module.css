@@ -1,37 +1,29 @@
-/* The Narratives tab in the owner's design values of 2026-10-17: page #0B0B0E, cards #111116 with
-   a 1px #1F1E26 border, the chosen chip #241A3A with #E4D6FF text, labels #8B8794, gains #2FD47A,
-   purple #9945FF only for Buy. */
+/* The Narratives tab, on the app's tokens (tokens.css): the owner's design values of 2026-10-17
+   (cards on a hairline, labels grey, gains green, purple only for Buy) now drawn with the approved
+   system's names, so this tab and For You are the same card, the same greys and the same chips
+   rather than two near-identical palettes (#111116 here, #131317 there). */
 
 .screen {
   min-height: 100vh;
-  background: #0b0b0e;
-  color: #f4eeff;
+  background: var(--bg);
+  color: var(--text-1);
   padding-bottom: calc(var(--tabbar-space) + 8px);
 }
 
+/* The title row is the shared one (shared/ui/screen-header.module.css): its place and the title's face are
+   set there, the same as every tab. Here only "Live" at its right end. */
 .header {
-  display: flex;
-  align-items: flex-end;
   justify-content: space-between;
-  padding: calc(var(--safe-top) + 40px) var(--gutter) 0;
 }
 
 .live {
-  padding-bottom: 6px;
-  color: #8b8794;
-  font-size: 14px;
-}
-
-.header h1 {
-  margin: 0;
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  color: var(--text-2);
+  font-size: var(--type-body);
 }
 
 .empty {
   padding: 24px var(--gutter);
-  color: #8b8794;
+  color: var(--text-2);
 }
 
 /* A list's next 20: loaded as it comes into view, or on a tap. */
@@ -40,11 +32,11 @@
   margin: 12px auto 0;
   height: 36px;
   padding: 0 16px;
-  border: 1px solid #1f1e26;
+  border: 1px solid var(--hairline);
   border-radius: 999px;
-  background: #111116;
-  color: #e4d6ff;
-  font-size: 14px;
+  background: var(--card);
+  color: var(--text-1);
+  font-size: var(--type-body);
   font-weight: 600;
 }
 
@@ -58,9 +50,9 @@
 .card {
   display: block;
   padding: 14px;
-  border: 1px solid #1f1e26;
-  border-radius: 18px;
-  background: #111116;
+  border: 1px solid var(--card-line);
+  border-radius: var(--r-card);
+  background: var(--card);
   cursor: pointer;
 }
 
@@ -81,15 +73,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 16px;
-  font-weight: 700;
+  font-size: var(--type-section);
+  font-weight: var(--type-section-weight);
 }
 
 .sub {
   display: flex;
   gap: 8px;
   margin-top: 3px;
-  color: #8b8794;
+  color: var(--text-2);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -99,7 +91,7 @@
   flex: none;
   width: 18px;
   margin-right: -4px;
-  color: #8b8794;
+  color: var(--text-2);
   font-size: 15px;
   font-weight: 700;
   text-align: center;
@@ -111,32 +103,32 @@
   flex: none;
   flex-direction: column;
   align-items: flex-end;
-  color: #8b8794;
+  color: var(--text-2);
   font-size: 12px;
 }
 
 .gain b {
-  font-size: 16px;
+  font-size: var(--type-body);
 }
 
 .views {
-  color: #fff;
+  color: var(--text-1);
 }
 
 /* Trending's line under the title, For You's words: green when it is speeding up. */
 .speed {
   display: block;
   margin-top: 3px;
-  color: #8b8794;
-  font-size: 12.5px;
+  color: var(--text-2);
+  font-size: 13px;
 }
 
 .dash {
-  color: #8b8794;
+  color: var(--text-2);
 }
 
 .up {
-  color: #2fd47a;
+  color: var(--up);
 }
 
 .down {
@@ -148,9 +140,8 @@
   align-items: center;
   gap: 8px;
   min-height: 36px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid #1f1e26;
+  /* Apart from the story above by space, not a rule: the same as a For You card's foot. */
+  margin-top: 14px;
 }
 
 .ticker {
@@ -163,14 +154,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #8b8794;
+  color: var(--text-2);
   font-size: 13px;
 }
 
 .coinNone {
   flex: 1;
-  color: #8b8794;
-  font-size: 14px;
+  color: var(--text-2);
+  font-size: var(--type-body);
 }
 
 .buy,
@@ -185,11 +176,132 @@
 }
 
 .buy {
-  background: #9945ff;
+  background: var(--brand);
   color: #fff;
 }
 
+/* "See N coins" left of Create: a quiet word, as the narrative page's "All N coins". */
+.seeCoins {
+  flex: none;
+  height: 34px;
+  padding: 0 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .create {
-  background: #16151b;
-  color: #f4eeff;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--text-1);
+}
+
+/* "Twitter World War" (WorldWar.tsx): the fights on the umbrella card, and its sheet's sections and rows. */
+.warFight {
+  display: flex;
+  gap: 8px;
+  margin-top: 3px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.warFight b {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.warThumbs {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.warNote {
+  margin: 0 0 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.warSection + .warSection {
+  margin-top: 8px;
+}
+
+.warName {
+  margin: 12px 0 4px;
+  color: var(--text-2);
+  font-size: var(--type-caption);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.warRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 0;
+  color: var(--text-2);
+  text-align: left;
+}
+
+.warRow + .warRow {
+  border-top: 1px solid var(--hairline);
+}
+
+.warRowTitle {
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: var(--type-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The Twitter World War's coin (WorldWar.tsx): the coin line's logo, ticker and cap as one link to its chart. */
+.warCoin {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* "Coin for Twitter World War", the owner's paste-and-save row at the foot of the sheet. */
+.warEdit {
+  display: flex;
+  gap: 8px;
+}
+
+.warInput {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--input);
+  color: var(--text-1);
+  font-size: var(--type-body);
+}
+
+.warSave,
+.warOff {
+  flex: none;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  color: var(--text-1);
+  font-size: var(--type-body);
+  font-weight: 600;
+}
+
+.warOff {
+  margin-top: 8px;
 }

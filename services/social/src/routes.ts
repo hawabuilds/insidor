@@ -4,9 +4,10 @@
  * database (e2e/src/social.test.ts) and stand-ins for the sign-in provider and the chain.
  *
  *   GET    /me                         my profile and standing (signed in)
- *   POST   /me                         bring my profile up to date from my sign-in
- *   PUT    /me { bio } or { tradesPublic }   my bio, or "Show my trades to followers"
- *   GET    /profile/:key               by handle or id: profile, rank card, counts, recent comments
+ *   POST   /me { pictureUrl? }         bring my profile up to date from my sign-in (and my X picture, xPictureOf)
+ *   PUT    /me { name?, bio? } or { tradesPublic }   my name and bio (Edit profile), or "Show my trades to followers"
+ *   POST   /me/picture, /me/banner { image }   my own picture or banner (profile-media.ts); DELETE to clear
+ *   GET    /profile/:key               by handle or id: profile, rank card, counts, mutual followers, recent comments
  *   GET    /profile/:key/followers     and /following
  *   POST   /follow/:userId             DELETE the same to unfollow
  *   GET    /comments?subject=          a narrative's, a coin's or a post's comments, threaded
@@ -16,6 +17,9 @@
  *   GET    /leaderboard                this season's standings
  *   GET    /feed, /feed/people          the people you follow's trades and comments, People to follow (activity.ts)
  *   GET    /me/owner, /owner/…         the owner's calls on posts, coin matches and names (owner.ts)
+ *   GET    /access, /invites/…, POST /waitlist, /owner/invites   invite-only access (invites.ts)
+ *   GET    /onboarding, /username/:name, PUT /username, POST /onboarding/done   sign-up (onboarding.ts)
+ *   POST   /onboarding/picture { image }   my photo, into our storage (picture.ts)
  *   GET    /missed, POST /missed       the owner's missed posts (missed.ts; the owner only)
  *   POST   /post/:id/reading          a post sheet was opened: ask for a fresh view reading (reading-ask.ts)
  *
@@ -39,16 +43,20 @@
  * picture) so the alert row shows their face and a follow can be followed back.
  */
 
-import { DEFAULT_POLICY, type OwnerPolicy, type SocialPolicy } from '@insidor/contracts/policy.ts';
+import { DEFAULT_POLICY, type InvitePolicy, type OwnerPolicy, type SocialPolicy } from '@insidor/contracts/policy.ts';
 import type { IdentityCheck, Person } from '@insidor/contracts/ports/people.ts';
 import { boughtEarly, earnsRep, nextRank, rankFor, rankedUp, seasonOf, standings, votePoints, type RankId, type Standing } from '@insidor/core';
 
 import { activityRoute } from './activity.ts';
 import { json, type Reply, type Request } from './http.ts';
 import { missedRoute } from './missed.ts';
+import { mediaRoute, typedName, type MediaStore } from './profile-media.ts';
 import { askForReading } from './reading-ask.ts';
 import type { CoinCheck } from './coin-check.ts';
-import { ownerRoute } from './owner.ts';
+import { inviteRoute, ownerInvitesRoute } from './invites.ts';
+import { onboardingRoute } from './onboarding.ts';
+import { pictureRoute, type PhotoStore } from './picture.ts';
+import { ownerRefOf, ownerRoute } from './owner.ts';
 import { blockedWord, cleanBody, parseSubject, proofLinkOf, type Subject } from './rules.ts';
 
 export interface Db {
@@ -74,8 +82,14 @@ export interface SocialDeps {
   readonly policy: SocialPolicy;
   /** Who the owner is (policy `owner`). Absent: nobody is, and every /owner route refuses. */
   readonly owner?: OwnerPolicy;
+  /** Invite-only access (policy `invites`); absent, the defaults. */
+  readonly invites?: InvitePolicy;
   /** The owner's pasted-address check (coin-check.ts); absent, it answers "not set up". */
   readonly coinCheck?: CoinCheck;
+  /** Where sign-up photos are kept (picture.ts); absent or null, photos can't be saved and the route says so. */
+  readonly photos?: PhotoStore | null;
+  /** Where uploaded pictures and banners go (profile-media.ts); absent or null, uploads say they are not set up. */
+  readonly media?: MediaStore;
   readonly now: () => number;
   readonly pace: (client: string, now: number) => boolean;
 }
@@ -129,23 +143,50 @@ interface ProfileRow {
   handle: string | null;
   name: string | null;
   pictureUrl: string | null;
+  /** Their own uploaded picture (0124), tried before `pictureUrl`; null when none. */
+  pictureFile: string | null;
+  bannerFile: string | null;
+  /** Their X handle from an X sign-in (0125); null for an email or Google member. */
+  xHandle: string | null;
   bio: string;
   wallet: string | null;
   tradesPublic: boolean;
 }
 
-const PROFILE_COLS = `user_id as "userId", handle, name, picture_url as "pictureUrl", bio, wallet, trades_public as "tradesPublic"`;
+/* The name they typed in Edit profile wins over the sign-in's (0124); the sign-in rewrites `name` only. */
+const PROFILE_COLS = `user_id as "userId", handle, coalesce(display_name, name) as name, picture_url as "pictureUrl", picture_file as "pictureFile", banner_file as "bannerFile", x_handle as "xHandle", bio, wallet, trades_public as "tradesPublic"`;
+/** A person as a list shows them: with their own picture first when they uploaded one. */
+const personOf = (r: ProfileRow) => ({ userId: r.userId, handle: r.handle, name: r.name, pictureUrl: r.pictureUrl, pictureFile: r.pictureFile });
+/** How many of the people you follow who follow them are pictured on their profile. */
+const MUTUALS_SHOWN = 3;
 
-/** The profile row brought up to date from a signed sign-in. A handle someone else held moves to its new owner. */
+/**
+ * The profile row brought up to date from a signed sign-in. An X handle someone else held as a copy
+ * of their X handle moves to its new owner, as X moved it. A username a member CHOSE at sign-up
+ * (handle_chosen_at, 0123) is theirs: the sign-in never overwrites it, and an X handle that matches
+ * someone else's chosen name is simply not copied. A picture chosen at sign-up is kept the same way.
+ */
+/** An X handle as X allows it (0125's check), or null: anything else is not saved rather than failing the sign-in. */
+const xHandleOf = (h: string | null): string | null => {
+  const bare = h?.replace(/^@/, '') ?? null;
+  return bare !== null && /^[A-Za-z0-9_]{1,15}$/.test(bare) ? bare : null;
+};
+
 export async function syncProfile(db: Db, p: Person): Promise<void> {
   const handle = p.handle?.toLowerCase() ?? null;
   const wallet = p.wallets.find((w) => w.kind === 'embedded')?.address ?? null;
-  if (handle !== null) await db.query('update people.profile set handle = null where handle = $1 and user_id <> $2', [handle, p.userId]);
+  if (handle !== null) await db.query('update people.profile set handle = null where handle = $1 and user_id <> $2 and handle_chosen_at is null', [handle, p.userId]);
   await db.query(
-    `insert into people.profile (user_id, handle, name, picture_url, wallet) values ($1, $2, $3, $4, $5)
-     on conflict (user_id) do update set handle = excluded.handle, name = excluded.name, picture_url = excluded.picture_url,
-       wallet = coalesce(excluded.wallet, people.profile.wallet), updated_at = now()`,
-    [p.userId, handle, p.name, p.pictureUrl, wallet],
+    `insert into people.profile (user_id, handle, name, picture_url, wallet, x_handle)
+     values ($1, case when exists (select 1 from people.profile o where o.handle = $2 and o.user_id <> $1) then null else $2 end, $3, $4, $5, $6)
+     on conflict (user_id) do update set
+       handle = case when people.profile.handle_chosen_at is not null then people.profile.handle else excluded.handle end,
+       name = excluded.name,
+       picture_url = case when people.profile.picture_chosen_at is not null then people.profile.picture_url else coalesce(excluded.picture_url, people.profile.picture_url) end,
+       wallet = coalesce(excluded.wallet, people.profile.wallet),
+       x_handle = coalesce(excluded.x_handle, people.profile.x_handle), updated_at = now()`,
+    /* The X handle as X spells it, only from a signed X identity: what the X button links to (0125). */
+    [p.userId, handle, p.name, p.pictureUrl, wallet, xHandleOf(p.handle)],
   );
 }
 
@@ -162,6 +203,21 @@ async function signedIn(req: Request, deps: SocialDeps): Promise<Person | null> 
     synced.set(person.userId, deps.now());
   }
   return person;
+}
+
+/**
+ * A profile picture the app sent for its own signed-in person: kept only when it is X's own picture
+ * host, so the one thing a request may say about itself can only ever be an X avatar, on the
+ * sender's own profile. Anything else is null and the profile keeps what it had.
+ */
+export function xPictureOf(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > 500) return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/profile_images/') ? u.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 async function profileBy(db: Db, key: string): Promise<ProfileRow | null> {
@@ -191,11 +247,27 @@ async function card(deps: SocialDeps, p: ProfileRow, viewer: string | null) {
             exists (select 1 from people.follow where follower_id = $1 and followee_id = $2) as "followsMe"`,
     [p.userId, viewer ?? ''],
   );
+  /* "Followed by @a and 4 others": people the viewer follows who follow them. Not on your own profile. */
+  let mutuals: { count: number; people: ReturnType<typeof personOf>[] } | null = null;
+  if (viewer !== null && viewer !== p.userId) {
+    const rows = await deps.db.query<ProfileRow & { total: number }>(
+      `select ${PROFILE_COLS}, count(*) over ()::int as total from people.profile
+        where user_id in (select a.followee_id from people.follow a join people.follow b on b.follower_id = a.followee_id
+                           where a.follower_id = $1 and b.followee_id = $2)
+        order by handle nulls last limit $3`,
+      [viewer, p.userId, MUTUALS_SHOWN],
+    );
+    mutuals = { count: rows[0]?.total ?? 0, people: rows.map(personOf) };
+  }
   return {
     userId: p.userId,
     handle: p.handle,
     name: p.name,
     pictureUrl: p.pictureUrl,
+    pictureFile: p.pictureFile,
+    bannerFile: p.bannerFile,
+    /* Their X account, for the X button: only an X sign-in has one (0125), never the chosen username. */
+    xHandle: p.xHandle,
     bio: p.bio,
     /* Trador's visibleWallet: a private portfolio hides the wallet too, since the address is the
        whole portfolio to anyone with an explorer. Its owner always sees their own. */
@@ -213,6 +285,7 @@ async function card(deps: SocialDeps, p: ProfileRow, viewer: string | null) {
     isMe: viewer === p.userId,
     /* Their own switch, shown only to them: whether anyone else has it on is not ours to list. */
     tradesPublic: viewer === p.userId ? p.tradesPublic : null,
+    mutuals,
   };
 }
 
@@ -262,7 +335,7 @@ const COMMENT_SELECT = `
          c.created_at as at, c.subject_kind || ':' || c.subject_id as subject,
          (select count(*)::int from people.comment_like l where l.comment_id = c.comment_id) as likes,
          exists (select 1 from people.comment_like l where l.comment_id = c.comment_id and l.voter_id = $2) as "likedByMe",
-         p.user_id as "authorId", p.handle, p.name, p.picture_url as "pictureUrl"
+         p.user_id as "authorId", p.handle, coalesce(p.display_name, p.name) as name, p.picture_url as "pictureUrl"
     from people.comment c join people.profile p on p.user_id = c.author_id
    where c.hidden_at is null
      and not exists (select 1 from people.comment_hide h where h.comment_id = c.comment_id and h.user_id = $2)`;
@@ -319,6 +392,19 @@ export async function handle(req: Request, deps: SocialDeps): Promise<Reply> {
 
   const me = await signedIn(req, deps);
 
+  /* Invite-only access (invites.ts); the owner's numbers and controls are behind the same owner check as every /owner route. */
+  const invites = { db: deps.db, invites: deps.invites ?? DEFAULT_POLICY.invites, ...(deps.owner === undefined ? {} : { owner: deps.owner }) };
+  if (head === 'owner' && id === 'invites' && seg.length === 2) {
+    if (me === null) return SIGN_IN;
+    const ref = ownerRefOf(me, deps.owner);
+    return ref === null ? bad('Only the owner can do this.', 403) : ownerInvitesRoute(m, req.body, ref, invites);
+  }
+  const invited = await inviteRoute(m, seg, req.body, me, invites);
+  if (invited !== null) return invited;
+  if (head === 'onboarding' && id === 'picture' && seg.length === 2) return pictureRoute(m, req.body, me, { db: deps.db, photos: deps.photos ?? null });
+  const onboarded = await onboardingRoute(m, seg, req.body, me, invites);
+  if (onboarded !== null) return onboarded;
+
   const owned = await ownerRoute({ method: m, seg, query: url.searchParams, body: req.body }, me, deps);
   if (owned !== null) return owned;
   const activity = await activityRoute(m, seg, url.searchParams, me, deps, async (ids) => {
@@ -328,19 +414,35 @@ export async function handle(req: Request, deps: SocialDeps): Promise<Reply> {
   if (activity !== null) return activity;
   if (head === 'missed' && seg.length === 1) return missedRoute(m, req.body, me, { db: deps.db, owner: deps.owner, learning: DEFAULT_POLICY.learning, ...(deps.coinCheck === undefined ? {} : { coinCheck: deps.coinCheck }) });
 
+  if (head === 'me' && (id === 'picture' || id === 'banner') && seg.length === 2) {
+    if (me === null) return SIGN_IN;
+    return mediaRoute(m, id, req.body, me.userId, { db: deps.db, media: deps.media ?? null });
+  }
+
   if (head === 'me' && seg.length === 1) {
     if (me === null) return SIGN_IN;
     if (m === 'POST') {
       await syncProfile(deps.db, me);
       synced.set(me.userId, deps.now());
+      /* Their own X picture, as the sign-in window showed it to the app, when the signed token
+         carried none (see xPictureOf): every @handle on screen is drawn with its picture. */
+      const sent = me.pictureUrl === null ? xPictureOf((req.body as { pictureUrl?: unknown } | null)?.pictureUrl) : null;
+      if (sent !== null) await deps.db.query('update people.profile set picture_url = $2, updated_at = now() where user_id = $1 and picture_chosen_at is null', [me.userId, sent]);
     }
     if (m === 'PUT' && typeof (req.body as { tradesPublic?: unknown } | null)?.tradesPublic === 'boolean') {
       await deps.db.query('update people.profile set trades_public = $2, updated_at = now() where user_id = $1', [me.userId, (req.body as { tradesPublic: boolean }).tradesPublic]);
     } else if (m === 'PUT') {
-      const bio = typeof (req.body as { bio?: unknown } | null)?.bio === 'string' ? ((req.body as { bio: string }).bio).trim() : null;
-      if (bio === null || bio.length > P.maxBioChars) return bad(`A bio is up to ${P.maxBioChars} characters.`);
-      if (blockedWord(bio)) return bad("That bio uses a word that isn't allowed here.");
-      await deps.db.query('update people.profile set bio = $2, updated_at = now() where user_id = $1', [me.userId, bio]);
+      const b = (req.body ?? {}) as { bio?: unknown; name?: unknown };
+      if (b.bio === undefined && b.name === undefined) return bad('Nothing to save.');
+      /* Both are checked before either is written, so a refused name does not half-save the sheet. */
+      const bio = b.bio === undefined ? undefined : typeof b.bio === 'string' ? b.bio.trim() : null;
+      if (bio === null || (bio !== undefined && bio.length > P.maxBioChars)) return bad(`A bio is up to ${P.maxBioChars} characters.`);
+      if (bio !== undefined && blockedWord(bio)) return bad("That bio uses a word that isn't allowed here.");
+      const name = b.name === undefined ? undefined : typedName(b.name);
+      if (name === null) return bad('A name is up to 50 characters.');
+      if (name?.name != null && blockedWord(name.name)) return bad("That name uses a word that isn't allowed here.");
+      if (bio !== undefined) await deps.db.query('update people.profile set bio = $2, updated_at = now() where user_id = $1', [me.userId, bio]);
+      if (name !== undefined) await deps.db.query('update people.profile set display_name = $2, updated_at = now() where user_id = $1', [me.userId, name.name]);
     }
     if (m !== 'GET' && m !== 'POST' && m !== 'PUT') return bad('method not allowed', 405);
     const p = await profileBy(deps.db, me.userId);
@@ -358,7 +460,7 @@ export async function handle(req: Request, deps: SocialDeps): Promise<Reply> {
         [p.userId],
       );
       const { map } = await seasonStandings(deps, seasonNow(deps.now(), P).id);
-      return json(200, { people: rows.map((r) => ({ userId: r.userId, handle: r.handle, name: r.name, pictureUrl: r.pictureUrl, rank: rankFor(standingOf(map, r.userId), P) })) });
+      return json(200, { people: rows.map((r) => ({ ...personOf(r), rank: rankFor(standingOf(map, r.userId), P) })) });
     }
     const comments = await deps.db.query<CommentRow>(`${COMMENT_SELECT} and c.author_id = $1 order by c.created_at desc limit 30`, [p.userId, me?.userId ?? '']);
     return json(200, { profile: await card(deps, p, me?.userId ?? null), comments: await shaped(deps, comments, me?.userId ?? null) });

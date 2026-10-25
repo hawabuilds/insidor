@@ -8,12 +8,13 @@
  * test rather than a sentence in a vendor file.
  */
 
-import type { Author, Counter, CounterSet, Fingerprint, Item, MediaRef, Millis } from '@insidor/contracts';
+import type { Author, Counter, CounterSet, Fingerprint, Item, ItemId, MediaRef, Millis, ReproducedPost } from '@insidor/contracts';
 import { authorKey, itemId } from '@insidor/contracts/ids.ts';
 import { arr, cashtagKey, dateToMillis, hashtagKey, num, rec, shingles, str } from '@insidor/vendor-kit';
 import type { Rec } from '@insidor/vendor-kit';
 
 import { FIDELITY, SOURCE } from './capabilities.ts';
+import { parseLink } from './post-time.ts';
 
 /* ── counters ─────────────────────────────────────────────────────────── */
 
@@ -121,6 +122,62 @@ function fingerprints(r: Rec, text: string): readonly Fingerprint[] {
   return out;
 }
 
+/* ── links to other posts ─────────────────────────────────────────────── */
+
+/**
+ * The posts this post's own links name, from the vendor's link entities: the text carries each link
+ * shortened, and only the expanded form says it is a post on this source. A post linking another
+ * this way points at it as a quote does (a coin's launcher explaining someone else's viral post),
+ * and nothing else in the payload records it. Its own id is dropped (a link to its own video), and
+ * repeats are kept once, in the order they appear. Undefined when the payload has no link entities
+ * at all: the vendor did not say, which is not "links nothing".
+ */
+function refersTo(r: Rec, ownId: string): readonly ItemId[] | undefined {
+  const ents = r.entities;
+  if (ents === null || ents === undefined || typeof ents !== 'object') return undefined;
+  const out: ItemId[] = [];
+  for (const u of arr(rec(ents).urls)) {
+    const expanded = str(rec(u).expanded_url);
+    const parsed = expanded === null ? null : parseLink(expanded);
+    if (parsed?.kind !== 'post' || parsed.sourceItemId === ownId) continue;
+    const id = itemId(SOURCE, parsed.sourceItemId);
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/* ── the quoted post, as the payload carried it ───────────────────────── */
+
+/**
+ * The quoted post the vendor nests whole inside a quote post (`quoted_tweet`): the same object a
+ * search returns, so it is read by the same two functions, at no extra call. Null when the vendor
+ * sent only the id, or a post with no account or nothing to show (a deleted or withheld post comes
+ * back that way): a quote with nothing in it is not a quote to draw. The nested post's own quote is
+ * dropped: the card shows one level, as the source does.
+ */
+export function reproducedPost(raw: unknown, at: Millis): ReproducedPost | null {
+  const q = rec(raw);
+  if ((str(q.id) ?? str(q.id_str)) === null) return null;
+  const author = toAuthor(q, at);
+  if (author === null) return null;
+  const item = toItem({ ...q, quoted_tweet: undefined }, at);
+  if (item.text.trim() === '' && item.media.length === 0) return null;
+  return {
+    itemId: item.itemId,
+    source: item.source,
+    sourceItemId: item.sourceItemId,
+    authorKey: item.authorKey,
+    authorHandle: author.handle,
+    authorName: author.displayName ?? null,
+    authorPictureUri: author.pictureUri ?? null,
+    postedAt: item.postedAt,
+    lang: item.lang,
+    text: item.text,
+    media: item.media,
+    readAt: at,
+  };
+}
+
 /* ── the translation ──────────────────────────────────────────────────── */
 
 /**
@@ -168,6 +225,16 @@ export function toItem(raw: unknown, at: Millis): Item {
     reproductionOf: (() => {
       const src = str(rec(r.quoted_tweet).id) ?? str(r.quoted_status_id_str);
       return src === null ? null : itemId(SOURCE, src);
+    })(),
+
+    ...(() => {
+      const refs = refersTo(r, id);
+      return refs === undefined ? {} : { refersTo: refs };
+    })(),
+
+    ...(() => {
+      const quoted = reproducedPost(r.quoted_tweet, at);
+      return quoted === null ? {} : { reproducedPost: quoted };
     })(),
 
     // This source has no reusable format object — no shared sound, no template

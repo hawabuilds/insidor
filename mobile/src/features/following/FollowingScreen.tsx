@@ -46,7 +46,9 @@ import { RankTag } from '../people/RankBadge.tsx';
 import { Avatar } from '../portfolio/Avatar.tsx';
 import { coinHref, coinLabel, nameOf, peopleFacts, profileHref, siteOf, tradeDetail, whereOf } from './lines.ts';
 import { usePeopleFeed } from './list.ts';
+import { ScreenHeader, ScreenTitle } from '../../shared/ui/ScreenHeader.tsx';
 import styles from './following.module.css';
+import { Nums } from '../../shared/ui/Num.tsx';
 
 const TABS: readonly { readonly key: FeedTab; readonly label: string }[] = [
   { key: 'following', label: 'Following' },
@@ -83,13 +85,13 @@ export function FollowingScreen({ unread, onRefreshed }: { unread: number; onRef
       <PullIndicator pull={pull} refreshing={refreshing} />
       <section className={alerts['page']} style={pullStyle(pull)}>
         <header className={alerts['sticky']}>
-          <div className={styles['titleRow']}>
-            <h1 className={styles['title']}>Feed</h1>
+          <ScreenHeader className={styles['titleRow']}>
+            <ScreenTitle>Feed</ScreenTitle>
             <a className={styles['bell']} href={hrefFor({ screen: 'notifications' })} aria-label={unread > 0 ? `Notifications, ${unread} new` : 'Notifications'}>
               <BellIcon size={20} />
               {unread > 0 ? <span className={styles['dot']} /> : null}
             </a>
-          </div>
+          </ScreenHeader>
           <div className={styles['chips']} role="tablist" aria-label="Feed">
             {TABS.map((t) => (
               <button key={t.key} type="button" role="tab" aria-selected={t.key === tab} className={`${styles['chip']} ${t.key === tab ? styles['chipOn'] : ''}`} onClick={() => setTab(t.key)}>
@@ -186,7 +188,7 @@ function TradeRow({ t, now }: { t: FeedTrade; now: number }) {
           </span>
           <span className={styles['age']}>{age(t.at, now)}</span>
         </div>
-        {detail !== null ? <p className={styles['detail']}>{detail}</p> : null}
+        {detail !== null ? <p className={styles['detail']}><Nums text={detail} /></p> : null}
       </a>
     </div>
   );
@@ -230,6 +232,7 @@ function CommentRow({ c, now }: { c: FeedComment; now: number }) {
           {where.coin !== null ? <CoinLogo small address={where.coin.mint} ticker={where.coin.symbol ?? where.coin.name} imageUrl={where.coin.imageUrl} size={18} /> : null}
           {c.on.kind === 'post' ? <PostPicture c={c} /> : null}
           {c.on.kind === 'story' ? <Thumb url={c.on.pictureUrl} size={18} radius={5} /> : null}
+          {c.on.kind === 'post' && c.on.author !== null ? <Avatar name={c.on.author.replace(/^@/, '')} seed={c.on.author} src={c.on.authorPictureUrl ?? null} file={c.on.authorPictureFile ?? null} size={16} /> : null}
           <span>{where.label}</span>
         </a>
         <p className={styles['body']}>{c.body}</p>

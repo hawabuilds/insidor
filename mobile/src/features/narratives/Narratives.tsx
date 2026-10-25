@@ -11,11 +11,16 @@
  * only the first 20 are showing they are read again every minute, and a narrative whose place
  * changed glides to it (each card's move is measured before and after and animated across the gap).
  *
+ * ★ THE ONLINE MEME WARS BETWEEN COUNTRIES are one card, "Twitter World War", standing where the
+ * first of them is in the server's order; it opens their sections (world-war.ts, WorldWar.tsx).
+ *
  * Each card: its place, picture, title; "12 posts   28m old" (and Dead); on the right its views,
  * and under them on Most viewed Today or Week "+8.1M today" / "+3.2M this week"; on Trending a line
  * under the title in For You's words, "394 views a minute, up 1.4x in the last hour"; and the coin
  * line in the owner's three states (narrative/story-coin.ts): the checked coin with its market cap
- * and Buy, a top coin said as "Top coin, not checked" with Buy, or "No coin yet" with Create. Buy
+ * and Buy, a top coin said as "Top coin, not checked" with Buy, or "No coin yet" with Create — and,
+ * left of Create, "See N coins" when coins were made after its oldest post (the server's
+ * `coinsMade`, the count its page's Choose coin lists), which opens the page on that pop-up. Buy
  * opens the existing Buy pop-up.
  *
  * ★ FACTS ONLY. The order is the server's; the number behind it is never sent. A card shows only
@@ -47,10 +52,14 @@ import feedStyles from '../feed/feed.module.css';
 import { LIVE_FEED } from '../feed/live-feed.ts';
 import { storyCoinState, type CoinFace } from '../narrative/story-coin.ts';
 import { BuyOpen, SheetToast, type SheetNote } from '../post-sheet/index.ts';
-import { NO_COIN_PILL, SITES, cardLine, gainedIn, hourGainText, listOf, loadChoice, realNarratives, saveChoice, speedsOf, viewsText, type Choice } from './narrative-order.ts';
+import { NO_COIN_PILL, SITES, cardLine, seeCoinsText, gainedIn, hourGainText, listOf, loadChoice, realNarratives, saveChoice, speedsOf, viewsText, viralLine, type Choice } from './narrative-order.ts';
 import { WindowList } from '../../shared/ui/WindowList.tsx';
+import { WarCard } from './WorldWar.tsx';
+import { itemKey, withWarUmbrella, type ListItem } from './world-war.ts';
 import { useIsOwner } from '../owner/hooks.ts';
 import { NarrativeHideBar, NotANarrativeStrip, useHiddenNarratives } from '../owner/OwnerNarrative.tsx';
+import { ScreenHeader, ScreenTitle } from '../../shared/ui/ScreenHeader.tsx';
+import { RunningCoins } from '../../shared/ui/RunningCoins.tsx';
 import styles from './narratives.module.css';
 
 /** The space between two cards (narratives.module.css .cards had it as its gap). */
@@ -58,7 +67,6 @@ const CARD_GAP_PX = 10;
 /** A card's height before it is measured, and how far beyond the screen cards stay drawn. */
 const CARD_GUESS_PX = 150;
 const CARDS_BEYOND_PX = 1200;
-const storyKey = (s: Story): string => s.id;
 /** How long a card takes to glide to its new place. */
 const MOVE_MS = 320;
 /** How often the first 20 are read again while they are all that is showing. */
@@ -87,17 +95,21 @@ export function Narratives({ onCreate }: { onCreate: (story: Story) => void }) {
   const owner = useIsOwner();
   const { hidden } = useHiddenNarratives();
   const rows = useMemo(() => (list.rows === null || hidden.size === 0 ? list.rows : list.rows.filter((s) => !hidden.has(s.id))), [list.rows, hidden]);
-  const glide = useGlide(rows?.map((s) => s.id).join(' ') ?? '');
-  const places = useMemo(() => new Map((rows ?? []).map((s, i) => [s.id, i])), [rows]);
+  /* The meme wars gathered under one card where the first of them stood (world-war.ts). */
+  const items = useMemo(() => (rows === null ? null : withWarUmbrella(rows)), [rows]);
+  const glide = useGlide(items?.map(itemKey).join(' ') ?? '');
+  const places = useMemo(() => new Map((items ?? []).map((x, i) => [itemKey(x), i])), [items]);
   const open = (s: Story) => (window.location.hash = hrefFor({ screen: 'story', storyId: s.id }));
 
   return (
     <section className={styles['screen']}>
-      <header className={styles['header']}>
-        <h1>Narratives</h1>
+      <ScreenHeader as="header" gutter className={styles['header']}>
+        <ScreenTitle>Narratives</ScreenTitle>
         {/* Said only when the list really is kept current (VITE_LIVE_FEED). */}
         {LIVE_FEED ? <span className={styles['live']}>Live</span> : null}
-      </header>
+      </ScreenHeader>
+      {/* The coins of the posts we found that are trading now (shared/ui/RunningCoins.tsx). */}
+      <RunningCoins />
       <div className={feedStyles['sortRow']}>
         <div className={feedStyles['sorts']} role="group" aria-label="Sort">
           {SORTS.map((o) => (
@@ -138,12 +150,20 @@ export function Narratives({ onCreate }: { onCreate: (story: Story) => void }) {
         {/* Only the cards near the screen are drawn (shared/ui/WindowList.tsx), so a list scrolled
             through many pages stays smooth; the gap between cards is each card's own top space,
             the first card's none, as the column's gap was. */}
-        {rows !== null && rows.length > 0 ? (
-          <WindowList
-            items={rows}
-            keyOf={storyKey}
-            render={(s) => {
-              const i = places.get(s.id) ?? 0;
+        {items !== null && items.length > 0 ? (
+          <WindowList<ListItem>
+            items={items}
+            keyOf={itemKey}
+            render={(x) => {
+              const i = places.get(itemKey(x)) ?? 0;
+              if (x.kind === 'war') {
+                return (
+                  <div ref={glide(itemKey(x))} style={i === 0 ? undefined : { paddingTop: CARD_GAP_PX }}>
+                    <WarCard stories={x.stories} place={i + 1} now={now} trending={choice.sort === 'trending'} />
+                  </div>
+                );
+              }
+              const s = x.story;
               return (
                 <div ref={glide(s.id)} style={i === 0 ? undefined : { paddingTop: CARD_GAP_PX }}>
                   <Card story={s} place={i + 1} view={{ sort: choice.sort, span: choice.span }} now={now} onOpen={() => open(s)} onBuy={setBuying} onCreate={() => onCreate(s)} extra={owner ? <NotANarrativeStrip storyId={s.id} /> : null} />
@@ -299,24 +319,30 @@ function useGlide(key: string): (id: string) => (el: HTMLDivElement | null) => v
  */
 export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, extra = null }: { story: Story; place: number | null; view?: { readonly sort: Choice['sort']; readonly span: ViewedSpan }; hours?: number; now: number; line?: readonly string[]; onOpen: () => void; onBuy: (c: CoinFace) => void; onCreate: () => void; extra?: ReactNode }) {
   const coin = storyCoinState(story);
+  const seeCoins = seeCoinsText(story.coinsMade);
   const right = view === undefined ? hourGainText(story) : viewsText(story);
   const gained = view?.sort === 'most_viewed' ? gainedIn(story, view.span) : null;
-  const gainLine = view !== undefined && gained !== null ? gainedLine(gained, view.span) : null;
   const speeds = view?.sort === 'trending' ? speedsOf(story) : null;
   const speed = speeds === null ? null : speedLine(speeds);
+  const viral = view?.sort === 'trending' ? viralLine([story]) : null;
+  /* Trending filled from the last hour's gains (core narrativeTrendingIds) when too few have speeds: such a card says its gain, the reason it is listed. */
+  const hourGain = view?.sort === 'trending' && speeds === null ? hourGainText(story) : null;
+  const gainLine = view !== undefined && gained !== null ? gainedLine(gained, view.span) : hourGain !== null && hourGain !== '+0' && !hourGain.startsWith('-') ? { text: `${hourGain} last hour`, up: true } : null;
   return (
     <article className={styles['card']} role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => {
       if (e.key === 'Enter') onOpen();
     }}>
       <div className={styles['top']}>
         {place !== null ? <span className={styles['place']}>{place}</span> : null}
-        <Thumb url={story.thumbUrl} size={64} radius={16} />
+        <Thumb url={story.thumbUrl} file={story.thumbFile} size={64} radius={16} hideEmpty />
         <div className={styles['text']}>
           <b className={styles['title']}>{story.title}</b>
           <span className={styles['sub']}>
             {(line ?? cardLine(story, now)).map((w) => <span key={w}>{w}</span>)}
           </span>
           {speed !== null ? <span className={`${styles['speed']} ${speed.up ? styles['up'] : ''}`}>{speed.text}</span> : null}
+          {/* Listed on Trending for its viral posts (services/read narrative-sorts.ts, policy.v162): the fact it is listed by. */}
+          {speed === null && viral !== null ? <span className={`${styles['speed']} ${styles['up']}`}>{viral}</span> : null}
         </div>
         <div className={styles['gain']}>
           {view === undefined
@@ -342,6 +368,13 @@ export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, e
         ) : coin.kind === 'none' ? (
           <>
             <span className={styles['coinNone']}>No coin yet</span>
+            {/* The coins made after its oldest post, as its page's Choose coin lists them (the owner, 2026-10-24). */}
+            {seeCoins !== null ? (
+              <button type="button" className={styles['seeCoins']} onClick={(e) => {
+                e.stopPropagation();
+                window.location.hash = hrefFor({ screen: 'story', storyId: story.id, coins: true });
+              }}>{seeCoins}</button>
+            ) : null}
             <button type="button" className={styles['create']} onClick={(e) => {
               e.stopPropagation();
               onCreate();
@@ -368,7 +401,7 @@ export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, e
  */
 function CardCap({ coin, story }: { coin: CoinFace; story: Story }) {
   const cap = useCoinCap(coin.address, coin.marketCapUsd, false, servedPrice(story, coin.address));
-  return cap.known ? <Value r={formatUsd(cap)} /> : null;
+  return cap.known ? <Value r={formatUsd(cap)} num /> : null;
 }
 
 /** The price the list sent for one of the narrative's coins, or null when it sent none for that address. */

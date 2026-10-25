@@ -1,4 +1,6 @@
-/* Trador's settings menu: a gear, and a panel anchored under its right edge. */
+/* Trador's settings menu: a gear, and a panel anchored under its right edge, with the sheets its
+   rows open. On the approved system (tokens.css): every icon button a 44px tap, no text under 12px,
+   tags white and grey (green is a price going up); the on switch stays purple, a state. */
 
 .root {
   position: relative;
@@ -7,13 +9,19 @@
 
 /* A round button, the QR button's twin beside it (portfolio.module.css .round). */
 .gear {
-  width: 38px;
-  height: 38px;
+  width: var(--tap);
+  height: var(--tap);
   display: grid;
   place-items: center;
   border-radius: 999px;
   background: rgb(255 255 255 / 6%);
   color: var(--text-1);
+}
+
+.gearOnBanner {
+  background: rgb(10 10 12 / 55%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 .gearOn {
@@ -45,58 +53,91 @@
 }
 
 .head {
-  padding: 8px 10px 10px;
+  padding: 8px 6px 10px 10px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Your picture, name and @handle: one tap target that opens your profile. */
+.who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-1);
+  text-decoration: none;
+}
+
+.whoText {
   min-width: 0;
 }
 
-.head b,
-.head span {
+.whoText b,
+.whoText span {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.head b {
-  font-size: 14px;
+.whoText b {
+  font-size: var(--type-body);
   font-weight: 800;
   letter-spacing: -0.01em;
 }
 
-.head span {
+.whoText span {
   color: var(--text-3);
   font-size: 12px;
   font-weight: 500;
+}
+
+/* The pencil: Edit profile. */
+.edit {
+  width: var(--tap);
+  height: var(--tap);
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--text-2);
+}
+
+.edit:active {
+  background: var(--overlay-wash);
 }
 
 .card {
   margin: 0 4px;
   padding: 10px 12px;
   border-radius: 13px;
-  background: var(--bg);
+  background: var(--overlay-wash);
 }
 
 .cardTitle {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
   font-weight: 700;
 }
 
 .active {
   padding: 2px 6px;
   border-radius: 999px;
-  background: var(--up-wash);
-  color: var(--up);
-  font-size: 10px;
+  background: var(--tag-bg);
+  color: var(--text-1);
+  font-size: var(--type-caption);
   font-weight: 700;
 }
 
 .card p {
   margin: 2px 0 0;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.4;
 }
 
@@ -114,18 +155,27 @@
   text-overflow: ellipsis;
   color: var(--text-2);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: var(--type-caption);
   font-weight: 500;
 }
 
+/* Copy and open: 28px drawn, a 44px touch through ::after. */
 .address button,
 .address a {
+  position: relative;
   width: 28px;
   height: 28px;
   display: grid;
   place-items: center;
   border-radius: 8px;
   color: var(--text-2);
+}
+
+.address button::after,
+.address a::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
 }
 
 .row {
@@ -137,7 +187,7 @@
   gap: 8px;
   border-radius: 10px;
   color: var(--text-1);
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 700;
   text-align: left;
   text-decoration: none;
@@ -145,6 +195,70 @@
 
 .row svg {
   color: var(--text-2);
+}
+
+.row:active {
+  background: var(--overlay-wash);
+}
+
+.rows {
+  margin-top: 4px;
+}
+
+.rowLabel {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The chevron on a row that opens a sheet. */
+.more {
+  display: grid;
+  place-items: center;
+  color: var(--text-4);
+}
+
+/* ── the sheets the rows open (MenuSheets.tsx) ─────────────────────── */
+
+.sheetBody {
+  padding: 4px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheetBody .card {
+  margin: 0;
+}
+
+.sheetRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 12px;
+  border-radius: 12px;
+  background: var(--overlay-wash);
+  color: var(--text-1);
+  font-size: 15px;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: none;
+}
+
+.sheetRow > span:not(.toggle) {
+  flex: 1;
+  min-width: 0;
+}
+
+.sheetRow svg {
+  color: var(--text-2);
+}
+
+.sheetSection {
+  margin: 16px 2px 4px;
+  color: var(--text-1);
+  font-size: var(--type-section);
+  font-weight: 600;
 }
 
 .leave,
@@ -164,7 +278,7 @@
 
 .switchText b {
   display: block;
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 700;
   color: var(--text-1);
 }
@@ -173,7 +287,7 @@
   display: block;
   margin-top: 1px;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.35;
 }
 

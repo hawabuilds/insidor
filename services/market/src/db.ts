@@ -89,19 +89,216 @@ export async function assetsToRead(
   chain: string,
   limit: number,
   hour: PictureHour | null = null,
+  weighing: OlderCandidates | null = null,
+  saved: SavedCoins | null = null,
+  picked: PickedCoins | null = null,
+  firstHour: FirstHourCoins | null = null,
 ): Promise<readonly AssetRow[]> {
   const pictured = hour === null ? [] : await picturedAtTheHour(db, chain, hour);
+  const older = weighing === null ? [] : await olderCandidates(db, chain, weighing);
+  const savedCoins = saved === null ? [] : await savedPostCoins(db, chain, saved);
+  const held = picked === null ? [] : await pickedCoins(db, chain, picked);
+  const young = firstHour === null ? [] : await firstHourCoins(db, chain, firstHour);
+  const war = await warCoin(db, chain);
   const rest = await onScreenThenNewest(db, chain, limit);
-  /* The hour's coins go first among the newest, never ahead of the coins on screen: those are what
-     a card shows. They are at most `hour.limit`, so the bound still holds. */
+  /* The tied candidates in their first hour, then the coins tied to saved posts, then the picked and
+     stated coins, then the older coins a pick is weighing, then the hour's coins, go first among the
+     newest, never ahead of the coins on screen: those are what a card shows. Each list has its own
+     limit, and the pass its bound — so on a full pass what gives way is the newest end. */
   const seen = new Set<string>();
   const out: AssetRow[] = [];
-  for (const row of [...rest.filter((r) => r.tier === 0), ...pictured, ...rest.filter((r) => r.tier !== 0)]) {
+  for (const row of [...war.filter((r) => r.tier === 0), ...rest.filter((r) => r.tier === 0), ...young, ...savedCoins, ...held, ...older, ...pictured, ...rest.filter((r) => r.tier !== 0)]) {
     if (seen.has(row.address) || out.length >= limit) continue;
     seen.add(row.address);
     out.push({ chain: row.chain, address: row.address });
   }
   return out;
+}
+
+/**
+ * ★ THE "TWITTER WORLD WAR" COIN IS READ EVERY PASS, FIRST (the owner, 2026-10-24: one coin for the
+ * whole war, on its card with its cap and Buy). It is the owner's choice (public.war_coin, 0134), on
+ * no projected payload, so the on-screen tier never names it: chosen at an hour old, it had one
+ * reading. One coin, first in the pass, under the same origin allowlist. A failed read (a database
+ * before 0134) is an empty list: the pass reads its usual coins.
+ */
+async function warCoin(db: Db, chain: string): Promise<readonly (AssetRow & { tier: number })[]> {
+  try {
+    return await db.query<AssetRow & { tier: number }>(
+      `select a.chain, a.address, 0 as tier
+         from public.war_coin w join public.asset a on a.chain = $1 and a.address = w.address
+        where a.origin = any($2::text[])`,
+      [chain, [...OBSERVED_ASSET_ORIGINS]],
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** The tied candidates launched in the last `withinMs` of `nowMs` (Policy.market.firstHour): at most `limit` a pass. */
+export interface FirstHourCoins {
+  readonly nowMs: number;
+  readonly withinMs: number;
+  readonly limit: number;
+}
+
+/**
+ * ★ A TIED CANDIDATE IS READ EVERY PASS IN ITS FIRST HOUR (the owner, 2026-10-24: "make sure I
+ * would've caught the right baldcat coin early before it took off"). The newest-first bound reads a
+ * launch once, at a minute or two old, if a pass falls then: on 21-24 Oct a candidate got a median 0
+ * readings in its first 10 minutes, and of 94 coins that ran only 7 were ever read under $20K in their
+ * first half hour. $baldcat was read at +3.7 and +8.8 minutes and then not until +72, at $52.8K —
+ * so the early pick (services/runner work/early-pick.ts) had two looks, and the ordinary rule none
+ * until it was over.
+ *
+ * Every candidate (0113) launched in the last `withinMs` that a post ties by a link, its stated name
+ * or its picture — a narrative's coins are its posts' candidates, so they are here too. In order:
+ * the coins of a post on For You, or of a narrative with a post on For You, or of a coin-first post
+ * (those are the ones a push can be about); then a link or stated name before a picture alone; then
+ * the newest launch. At most `limit`. A failed read is an empty list: the pass reads its usual coins.
+ *
+ * What breaks if changed carelessly: dropping the For You order. There are a median 138 coins with a
+ * link or stated name in any hour (most are launchers linking their own promotion), so without it the
+ * bound fills with them and the coins of the posts we actually show are the ones left out.
+ */
+async function firstHourCoins(db: Db, chain: string, w: FirstHourCoins): Promise<readonly (AssetRow & { tier: number })[]> {
+  try {
+    return await db.query<AssetRow & { tier: number }>(
+      `with c as (
+         select o.address, max(o.launched_at) as launched,
+                bool_or(o.evidence->'ties' ?| array['link','name_stated']) as made,
+                bool_or(exists (select 1 from public.feed_post f where f.feed_id = 'fyp' and f.item_id = o.item_id)
+                     or exists (select 1 from internal.narrative_member m join internal.narrative_member n on n.narrative_id = m.narrative_id
+                                  join public.feed_post f on f.feed_id = 'fyp' and f.item_id = n.item_id
+                                 where m.item_id = o.item_id)
+                     or exists (select 1 from internal.coin_first_post p where p.item_id = o.item_id and p.admitted_at is not null)) as shown
+           from internal.one_coin_candidate o
+          where o.found_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+            and o.launched_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+            and o.launched_at <= $2::timestamptz
+            and o.evidence->'ties' ?| array['link','name_stated','picture']
+          group by o.address
+       )
+       select a.chain, a.address, 6 as tier
+         from c join public.asset a on a.chain = $1 and a.address = c.address
+        where a.origin = any($5::text[])
+        order by c.shown desc, c.made desc, c.launched desc, a.asset_key asc
+        limit $4`,
+      [chain, new Date(w.nowMs).toISOString(), w.withinMs, w.limit, [...OBSERVED_ASSET_ORIGINS]],
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** The tied candidates in their first hour alone: the light pass's whole list (main.ts `light`). */
+export async function firstHourOnly(db: Db, chain: string, w: FirstHourCoins): Promise<readonly AssetRow[]> {
+  return (await firstHourCoins(db, chain, w)).map((r) => ({ chain: r.chain, address: r.address }));
+}
+
+/** The coins tied to saved posts, launched in the last `withinMs` of `nowMs`: at most `limit` a pass. */
+export interface SavedCoins {
+  readonly nowMs: number;
+  readonly withinMs: number;
+  readonly limit: number;
+}
+
+/**
+ * ★ A COIN TIED TO A SAVED POST IS READ EVERY PASS WHILE IT IS JUST LAUNCHED (the owner, 2026-10-24:
+ * a saved post's push goes when its first tied coin starts running, services/notify saved-post.ts).
+ * "Running" is the coin's last hour in a fresh reading, and the newest-first bound reads a new coin
+ * only in its first minutes: on 23 Oct $KURIBO, tied to the owner's saved post, was read at 22:51 and
+ * then not again until 23:53. 0129's internal.saved_post_coins names the addresses (never who saved
+ * them); the origin allowlist holds here as on every other list. A failed read — a database before
+ * 0129 — is an empty list: the pass reads its usual coins.
+ */
+async function savedPostCoins(db: Db, chain: string, w: SavedCoins): Promise<readonly (AssetRow & { tier: number })[]> {
+  try {
+    return await db.query<AssetRow & { tier: number }>(
+      `select a.chain, a.address, 4 as tier
+         from internal.saved_post_coins($2::timestamptz, $3::double precision, $4::integer) s
+         join public.asset a on a.chain = $1 and a.address = s.address
+        where a.origin = any($5::text[])`,
+      [chain, new Date(w.nowMs).toISOString(), w.withinMs, w.limit, [...OBSERVED_ASSET_ORIGINS]],
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** The older coins the one-coin pick is weighing (Policy.oneCoin.existing): found since `nowMs - withinMs`, at most `limit`. */
+export interface OlderCandidates {
+  readonly nowMs: number;
+  readonly withinMs: number;
+  readonly limit: number;
+}
+
+/**
+ * ★ AN OLDER COIN A PICK IS WEIGHING IS READ WHILE IT IS WEIGHED. The one-coin pick (services/runner
+ * work/one-coin.ts) adds, for each new post, the older coins its names tie, and judges them on market
+ * readings when the trade feed cannot measure them (a coin off its curve). But the newest-first bound
+ * reads a coin only in its first minutes, and an older coin is not on a card until it is picked: on
+ * 19 Oct "Rip Kim Jong-Un" had no reading for 22 hours, so the rule could never see it trade. This
+ * reads the second path's candidates found in the last `withinMs` (the pick's watch), newest found
+ * first, at most `limit` a pass. A failed read here is an empty list: the pass reads its usual coins.
+ */
+async function olderCandidates(db: Db, chain: string, w: OlderCandidates): Promise<readonly (AssetRow & { tier: number })[]> {
+  try {
+    return await db.query<AssetRow & { tier: number }>(
+      `select a.chain, a.address, 3 as tier
+         from (select address, max(found_at) as found from internal.one_coin_candidate
+                where path = 'existing' and found_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+                group by address) c
+         join public.asset a on a.chain = $1 and a.address = c.address
+        where a.origin = any($5::text[])
+        order by c.found desc, a.asset_key asc
+        limit $4`,
+      [chain, new Date(w.nowMs).toISOString(), w.withinMs, w.limit, [...OBSERVED_ASSET_ORIGINS]],
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** The picked and stated coins to read every pass (Policy.runnerLink.running): touched since `nowMs - withinMs`, at most `limit`. */
+export interface PickedCoins {
+  readonly nowMs: number;
+  readonly withinMs: number;
+  readonly limit: number;
+}
+
+/**
+ * ★ A COIN PICKED FOR A POST IS READ EVERY PASS, AND SO IS A COIN CARRYING A POST'S STATED NAME. The
+ * newest-first bound reads a launch only in its first minutes, and only if a pass falls in them: on
+ * 23 Oct 3,026 of the 11,242 coins first seen 18:00-22:00 UTC were never read at all, "You Missed Coin"
+ * ($BITCHES) among them — the coin a post had stated, which ran to millions while the pick stayed on
+ * a copycat because the rule never saw it trade. This reads, newest first, every coin a post's or a
+ * narrative's pick holds (picked, updated since `withinMs`) and every candidate tied by the stated
+ * name (0113 evidence `name_stated`) found since then — the longest unread first, so about 240 such
+ * coins over two days are each read every few passes — at most `limit` a pass. The running pick on For
+ * You and the missed-runner net read the same readings. A failed read here is an empty list.
+ */
+async function pickedCoins(db: Db, chain: string, w: PickedCoins): Promise<readonly (AssetRow & { tier: number })[]> {
+  try {
+    return await db.query<AssetRow & { tier: number }>(
+      `select a.chain, a.address, 5 as tier
+         from (select address, max(at) as at from (
+                 select address, updated_at as at from internal.post_coin_pick where outcome = 'picked' and updated_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+                 union all
+                 select address, updated_at from internal.narrative_coin_pick where outcome = 'picked' and updated_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+                 union all
+                 select address, found_at from internal.one_coin_candidate where found_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000) and evidence->'ties' ? 'name_stated'
+               ) u group by address) c
+         join public.asset a on a.chain = $1 and a.address = c.address
+         left join lateral (select m.taken_at from public.market_reading m where m.asset_key = a.asset_key order by m.taken_at desc limit 1) r on true
+        where a.origin = any($5::text[])
+        order by r.taken_at asc nulls first, c.at desc, a.asset_key asc
+        limit $4`,
+      [chain, new Date(w.nowMs).toISOString(), w.withinMs, w.limit, [...OBSERVED_ASSET_ORIGINS]],
+    );
+  } catch {
+    return [];
+  }
 }
 
 /** Which pictured coins to read once after their first hour (Policy.coinVectors.untraded). */
@@ -198,8 +395,10 @@ async function onScreenThenNewest(db: Db, chain: string, limit: number): Promise
 }
 
 /**
- * Each coin's latest stored trade answer, so the pass can reuse the aggregator's answer
- * instead of asking again (reading.ts `reusableRoute`). The same latest-per-asset seek the
+ * Each coin's latest aggregator answer (a `solana:pool` row: a route or "no route"), so the pass can
+ * reuse it instead of asking again (reading.ts `reusableRoute`) or keep it when it cannot ask
+ * (`keptRoute`). Only `pool` rows: a "nobody asked" or kept row after it must not hide it, and a kept
+ * row must never pass for an answer. The same latest-per-asset seek the
  * projector makes, on `market_reading_latest_idx`.
  */
 export async function lastAnswers(db: Db, assetKeys: readonly string[]): Promise<ReadonlyMap<string, LastAnswer>> {
@@ -208,7 +407,7 @@ export async function lastAnswers(db: Db, assetKeys: readonly string[]): Promise
   const rows = await db.query<{ asset_key: string; taken_at: Date | string; tradable: boolean; quoted_by: string | null }>(
     `select distinct on (asset_key) asset_key, taken_at, tradable, quoted_by
        from public.market_reading
-      where asset_key = any($1::text[])
+      where asset_key = any($1::text[]) and quoted_by = 'solana:pool'
       order by asset_key, taken_at desc`,
     [assetKeys],
   );
@@ -245,7 +444,8 @@ export async function writeReadings(db: Db, readings: readonly MarketReading[]):
          liquidity_usd, liquidity_absent,
          price_change_24h_pct, price_change_24h_absent,
          tradable, quoted_by,
-         source_vendor, source_endpoint
+         source_vendor, source_endpoint,
+         volume_1h_usd, buys_1h, sells_1h, last_hour_absent
        ) values (
          $1, $2, $3, $4, $5,
          $6, $7,
@@ -253,7 +453,8 @@ export async function writeReadings(db: Db, readings: readonly MarketReading[]):
          $11, $12,
          $13, $14,
          $15, $16,
-         $17, $18
+         $17, $18,
+         $19, $20, $21, $22
        )
        on conflict (chain, address, taken_at) do nothing
        returning 1 as written`,
@@ -276,6 +477,10 @@ export async function writeReadings(db: Db, readings: readonly MarketReading[]):
         r.quotedBy,
         r.sourceVendor,
         r.sourceEndpoint,
+        r.lastHour.kind === 'read' ? r.lastHour.volumeUsd : null,
+        r.lastHour.kind === 'read' ? r.lastHour.buys : null,
+        r.lastHour.kind === 'read' ? r.lastHour.sells : null,
+        r.lastHour.kind === 'absent' ? r.lastHour.why : null,
       ],
     );
     written += result.length;

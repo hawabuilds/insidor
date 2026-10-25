@@ -21,8 +21,8 @@ export { PgAuthorRepo } from './repo/authors.ts';
 export { PgObservationRepo } from './repo/observations.ts';
 export { PgStoryRepo } from './repo/stories.ts';
 /* Narratives (0093): the posts the judge passed, grouped; written by the runner, read by the projector. */
-export { PgNarrativeRepo } from './repo/narratives.ts';
-export type { NarrativeCallRecord, NarrativePass, NarrativePostRow, NarrativeStateRow, StoredNarrative } from './repo/narratives.ts';
+export { FIGHT_SEED_DECLINED, FIGHT_SEED_MODEL, OWNER_TITLE_MODEL, PgNarrativeRepo } from './repo/narratives.ts';
+export type { FightPostRow, NarrativeCallRecord, NarrativePass, NarrativePostRow, NarrativeStateRow, StoredNarrative } from './repo/narratives.ts';
 /* Presentation is a column set, not a field set. The type is exported so the one
    stage that writes a title says so in the vocabulary of this package rather than
    inventing its own — and so nobody is tempted to hang it off Story. */
@@ -35,11 +35,21 @@ export type { AgedCoin, CoinMetadataRow, CoinToCheck, LookupTerm, NamingPost, Po
 export { PgOlderCoinRepo } from './repo/older-coin.ts';
 export { fromBits, missingTable, PgImageHashRepo, toBits } from './repo/image-hash.ts';
 export type { DuePicture, PictureNeighbour } from './repo/image-hash.ts';
+/* One post, one coin (0113, with 0112's trade feed when it is there): the runner's matcher and rule, and the tools. */
+export { PgOneCoinRepo } from './repo/one-coin.ts';
+export { PgMissedRunnerRepo, runnerKey, type RunnerCoinRow, type RunnerPostRow } from './repo/missed-runners.ts';
+export { PgCoinFirstRepo } from './repo/coin-first.ts';
+export type { AccountCoinRow, CoinFirstRecord, CoinFirstRole, CoinFirstRow, CoinFirstWrite, CoinOriginPost, CoinOrigins, CoinTie } from './repo/coin-first.ts';
+export { PgTradeFeedRepo } from './repo/trade-feed.ts';
+export type { CoverWrite, FeedDay, OpeningWrite, TradeFeedWrite, TradeMinuteWrite, TradeStateWrite, UnmeasuredReason, WatchedCoin } from './repo/trade-feed.ts';
+export type { CandidateRow, ExistingCoinRow, MinuteRow, PickKind, PickWrite, PriorCoinRow, RecentLaunch, RecentPost, StoredPick, TradeRollup } from './repo/one-coin.ts';
 export type { DueOlderCoin, FoundOlderCoin, OlderCoinReading } from './repo/older-coin.ts';
 export { PgCryptoAttentionRepo } from './repo/crypto-attention.ts';
 export type { AttentionRow, DueAttention } from './repo/crypto-attention.ts';
 export { PgPostRefillRepo } from './repo/post-refill.ts';
 export { PgReadingsRepo, type ReadingCandidate } from './repo/readings.ts';
+/* Posts a re-read stopped returning, and the ones known deleted (0131, services/runner work/gone-posts.ts). */
+export { PgGonePostRepo, type UnreturnedPost } from './repo/gone-posts.ts';
 export type { RefillDue } from './repo/post-refill.ts';
 export type { BackfilledPost, BackfillRun, BackfillVia } from './repo/backfill.ts';
 export { PgFeedFloorRepo } from './repo/feed-floor.ts';
@@ -48,13 +58,15 @@ export { PgLanguageFindsRepo, type LanguageBucket } from './repo/language-finds.
 export { PgDiskSampleRepo, type DiskSample } from './repo/disk-samples.ts';
 /* The quote search's posts (Policy.feed.reproductions): big accounts' held posts past a like floor. */
 export { PgQuoteTargetRepo, type QuoteTarget } from './repo/quote-targets.ts';
+/* The account watch's accounts (Policy.feed.accountWatch): accounts whose viral posts were coined again and again. */
+export { PgWatchAccountRepo, type WatchAccount } from './repo/watch-accounts.ts';
 export { PgJudgeShadowRepo } from './repo/judge-shadow.ts';
 export type { ShadowPair } from './repo/judge-shadow.ts';
 export { PgOwnerAlertRepo } from './repo/owner-alerts.ts';
 export type { OwnerAlert } from './repo/owner-alerts.ts';
 export { PgRecallRepo } from './repo/recall.ts';
 export { PgFinderRepo } from './repo/finders.ts';
-export type { CoinedPost, CoinPostLink, CoinVouchRow, FreshCoin, SearchWord, ShortLinkCandidate } from './repo/finders.ts';
+export type { CoinedPost, CoinPostLink, CoinVouchRow, FreshCoin, PromoPostFacts, SearchWord, ShortLinkCandidate } from './repo/finders.ts';
 export { PgCoinedVideoRepo } from './repo/coined-videos.ts';
 export type { CoinedVideo, CoinedVideoFetch, ShortVideoTuning } from './repo/coined-videos.ts';
 export { PgMissedPostRepo } from './repo/missed-posts.ts';
@@ -80,6 +92,7 @@ export { PgSourceHealthRepo } from './repo/sources.ts';
    every recorded call — which is the whole of "a restart is not a fresh day's budget".
    Without this export the cap in policy means "per process lifetime". */
 export { PgSpendRepo } from './repo/spend.ts';
+export type { CallBucket } from './repo/spend.ts';
 export type { StageRunClose } from './repo/runs.ts';
 export { PgHistoryRepo } from './repo/history.ts';
 export { PgJobFileRepo } from './repo/job-files.ts';
@@ -90,10 +103,10 @@ export { PgOwnerSeenRepo, seenOutcome } from './repo/owner-seen.ts';
 export type { SeenFacts, SeenOutcome, SeenRow } from './repo/owner-seen.ts';
 export type { StoredCoinCall } from './repo/owner-coin-calls.ts';
 export { PgPostEmbeddingRepo } from './repo/post-embeddings.ts';
-export { PgJunkFilterRepo } from './repo/junk-filter.ts';
+export { heldOutTable, PgJunkFilterRepo } from './repo/junk-filter.ts';
 export { PgCoinModelRepo } from './repo/coin-model.ts';
 export type { AppliedCoinModel, CoinFactRow, CoinModelFitRow, CoinModelScore, FirstAnswer, ToScore } from './repo/coin-model.ts';
-export type { AppliedJunkFit, JunkFitRow, JunkSkip, PostVector } from './repo/junk-filter.ts';
+export type { AppliedJunkFit, HeldOutTableRow, JunkFitRow, JunkSkip, PostVector } from './repo/junk-filter.ts';
 export { PgNameExampleRepo, PgNameGuessRepo } from './repo/name-examples.ts';
 export type { NameCandidate, NameExampleSource, NamePair, StoredExample } from './repo/name-examples.ts';
 export { PgTranslationRepo } from './repo/translations.ts';

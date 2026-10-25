@@ -244,9 +244,10 @@ test('★ the shipped budget is the owner\'s cap, and the lines inside it are wh
   const B = DEFAULT_POLICY.budget;
   assert.equal(cfg.spend.dailyBudgetUsd, B.dailyUsd, 'shipped at the owner\'s cap');
   /* $43.50 from 2026-10-16 18:20 UTC: the two new search lanes and the view readings (the owner's option 1). */
-  assert.equal(B.dailyUsd, 43.5);
+  /* $48.50 for 2026-10-20 only; 43.5 again on the 21st. */
+  assert.equal(B.dailyUsd, 48.5);
   /* The books' caps sum to $54.50 on 2026-10-16: the readings' $3 as headroom over the measured ~$49 day, and the owner's +$1.50 for the evening re-tune. */
-  assert.equal(B.dailyUsd + B.learningLines.dailyUsd + B.jobLines.dailyUsd, 54.5, "the books' caps");
+  assert.equal(B.dailyUsd + B.learningLines.dailyUsd + B.jobLines.dailyUsd, 59.5, "the books' caps");
   /* actors $2 from 2026-10-14: the owner's +$1 a day for searches every 15 minutes and young re-reads. */
   /* pictures $4.50 from 2026-10-14: the owner's +$2.50, over the $2.94 they spent the day before. */
   /* secondVideo $2.50 from 2026-10-16: the short-video source's second vendor (re-reads, creator pages, the feed). */
@@ -273,17 +274,24 @@ test('★ the judge is dormant when neither value is set, and that is not a faul
 });
 
 test('★ a judge key with no model fails the boot: there is no default model', () => {
-  assert.throws(() => loadRunnerConfig({ ...complete, ANTHROPIC_API_KEY: 'k' }), /JUDGE_MODEL/);
+  assert.throws(() => loadRunnerConfig({ ...complete, ANTHROPIC_API_KEY: 'k' }, false), /JUDGE_MODEL/);
 });
 
 test('★ a dry run can price the judge with only a model, and a live run cannot run on one', () => {
-  assert.equal(loadRunnerConfig({ ...complete, SPEND: 'dry', JUDGE_MODEL: 'claude-haiku-4-5' }).judge.state, 'priced');
-  assert.throws(() => loadRunnerConfig({ ...complete, SPEND: 'live', JUDGE_MODEL: 'claude-haiku-4-5' }), /ANTHROPIC_API_KEY/);
+  assert.equal(loadRunnerConfig({ ...complete, SPEND: 'dry', JUDGE_MODEL: 'claude-haiku-4-5' }, false).judge.state, 'priced');
+  assert.throws(() => loadRunnerConfig({ ...complete, SPEND: 'live', JUDGE_MODEL: 'claude-haiku-4-5' }, false), /ANTHROPIC_API_KEY/);
 });
 
 test('★ with the open model configured, a model and no main key boots live: the main judge is simply off', () => {
-  const c = loadRunnerConfig({ ...complete, SPEND: 'live', JUDGE_MODEL: 'claude-haiku-4-5', OPENROUTER_API_KEY: 'sk-or-test' });
+  const c = loadRunnerConfig({ ...complete, SPEND: 'live', JUDGE_MODEL: 'claude-haiku-4-5', OPENROUTER_API_KEY: 'sk-or-test' }, false);
   assert.equal(c.judge.state, 'priced');
+  assert.equal(c.openJudge.state, 'configured');
+});
+
+test('★ open model only: the main judge and the second host stay dormant whatever keys are set', () => {
+  const c = loadRunnerConfig({ ...complete, SPEND: 'live', ANTHROPIC_API_KEY: 'k', JUDGE_MODEL: 'claude-haiku-4-5', TOGETHER_API_KEY: 't', OPENROUTER_API_KEY: 'sk-or-test' }, true);
+  assert.equal(c.judge.state, 'dormant');
+  assert.equal(c.openJudgeBackup.state, 'dormant');
   assert.equal(c.openJudge.state, 'configured');
 });
 

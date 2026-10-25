@@ -33,6 +33,7 @@
  */
 
 import type { Db } from '../client.ts';
+import { heldPostVectors } from './post-vectors.ts';
 
 const UNDEFINED_TABLE = '42P01';
 const UNDEFINED_COLUMN = '42703';
@@ -49,6 +50,18 @@ const orEmpty = async <T>(read: () => Promise<T>, empty: T): Promise<T> => {
   }
 };
 const toMs = (v: Date | string | null): number | null => (v === null ? null : v instanceof Date ? v.getTime() : Date.parse(v));
+
+/**
+ * ★ PAGES IN TURNS: of `limit` places, at most half to pages never written and the rest to the
+ * pages written longest ago; a side with fewer than its share gives its places to the other. Never
+ * one side always: the never-written cannot hold every place, and a page written long ago always
+ * gets its turn.
+ */
+export function fairTurns<T>(never: readonly T[], written: readonly T[], limit: number): readonly T[] {
+  const half = Math.ceil(limit / 2);
+  const fresh = never.slice(0, Math.max(half, limit - written.length));
+  return [...fresh, ...written.slice(0, limit - fresh.length)];
+}
 
 /** What decides one post's standing, and what it can be matched on. */
 export interface NarrativePostRow {
@@ -155,12 +168,27 @@ export interface StoredNarrative {
   readonly postsChangedAtMs: number;
   readonly title: string | null;
   readonly titlePosts: number | null;
+  /** Who wrote the title: the titler's model, or `OWNER_TITLE_MODEL` when the owner typed it (0130). Absent from an older reader. */
+  readonly titleModel?: string | null;
+  /**
+   * The countries of the online meme war it is (0130 `fight`): two or more, alphabetical; empty when
+   * the titler said it is not one; null when never asked (and before 0130).
+   */
+  readonly fight?: readonly string[] | null;
+  /** Who answered `fight`: the titler's model, the owner, or `FIGHT_SEED_MODEL` for a seed still waiting for the titler. Absent from an older reader. */
+  readonly fightModel?: string | null;
   /** Its newest post's time as last counted (narrative.newest_post_at); absent from an older reader. */
   readonly newestPostAtMs?: number | null;
   /** When tools/narrative-rebuild.ts rebuilt it from stored posts (0106); null or absent: the runner made it. */
   readonly restoredAtMs?: number | null;
   /** Of `members`, the early posts (0100): matched back in by the runner, never made by the regroup. Empty before 0100. */
   readonly early?: readonly string[];
+  /**
+   * ★ When the projector first wrote its page (0135 `listed_at`): once set, the narrative is held only
+   * to the owner's own calls, never to a listing rule again. Null: never listed (it must clear the
+   * rules first). Absent or null before 0135.
+   */
+  readonly listedAtMs?: number | null;
 }
 
 /** What one grouping pass writes: only what it adds, and the owner's merges and removals. */
@@ -185,9 +213,18 @@ export interface NarrativePass {
   /**
    * The merges: `id` moves all its posts to `into` and is kept as merged. `into` null is never
    * written (nothing is retired). `by` is who merged it (0108 `merged_by`): the owner's "Merge
-   * with…" (the default), or the regroup's same-subject rule (core group/narrative-same.ts).
+   * with…" (the default), the regroup's same-subject rule (core group/narrative-same.ts), or its
+   * same-story quote rule (core group/narrative-origin.ts, 0126) — not written before 0126 — or the
+   * meme-war catch-up folding a narrative wholly a war's into it (core group/fight-native.ts, 0133
+   * `meme_war`) — not written before 0133.
    */
-  readonly retired: readonly { readonly id: string; readonly into: string | null; readonly by?: 'owner' | 'same_subject' }[];
+  readonly retired: readonly { readonly id: string; readonly into: string | null; readonly by?: 'owner' | 'same_subject' | 'same_story' | 'meme_war' }[];
+  /**
+   * The meme-war catch-up's moves (core group/fight-native.ts `moves`): `itemId` leaves the small
+   * narrative `from` for the war `into`, written as the owner's adds are (the row moves), only while
+   * the post is still in `from` and both are open.
+   */
+  readonly moved?: readonly { readonly itemId: string; readonly from: string; readonly into: string }[];
   /** The owner's "Remove this post": the post leaves that narrative. */
   readonly removed?: readonly { readonly narrativeId: string; readonly itemId: string }[];
   /**
@@ -196,6 +233,32 @@ export interface NarrativePass {
    * is kept as `gone`, so its id stays given out and the split is not tried again.
    */
   readonly split?: readonly { readonly from: string; readonly into: string; readonly members: readonly string[] }[];
+  /**
+   * The owner's "Add a post" (0130; core group/narrative-keep.ts `ownerAdds`): `itemId` moves into
+   * `into` from whatever narrative holds it, or joins it from none. Only a stored post (public.item)
+   * and only into an open narrative: a post still queued for the runner to read waits for a later pass.
+   */
+  readonly added?: readonly { readonly itemId: string; readonly into: string }[];
+  /**
+   * The meme-war seeds (core group/fight-native.ts, policy.v157): new narratives of `narratives`
+   * made from posts naming another country in their own language, written with their pair and
+   * `fight_model` `FIGHT_SEED_MODEL`, kept off the board until the titler names both countries.
+   * Only where `fight` is still null: never over the titler's or the owner's answer. ★ `named`: a
+   * war the owner named in the policy (policy.v175 `narrative.fight.native.named`), written as his
+   * answer (`OWNER_TITLE_MODEL`) and shown, so it does not wait for the titler and no titler answer
+   * overwrites it (`setFight`).
+   */
+  readonly fights?: readonly { readonly id: string; readonly countries: readonly string[]; readonly named?: boolean }[];
+}
+
+/** A stored post the meme-war rule reads (`fightPosts`): its words, language, account and views as last read. */
+export interface FightPostRow {
+  readonly itemId: string;
+  readonly authorKey: string | null;
+  readonly lang: string | null;
+  readonly body: string;
+  readonly atMs: number;
+  readonly reach: number | null;
 }
 
 /** A narrative's state, for the owner's merges and the ids already given out. */
@@ -210,12 +273,27 @@ export interface NarrativeCallRecord {
   readonly id: number;
   readonly atMs: number;
   readonly narrativeId: string;
-  readonly verdict: 'not_narrative' | 'merge' | 'remove_post' | 'split' | 'right' | 'wrong' | 'cleared';
+  readonly verdict: 'not_narrative' | 'merge' | 'remove_post' | 'split' | 'right' | 'wrong' | 'cleared' | 'rename' | 'add_post';
   readonly otherId: string | null;
   readonly coin: string | null;
   readonly members: readonly string[];
   readonly otherMembers: readonly string[];
 }
+
+/** `title_model` on a title the owner typed (0130; services/social owner-narrative.ts writes it). */
+export const OWNER_TITLE_MODEL = 'owner';
+
+/**
+ * `fight_model` on a meme-war seed (policy.v157 `narrative.fight.native`) the titler has not answered
+ * yet: the pair is the rule's, the narrative is not shown. The titler's answer replaces it.
+ */
+export const FIGHT_SEED_MODEL = 'native-names';
+/**
+ * A meme-war seed the titler answered "no" to (2026-10-24): kept apart from every other "no" so it is
+ * asked again once it has grown (`fightPending`) — a hidden narrative is never retitled, and before
+ * this the first "no" kept it off the board for good ("French Users Mock Japanese People", 9 posts).
+ */
+export const FIGHT_SEED_DECLINED = 'native-names:declined';
 
 export class PgNarrativeRepo {
   readonly #db: Db;
@@ -327,9 +405,9 @@ export class PgNarrativeRepo {
    */
   async vectors(itemIds: readonly string[], space: string, kind: 'post' | 'picture'): Promise<ReadonlyMap<string, Float32Array>> {
     if (itemIds.length === 0) return new Map();
-    const sql = kind === 'post'
-      ? `select item_id, embedding::text as v from internal.post_embedding where item_id = any($1::text[]) and space = $2`
-      : `select distinct on (subject_id) subject_id as item_id, embedding::text as v from internal.image_embedding
+    /* The post table's vectors through the process's held copies (post-vectors.ts): read once per `embedded_at`. */
+    if (kind === 'post') return orEmpty(() => heldPostVectors(this.#db, itemIds, space), new Map<string, Float32Array>());
+    const sql = `select distinct on (subject_id) subject_id as item_id, embedding::text as v from internal.image_embedding
           where subject_kind = 'item' and subject_id = any($1::text[]) and space = $2 order by subject_id, uri`;
     const rows = await orEmpty(() => this.#db.query<{ item_id: string; v: string }>(sql, [[...itemIds], space]), []);
     return new Map(rows.map((r) => [r.item_id, Float32Array.from(JSON.parse(r.v) as number[])] as const));
@@ -362,13 +440,17 @@ export class PgNarrativeRepo {
   /** Open narratives with their posts, as `where` (on `n`) and `tail` (order and limit) choose them. */
   async #narratives(where: string, params: readonly unknown[], tail = ''): Promise<readonly StoredNarrative[]> {
     if (!(await this.migrated())) return [];
-    type Row = { narrative_id: string; anchor_item: string; shown: boolean; first_shown_at: Date | string | null; posts_changed_at: Date | string; title: string | null; title_posts: number | null; newest_post_at: Date | string | null; restored_at: Date | string | null; members: string[] | null; early: string[] | null };
+    type Row = { narrative_id: string; anchor_item: string; shown: boolean; first_shown_at: Date | string | null; posts_changed_at: Date | string; title: string | null; title_posts: number | null; title_model: string | null; fight: string[] | null; fight_model: string | null; newest_post_at: Date | string | null; restored_at: Date | string | null; listed_at: Date | string | null; members: string[] | null; early: string[] | null };
     const early = (await this.earlyMigrated())
       ? '(select array_agg(m.item_id order by m.item_id) from internal.narrative_member m where m.narrative_id = n.narrative_id and m.early)'
       : 'null::text[]';
     const restored = (await this.#hasColumn('narrative', 'restored_at')) ? 'n.restored_at' : 'null::timestamptz';
+    const withFight = await this.#hasColumn('narrative', 'fight');
+    const fight = withFight ? 'n.fight' : 'null::text[]';
+    const fightModel = withFight ? 'n.fight_model' : 'null::text';
+    const listed = (await this.#hasColumn('narrative', 'listed_at')) ? 'n.listed_at' : 'null::timestamptz';
     const rows = await orEmpty(() => this.#db.query<Row>(
-      `select n.narrative_id, n.anchor_item, n.shown, n.first_shown_at, n.posts_changed_at, n.title, n.title_posts, n.newest_post_at, ${restored} as restored_at,
+      `select n.narrative_id, n.anchor_item, n.shown, n.first_shown_at, n.posts_changed_at, n.title, n.title_posts, n.title_model, ${fight} as fight, ${fightModel} as fight_model, n.newest_post_at, ${restored} as restored_at, ${listed} as listed_at,
               (select array_agg(m.item_id order by m.item_id) from internal.narrative_member m where m.narrative_id = n.narrative_id) as members,
               ${early} as early
          from internal.narrative n
@@ -385,9 +467,13 @@ export class PgNarrativeRepo {
       postsChangedAtMs: toMs(r.posts_changed_at) ?? 0,
       title: r.title,
       titlePosts: r.title_posts,
+      titleModel: r.title_model,
+      fight: r.fight,
+      fightModel: r.fight_model,
       newestPostAtMs: toMs(r.newest_post_at),
       restoredAtMs: toMs(r.restored_at),
       early: r.early ?? [],
+      listedAtMs: toMs(r.listed_at),
     }));
   }
 
@@ -411,21 +497,252 @@ export class PgNarrativeRepo {
     return this.#narratives('n.shown and n.newest_post_at >= $1', [new Date(sinceMs).toISOString()]);
   }
 
+  /**
+   * The live shown narratives the meme-war question was never asked of (0130 `fight` null), newest
+   * post first, at most `limit`: the runner's catch-up for narratives titled before it was asked.
+   * Empty before 0130.
+   */
+  async fightUnasked(sinceMs: number, limit: number): Promise<readonly StoredNarrative[]> {
+    if (limit <= 0 || !(await this.migrated()) || !(await this.#hasColumn('narrative', 'fight'))) return [];
+    return this.#narratives('n.shown and n.fight is null and n.newest_post_at >= $1', [new Date(sinceMs).toISOString(), limit], 'order by n.newest_post_at desc nulls last, n.narrative_id limit $2');
+  }
+
+  /**
+   * The titler's meme-war answer for a narrative (0130): the countries, or none for "not one". Written
+   * whatever wrote the title — the owner's title does not stop it — but ★ NEVER OVER THE OWNER'S OWN
+   * ANSWER (`fight_model` `OWNER_TITLE_MODEL`, services/social "Twitter World War"). Nothing before 0130.
+   */
+  async setFight(id: string, countries: readonly string[], model: string): Promise<void> {
+    if (!(await this.#hasColumn('narrative', 'fight'))) return;
+    await this.#db.query(
+      `update internal.narrative set fight = $2::text[], fight_model = $3, fight_at = now() where narrative_id = $1 and fight_model is distinct from $4`,
+      [id, [...countries], model, OWNER_TITLE_MODEL],
+    );
+  }
+
+  /**
+   * ★ THE OPEN MEME WARS (0130 `fight`, two countries or more) with a post since `sinceMs`, shown or
+   * not: what a post naming another country in its own language may join (core group/fight-native.ts),
+   * a seed still waiting for the titler included, so its new posts gather there rather than seed again.
+   */
+  async fights(sinceMs: number): Promise<readonly StoredNarrative[]> {
+    if (!(await this.migrated()) || !(await this.#hasColumn('narrative', 'fight'))) return [];
+    return this.#narratives('coalesce(cardinality(n.fight), 0) >= 2 and n.newest_post_at >= $1', [new Date(sinceMs).toISOString()]);
+  }
+
+  /** The meme-war seeds the titler has not answered (`FIGHT_SEED_MODEL`, not shown), newest post first, at most `limit`. */
+  async fightPending(sinceMs: number, limit: number, regrowth = 0.5): Promise<readonly StoredNarrative[]> {
+    if (limit <= 0 || !(await this.migrated()) || !(await this.#hasColumn('narrative', 'fight'))) return [];
+    /* …and the seeds it declined, once they have grown by `regrowth` since that answer (their title's size). */
+    return this.#narratives(
+      `not n.shown and n.newest_post_at >= $1 and (n.fight_model = $3 or (n.fight_model = $4 and n.member_count >= coalesce(n.title_posts, 0) * (1 + $5::float8)))`,
+      [new Date(sinceMs).toISOString(), limit, FIGHT_SEED_MODEL, FIGHT_SEED_DECLINED, regrowth],
+      'order by n.newest_post_at desc nulls last, n.narrative_id limit $2',
+    );
+  }
+
+  /** A seed the titler said is the war: on the board from now, as any narrative first shown. */
+  async showFight(id: string): Promise<void> {
+    await this.#db.query(
+      `update internal.narrative set shown = true, first_shown_at = coalesce(first_shown_at, now()), updated_at = now() where narrative_id = $1 and state = 'open'`,
+      [id],
+    );
+  }
+
+  /**
+   * ★ STORED POSTS THAT MAY NAME ANOTHER COUNTRY (policy.v157 `narrative.fight.native`): found and
+   * gone up since `sinceMs`, in one of `langs`, at `minReach` views or more as last read, in no
+   * narrative; highest views first, at most `limit`. Light rows: the words are matched in core and
+   * only the matches' standing is read (`standingRows`). By the first-seen index — measured
+   * 2026-10-24 on live data, 1,653 rows of two days in 0.19 s.
+   */
+  async fightPosts(sinceMs: number, langs: readonly string[], minReach: number, limit: number): Promise<readonly FightPostRow[]> {
+    if (langs.length === 0 || limit <= 0 || !(await this.migrated())) return [];
+    const since = new Date(sinceMs).toISOString();
+    const rows = await orEmpty(() => this.#db.query<{ item_id: string; author_key: string | null; lang: string | null; body: string; at: Date | string; reach: number | string | null }>(
+      `select i.item_id, i.author_key, i.lang, i.body, coalesce(i.posted_at, i.first_seen_at) as at,
+              (i.counters->'reach'->>'value')::double precision as reach
+         from public.item i
+        where i.first_seen_at >= $1 and coalesce(i.posted_at, i.first_seen_at) >= $1
+          and i.origin = 'observed' and i.lang = any($2::text[])
+          and (i.counters->'reach'->>'value')::double precision >= $3
+          and not exists (select 1 from internal.narrative_member m where m.item_id = i.item_id)
+        order by reach desc, i.item_id
+        limit $4`,
+      [since, [...langs], minReach, limit],
+    ), []);
+    return rows.map((r) => ({ itemId: r.item_id, authorKey: r.author_key, lang: r.lang, body: r.body, atMs: toMs(r.at) ?? 0, reach: r.reach === null ? null : Number(r.reach) }));
+  }
+
+  /**
+   * ★ THE MEME-WAR CATCH-UP (policy.v162 `narrative.fight.native.catchUpEveryMs`): stored posts found
+   * and gone up since `sinceMs`, at `minReach` views or more, whose words hold one of `terms`' words
+   * in that language (case-insensitive, a first sift: core `hasWord` decides), in no narrative or in
+   * an open one that is not a meme war with at most `maxPosts` posts (`narrativeId`, else null);
+   * highest views first, at most `limit`. Each word is sifted as written and upper-cased in its own
+   * language too (Turkish "ÇİN" is not what the database lower-cases "çin" to). Measured 2026-10-24
+   * on live data: five days, 120 rows in 0.95 s, by the first-seen index — so not every pass.
+   */
+  async fightWarPosts(sinceMs: number, terms: readonly { readonly lang: string; readonly words: readonly string[] }[], minReach: number, limit: number, maxPosts: number): Promise<readonly (FightPostRow & { readonly narrativeId: string | null })[]> {
+    const langs: string[] = [];
+    const likes: string[] = [];
+    const like = (w: string) => `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    for (const t of terms) {
+      for (const w of t.words) {
+        if (w === '') continue;
+        let upper = w;
+        try {
+          upper = w.toLocaleUpperCase(t.lang);
+        } catch {
+          upper = w.toUpperCase();
+        }
+        for (const form of new Set([w, upper])) {
+          langs.push(t.lang);
+          likes.push(like(form));
+        }
+      }
+    }
+    if (langs.length === 0 || limit <= 0 || !(await this.migrated())) return [];
+    const withFight = await this.#hasColumn('narrative', 'fight');
+    const notWar = withFight ? 'coalesce(cardinality(n.fight), 0) < 2' : 'true';
+    const since = new Date(sinceMs).toISOString();
+    const rows = await orEmpty(() => this.#db.query<{ item_id: string; author_key: string | null; lang: string | null; body: string; at: Date | string; reach: number | string | null; narrative_id: string | null }>(
+      `select i.item_id, i.author_key, i.lang, i.body, coalesce(i.posted_at, i.first_seen_at) as at,
+              (i.counters->'reach'->>'value')::double precision as reach, m.narrative_id
+         from public.item i
+         left join internal.narrative_member m on m.item_id = i.item_id
+         left join internal.narrative n on n.narrative_id = m.narrative_id
+        where i.first_seen_at >= $1 and coalesce(i.posted_at, i.first_seen_at) >= $1
+          and i.origin = 'observed'
+          and (i.counters->'reach'->>'value')::double precision >= $4
+          and exists (select 1 from unnest($2::text[], $3::text[]) as t(lang, pat) where t.lang = i.lang and i.body ilike t.pat)
+          and (m.item_id is null or (n.state = 'open' and ${notWar} and n.member_count <= $6))
+        order by reach desc, i.item_id
+        limit $5`,
+      [since, langs, likes, minReach, limit, maxPosts],
+    ), []);
+    return rows.map((r) => ({ itemId: r.item_id, authorKey: r.author_key, lang: r.lang, body: r.body, atMs: toMs(r.at) ?? 0, reach: r.reach === null ? null : Number(r.reach), narrativeId: r.narrative_id }));
+  }
+
+  /**
+   * ★ THE QUOTES OF A MEME WAR'S POSTS (policy.v169 `narrative.fight.native.answersOn`): stored posts
+   * found and gone up since `sinceMs`, in one of `langs`, at `minReach` views or more, that quote one
+   * of `targets` (public.item.reproduction_of) or name one among their links (internal.post_reference,
+   * 0118) — in no narrative, or in an open one that is not a meme war with at most `maxPosts` posts,
+   * as `fightWarPosts`. Each with what it quotes and links, once each (`refersTo`). Highest views
+   * first, at most `limit`. Measured 2026-10-24 on live data: seven days, 58 war posts, 0.4-0.9 s by
+   * the first-seen index — so on the catch-up's cadence, not every pass. Before 0118 the quotes only.
+   */
+  async fightQuotes(sinceMs: number, targets: readonly string[], langs: readonly string[], minReach: number, limit: number, maxPosts: number): Promise<readonly (FightPostRow & { readonly narrativeId: string | null; readonly refersTo: readonly string[] })[]> {
+    if (targets.length === 0 || langs.length === 0 || limit <= 0 || !(await this.migrated())) return [];
+    const refs = await this.#db.query<{ t: string | null }>(`select to_regclass('internal.post_reference')::text as t`);
+    const linked = (refs[0]?.t ?? null) !== null;
+    const withFight = await this.#hasColumn('narrative', 'fight');
+    const notWar = withFight ? 'coalesce(cardinality(n.fight), 0) < 2' : 'true';
+    const since = new Date(sinceMs).toISOString();
+    const rows = await orEmpty(() => this.#db.query<{ item_id: string; author_key: string | null; lang: string | null; body: string; at: Date | string; reach: number | string | null; narrative_id: string | null; refs: string[] | null }>(
+      `select i.item_id, i.author_key, i.lang, i.body, coalesce(i.posted_at, i.first_seen_at) as at,
+              (i.counters->'reach'->>'value')::double precision as reach, m.narrative_id,
+              array_remove(array[i.reproduction_of], null) || ${linked ? "coalesce(r.refers_to, '{}'::text[])" : "'{}'::text[]"} as refs
+         from public.item i
+         ${linked ? 'left join internal.post_reference r on r.item_id = i.item_id' : ''}
+         left join internal.narrative_member m on m.item_id = i.item_id
+         left join internal.narrative n on n.narrative_id = m.narrative_id
+        where i.first_seen_at >= $1 and coalesce(i.posted_at, i.first_seen_at) >= $1
+          and i.origin = 'observed' and i.lang = any($3::text[])
+          and (i.counters->'reach'->>'value')::double precision >= $4
+          and (i.reproduction_of = any($2::text[])${linked ? ' or r.refers_to && $2::text[]' : ''})
+          and (m.item_id is null or (n.state = 'open' and ${notWar} and n.member_count <= $6))
+        order by reach desc, i.item_id
+        limit $5`,
+      [since, [...targets], [...langs], minReach, limit, maxPosts],
+    ), []);
+    return rows.map((r) => ({ itemId: r.item_id, authorKey: r.author_key, lang: r.lang, body: r.body, atMs: toMs(r.at) ?? 0, reach: r.reach === null ? null : Number(r.reach), narrativeId: r.narrative_id, refersTo: [...new Set(r.refs ?? [])] }));
+  }
+
+  /** These posts as the meme-war rule reads them (`fightPosts`' columns), any views, in any narrative. */
+  async fightRowsOf(itemIds: readonly string[]): Promise<readonly FightPostRow[]> {
+    if (itemIds.length === 0) return [];
+    const rows = await this.#db.query<{ item_id: string; author_key: string | null; lang: string | null; body: string; at: Date | string; reach: number | string | null }>(
+      `select i.item_id, i.author_key, i.lang, i.body, coalesce(i.posted_at, i.first_seen_at) as at,
+              (i.counters->'reach'->>'value')::double precision as reach
+         from public.item i where i.item_id = any($1::text[])`,
+      [[...itemIds]],
+    );
+    return rows.map((r) => ({ itemId: r.item_id, authorKey: r.author_key, lang: r.lang, body: r.body, atMs: toMs(r.at) ?? 0, reach: r.reach === null ? null : Number(r.reach) }));
+  }
+
+  /**
+   * Each narrative's oldest OWN post's time (never an early post's, 0100): where a meme war's
+   * catch-up window starts (core group/fight-native.ts `startAtMs`). A narrative with none is absent.
+   */
+  async ownStarts(ids: readonly string[]): Promise<ReadonlyMap<string, number>> {
+    if (ids.length === 0 || !(await this.migrated())) return new Map();
+    const early = (await this.earlyMigrated()) ? 'and not m.early' : '';
+    const rows = await orEmpty(() => this.#db.query<{ narrative_id: string; at: Date | string | null }>(
+      `select m.narrative_id, min(coalesce(i.posted_at, i.first_seen_at)) as at
+         from internal.narrative_member m join public.item i on i.item_id = m.item_id
+        where m.narrative_id = any($1::text[]) ${early}
+        group by m.narrative_id`,
+      [[...ids]],
+    ), []);
+    return new Map(rows.flatMap((r) => {
+      const t = toMs(r.at);
+      return t === null ? [] : [[r.narrative_id, t] as const];
+    }));
+  }
+
+  /**
+   * ★ THE LIVE MEME WARS: shown narratives the titler or the owner named two or more countries for
+   * (0130 `fight`), with a post that went up since `sinceMs` — the board keeps each of them while it
+   * is live (`narrative.fight.activeMs`), whatever the newest 200 are. Before 0130: none.
+   */
+  async liveWars(sinceMs: number): Promise<readonly StoredNarrative[]> {
+    if (!(await this.#hasColumn('narrative', 'fight'))) return [];
+    return this.#narratives("n.shown and cardinality(coalesce(n.fight, '{}'::text[])) >= 2 and n.newest_post_at >= $1", [new Date(sinceMs).toISOString()]);
+  }
+
   /** The board's narratives: shown, newest post first, at most `limit` (0106 narrative_board_idx). */
   async newest(limit: number): Promise<readonly StoredNarrative[]> {
     return this.#narratives('n.shown', [limit], 'order by n.newest_post_at desc nulls last, n.narrative_id limit $1');
   }
 
   /**
-   * The shown narratives off the board whose page is due again: never projected first, then the
-   * longest since (public.story_view.projected_at), at most `limit`, none of `skip`.
+   * The shown narratives off the board whose page is due again, at most `limit`, none of `skip`:
+   * TAKEN IN TURNS (`fairTurns`) from the ones never projected and the ones written longest ago
+   * (public.story_view.projected_at). Until 2026-10-23 the never-projected went first, always: about
+   * 115 narratives the listing rule drops every frame (so never written) took all 25 places each
+   * frame, and 751 of 957 pages went more than an hour without being written again — stale `dead`
+   * flags and "today" gains from 18–21 Oct. The caller also skips, for a while, a page it tried and
+   * could not write (services/project narrative-frame.ts `unwritten`).
+   *
+   * ★ Among the pageless, a LISTED one first (0135 `listed_at`): its page went missing (0135's seed of
+   * the ~840 the viral floor deleted on 23-24 Oct), so it is owed a page; an unlisted one is only asking
+   * to be listed, and the rules usually say no. Before 0135 the order is as it was.
    */
   async pagesDue(limit: number, skip: readonly string[]): Promise<readonly StoredNarrative[]> {
-    return this.#narratives(
-      'n.shown and not (n.narrative_id = any($2::text[]))',
+    const listedFirst = (await this.#hasColumn('narrative', 'listed_at')) ? '(n.listed_at is null), ' : '';
+    const never = await this.#narratives(
+      'n.shown and not (n.narrative_id = any($2::text[])) and not exists (select 1 from public.story_view v where v.story_id = n.narrative_id)',
       [limit, [...skip]],
-      'order by (select v.projected_at from public.story_view v where v.story_id = n.narrative_id) asc nulls first, n.narrative_id limit $1',
+      `order by ${listedFirst}n.updated_at, n.narrative_id limit $1`,
     );
+    const written = await this.#narratives(
+      'n.shown and not (n.narrative_id = any($2::text[])) and exists (select 1 from public.story_view v where v.story_id = n.narrative_id)',
+      [limit, [...skip]],
+      'order by (select v.projected_at from public.story_view v where v.story_id = n.narrative_id) asc, n.narrative_id limit $1',
+    );
+    return fairTurns(never, written, limit);
+  }
+
+  /**
+   * ★ ONCE LISTED, LISTED (0135): the narratives whose page the projector just wrote, marked the first
+   * time only — the column is never cleared by code, so a later rule never un-lists one. A no-op before
+   * 0135 (the projector then holds every page to the rules, as it did).
+   */
+  async markListed(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0 || !(await this.#hasColumn('narrative', 'listed_at'))) return;
+    await this.#db.query(`update internal.narrative set listed_at = now() where narrative_id = any($1::text[]) and listed_at is null`, [[...ids]]);
   }
 
   /**
@@ -546,8 +863,19 @@ export class PgNarrativeRepo {
         );
       }
 
+      /* The meme-war seeds' pair, only where nothing has answered yet; a war the owner named as his answer. */
+      const fights = (pass.fights ?? []).filter((f) => f.countries.length >= 2);
+      if (fights.length > 0 && (await this.#hasColumn('narrative', 'fight'))) {
+        for (const f of fights) {
+          await this.#db.query(`update internal.narrative set fight = $2::text[], fight_model = $3, fight_at = now() where narrative_id = $1 and fight is null`, [f.id, [...f.countries], f.named === true ? OWNER_TITLE_MODEL : FIGHT_SEED_MODEL]);
+        }
+      }
+
       /* The owner's merges: every post moves to the narrative he chose; the merged one stays, pointing there. */
-      const merges = pass.retired.filter((r): r is { id: string; into: string; by?: 'owner' | 'same_subject' } => r.into !== null && r.into !== r.id);
+      /* A quote merge is written only once 0126 lets merged_by say so: before it, it is not made at all. */
+      const storyMerges = pass.retired.some((r) => r.by === 'same_story') && (await this.#mergedByAllows('same_story'));
+      const warMerges = pass.retired.some((r) => r.by === 'meme_war') && (await this.#mergedByAllows('meme_war'));
+      const merges = pass.retired.filter((r): r is { id: string; into: string; by?: 'owner' | 'same_subject' | 'same_story' | 'meme_war' } => r.into !== null && r.into !== r.id && (r.by !== 'same_story' || storyMerges) && (r.by !== 'meme_war' || warMerges));
       const withBy = merges.length > 0 && (await this.#hasColumn('narrative', 'merged_by'));
       for (const r of merges) {
         /* Only from an open narrative into an open one: a merge read before another pass wrote is not applied over it. */
@@ -566,6 +894,34 @@ export class PgNarrativeRepo {
       for (const r of splits) {
         await this.#db.query(`update internal.narrative_member set narrative_id = $2 where narrative_id = $1 and item_id = any($3::text[])`, [r.from, r.into, [...r.members]]);
       }
+      /* The owner's adds, after his merges and splits (an add names where its narrative leads now). The
+         one-narrative-a-post index means the post's row moves; one in no narrative gets a row. */
+      const adds = pass.added ?? [];
+      const addedFrom: string[] = [];
+      for (const a of adds) {
+        const was = await this.#db.query<{ narrative_id: string }>(`select narrative_id from internal.narrative_member where item_id = $1`, [a.itemId]);
+        const moved = await this.#db.query<{ item_id: string }>(
+          `insert into internal.narrative_member (narrative_id, item_id)
+           select $2, $1
+            where exists (select 1 from public.item i where i.item_id = $1)
+              and exists (select 1 from internal.narrative t where t.narrative_id = $2 and t.state = 'open')
+           on conflict (item_id) do update set narrative_id = excluded.narrative_id${withEarly ? ', early = false' : ''}
+           returning item_id`,
+          [a.itemId, a.into],
+        );
+        if (moved.length > 0) addedFrom.push(a.into, ...was.map((w) => w.narrative_id));
+      }
+      /* The meme-war catch-up's moves: only from where the pass saw the post, into an open war. */
+      for (const mv of pass.moved ?? []) {
+        const moved = await this.#db.query<{ item_id: string }>(
+          `update internal.narrative_member m set narrative_id = $3${withEarly ? ', early = false' : ''}
+            where m.item_id = $1 and m.narrative_id = $2
+              and exists (select 1 from internal.narrative t where t.narrative_id = $3 and t.state = 'open')
+            returning m.item_id`,
+          [mv.itemId, mv.from, mv.into],
+        );
+        if (moved.length > 0) addedFrom.push(mv.into, mv.from);
+      }
       const removed = pass.removed ?? [];
       if (removed.length > 0) {
         await this.#db.query(
@@ -575,7 +931,7 @@ export class PgNarrativeRepo {
         );
       }
 
-      await this.#recount([...new Set([...n.map((x) => x.id), ...merges.map((r) => r.into), ...splits.map((r) => r.from), ...removed.map((r) => r.narrativeId)])]);
+      await this.#recount([...new Set([...n.map((x) => x.id), ...merges.map((r) => r.into), ...splits.map((r) => r.from), ...removed.map((r) => r.narrativeId), ...addedFrom])]);
       if (splits.length > 0) {
         await this.#db.query(
           `update internal.narrative n set state = 'gone', shown = false, updated_at = now()
@@ -636,6 +992,23 @@ export class PgNarrativeRepo {
 
   readonly #columns = new Map<string, Promise<boolean>>();
   /** Whether internal.<table>.<column> is there; asked once, never caught (as `migrated`). */
+  /** Whether merged_by's check names `value` (0126 adds 'same_story'); asked once. */
+  #mergedByAllows(value: string): Promise<boolean> {
+    const key = `merged_by=${value}`;
+    let p = this.#columns.get(key);
+    if (p === undefined) {
+      p = this.#db
+        .query<{ ok: boolean }>(
+          `select coalesce(bool_or(pg_get_constraintdef(oid) like '%' || $1 || '%'), false) as ok
+             from pg_constraint where conrelid = 'internal.narrative'::regclass and conname = 'narrative_merged_by_check'`,
+          [value],
+        )
+        .then((r) => r[0]?.ok === true);
+      this.#columns.set(key, p);
+    }
+    return p;
+  }
+
   #hasColumn(table: string, column: string): Promise<boolean> {
     const key = `${table}.${column}`;
     let p = this.#columns.get(key);
@@ -674,11 +1047,16 @@ export class PgNarrativeRepo {
     return rows.map((r) => r.address);
   }
 
-  /** The cheap model's title for a narrative, with the post count it was written for. */
+  /**
+   * The cheap model's title for a narrative, with the post count it was written for. ★ NEVER OVER
+   * THE OWNER'S: a title he typed (services/social "Rename", 0130) is marked `OWNER_TITLE_MODEL`,
+   * and this writes only where it is not, so a pass that asked before his rename landed cannot undo it.
+   */
   async setTitle(id: string, title: string, posts: number, model: string): Promise<void> {
     await this.#db.query(
-      `update internal.narrative set title = $2, title_posts = $3, title_model = $4, titled_at = now() where narrative_id = $1`,
-      [id, title, posts, model],
+      `update internal.narrative set title = $2, title_posts = $3, title_model = $4, titled_at = now()
+        where narrative_id = $1 and title_model is distinct from $5`,
+      [id, title, posts, model, OWNER_TITLE_MODEL],
     );
   }
 
@@ -690,6 +1068,112 @@ export class PgNarrativeRepo {
       [[...itemIds]],
     ), []);
     return new Map(rows.map((r) => [r.item_id, r.narrative_id] as const));
+  }
+
+  /**
+   * ★ THE STARTING POST'S READS (core group/narrative-origin.ts): each post's quoted and linked posts
+   * (internal.post_reference, 0118). A post with no row was never read with its links: absent, not
+   * "none". Empty before 0118. By primary key.
+   */
+  async references(itemIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    if (itemIds.length === 0) return new Map();
+    const rows = await orEmpty(() => this.#db.query<{ item_id: string; refers_to: string[] }>(
+      `select item_id, refers_to from internal.post_reference where item_id = any($1::text[])`,
+      [[...itemIds]],
+    ), []);
+    return new Map(rows.map((r) => [r.item_id, r.refers_to] as const));
+  }
+
+  /**
+   * ★ THE POST EACH OF THESE QUOTES (public.item.reproduction_of, policy.v145), apart from the links
+   * above: those are only the URLs in a post's words, and a quote carries its quoted post in the
+   * payload instead — on 23 Oct only 1,084 of a day's 3,606 quotes named theirs among their links,
+   * and none of the five "Vegeta is Algerian" posts did. Kept apart because the same-story merge was
+   * measured on the links alone (core group/narrative-origin.ts `quotes`). By primary key.
+   */
+  async quotes(itemIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    if (itemIds.length === 0) return new Map();
+    const rows = await this.#db.query<{ item_id: string; quoted: string }>(
+      `select item_id, reproduction_of as quoted from public.item where item_id = any($1::text[]) and reproduction_of is not null and reproduction_of <> item_id`,
+      [[...itemIds]],
+    );
+    return new Map(rows.map((r) => [r.item_id, [r.quoted]] as const));
+  }
+
+  /**
+   * ★ THE OWNER'S PASTED POSTS (0055 internal.missed_post), pasted since `sinceMs` and read, with
+   * their standing, for the regroup (policy.v145 `origin.missedLookbackMs`): a post he pasted takes
+   * part in the narratives though it is older than the regroup's window. Empty before 0055.
+   */
+  async pastedPosts(sinceMs: number): Promise<readonly NarrativePostRow[]> {
+    const rows = await orEmpty(() => this.#db.query<PostRow>(
+      `select i.item_id, i.source, i.body, i.media, coalesce(i.posted_at, i.first_seen_at) as at, ${STANDING_COLUMNS}
+         from (select distinct mp.item_id from internal.missed_post mp
+                where mp.added_at >= $1 and mp.status = 'done' and mp.item_id is not null) f
+         join public.item i on i.item_id = f.item_id
+         ${STANDING_JOINS}`,
+      [new Date(sinceMs).toISOString()],
+    ), []);
+    return rows.map(toPost);
+  }
+
+  /** Each post's stored English (0081 public.post_translation), for the same-words join; none before 0081. */
+  async english(itemIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    if (itemIds.length === 0) return new Map();
+    const rows = await orEmpty(() => this.#db.query<{ item_id: string; text_en: string }>(
+      `select item_id, text_en from public.post_translation where item_id = any($1::text[]) and text_en is not null`,
+      [[...itemIds]],
+    ), []);
+    return new Map(rows.map((r) => [r.item_id, r.text_en] as const));
+  }
+
+  /**
+   * The posts, of these, that a coin is tied to: a coin's own link names it (internal.coin_post_link)
+   * or the coin-first route tied it (internal.coin_first_post, 0117). Such a post may start a narrative
+   * though the judge never passed it. By the posts' keys; empty before those tables.
+   */
+  async coinTied(itemIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (itemIds.length === 0) return new Set();
+    const links = await orEmpty(() => this.#db.query<{ item_id: string }>(
+      `select distinct i.item_id from public.item i
+         join internal.coin_post_link l on l.source = i.source and l.source_item_id = i.source_item_id
+        where i.item_id = any($1::text[])`,
+      [[...itemIds]],
+    ), []);
+    const first = await orEmpty(() => this.#db.query<{ item_id: string }>(`select item_id from internal.coin_first_post where item_id = any($1::text[])`, [[...itemIds]]), []);
+    return new Set([...links, ...first].map((r) => r.item_id));
+  }
+
+  /**
+   * ★ WHAT THE VIEWS BAR NEEDS OF A POST (core `clearsReachBar`): its readings up to `windowMs` after
+   * it went up (the growth paths only look there) and its highest reading of all (the total path).
+   * Two statements by the posts' ids, never a post's whole history.
+   */
+  async barReadings(itemIds: readonly string[], windowMs: number): Promise<ReadonlyMap<string, { readonly source: string; readonly postedAtMs: number | null; readonly readings: readonly { readonly atMs: number; readonly reach: number }[] }>> {
+    if (itemIds.length === 0) return new Map();
+    const early = await this.#db.query<{ item_id: string; source: string; posted_at: Date | string | null; captured_at: Date | string | null; value: number | string | null }>(
+      `select i.item_id, i.source, i.posted_at, o.captured_at, o.value
+         from public.item i
+         left join public.observation o
+           on o.item_id = i.item_id and o.kind = 'reach' and o.value is not null and o.fidelity_kind <> 'absent'
+          and i.posted_at is not null and o.captured_at <= i.posted_at + make_interval(secs => $2::double precision / 1000)
+        where i.item_id = any($1::text[])`,
+      [[...itemIds], windowMs],
+    );
+    const most = await this.#db.query<{ item_id: string; captured_at: Date | string; value: number | string }>(
+      `select distinct on (item_id) item_id, captured_at, value from public.observation
+        where item_id = any($1::text[]) and kind = 'reach' and value is not null and fidelity_kind <> 'absent'
+        order by item_id, value desc, captured_at`,
+      [[...itemIds]],
+    );
+    const out = new Map<string, { source: string; postedAtMs: number | null; readings: { atMs: number; reach: number }[] }>();
+    for (const r of early) {
+      const x = out.get(r.item_id) ?? { source: r.source, postedAtMs: toMs(r.posted_at), readings: [] };
+      if (r.captured_at !== null && r.value !== null) x.readings.push({ atMs: toMs(r.captured_at) ?? 0, reach: Number(r.value) });
+      out.set(r.item_id, x);
+    }
+    for (const r of most) out.get(r.item_id)?.readings.push({ atMs: toMs(r.captured_at) ?? 0, reach: Number(r.value) });
+    return out;
   }
 
   /** For the re-tune: narratives first shown since `sinceMs`, and every narrative call since it. */

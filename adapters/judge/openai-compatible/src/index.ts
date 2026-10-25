@@ -48,13 +48,13 @@ import { BudgetRefused, VendorUnavailable } from '@insidor/vendor-kit';
 import type { OpenJudgeResponse } from './client.ts';
 import type { HostModel } from './models.ts';
 
-export { CHAT_ENDPOINT, DEFAULT_BASE_URL, DEFAULT_VENDOR, OpenJudgeNotConfigured, billingReason, buildChatBody, decodeChatReply, openChatClient, rotated, routerFields, unfenced } from './client.ts';
+export { CHAT_ENDPOINT, DEFAULT_BASE_URL, DEFAULT_VENDOR, OpenJudgeNotConfigured, answerCapProblem, billingReason, buildChatBody, decodeChatReply, openChatClient, rotated, routerFields, unfenced } from './client.ts';
 export type { OpenChatConfig, OpenJudgeResponse } from './client.ts';
 export { accountCredits, closestModel, keyAllowance, listModels, parseModels } from './models.ts';
 export type { HostModel } from './models.ts';
 export { OPEN_NAMES_ENDPOINT, OPEN_PAIR_ENDPOINT, OPEN_TRANSLATE_ENDPOINT, chatBodyFromMessages, messagesReplyOf, openNamer, openSameSubject, openTranslator } from './questions.ts';
 export type { OpenAsk, OpenQuestionDeps, OpenSameSubject } from './questions.ts';
-export { OPEN_TITLE_ENDPOINT, TITLE_PROMPT_SHA, cleanTitle, openTitler, titleRequestText } from './titles.ts';
+export { OPEN_TITLE_ENDPOINT, TITLE_PROMPT_SHA, cleanCountries, cleanTitle, openTitler, titleRequestText } from './titles.ts';
 export type { OpenTitlerDeps } from './titles.ts';
 export { BACKUP_VENDOR, DEFAULT_BACKUP_BASE_URL, DEFAULT_BACKUP_MODEL, DEFAULT_OPEN_MODEL, DEFAULT_OPEN_PROVIDERS, KNOWN_MODELS, OPEN_API_KEY, OPEN_BACKUP_API_KEY, OPEN_BACKUP_BASE_URL, OPEN_BACKUP_MODEL, OPEN_BASE_URL, OPEN_MODEL, OPEN_POST_FIRST, OPEN_PROVIDERS, PRIMARY_POST_MODEL, TOGETHER_API_KEY, answerSide, isOpenJudgeId, judgeModelKey, openProviders, readOpenJudgeBackupSetup, readOpenJudgeSetup, readPostFirst, vendorOfHost } from './setup.ts';
 export type { OpenJudgeSetup, PostFirst } from './setup.ts';

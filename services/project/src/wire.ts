@@ -111,6 +111,10 @@ export interface WireCoin {
    * the far side of the decoder.
    */
   readonly priceChange24h: WireMeasured;
+  /** Dollars traded in the hour before the reading, over the coin's pools. 0 is a measured quiet hour. */
+  readonly volume1hUsd: WireMeasured;
+  /** Buy and sell transactions in that hour. */
+  readonly trades1h: WireMeasured;
   readonly tradable: boolean;
   /** Where the coin came from, with how we know. See `WireCoinOrigin`. */
   readonly origin: WireCoinOrigin;
@@ -157,7 +161,10 @@ export type WireCoinLink =
      `more`, only ever true and only on a feed post's own search: the search found more coins
      of the name than it kept, so the count is "at least". The coins themselves are never here;
      they are listed by GET /post/:id/coins (public.same_name_coin), opened by a person's tap. */
-  | { readonly kind: 'unsure'; readonly claimCount: number; readonly more?: true }
+  | { readonly kind: 'unsure'; readonly claimCount: number; readonly more?: true; readonly ownerList?: true }
+  /* `ownerList` (one post, one coin, Policy.oneCoin.mode 'live'): no coin was picked for this post,
+     so the card offers Create; the count and the list behind it are for the owner's screens only,
+     and every other viewer is shown "No coin yet" (the phone's `forViewer`). Absent in shadow. */
   | { readonly kind: 'one'; readonly coin: WireCoin }
   | { readonly kind: 'several'; readonly coins: readonly [WireCoin, WireCoin, ...WireCoin[]] };
 
@@ -203,6 +210,9 @@ export interface WireCoinEvidence {
       itself: the card says "Coin for this story", never "Links this post" (services/project
       story-coins.ts). Absent on every coin this post's own evidence or the owner's call on it settled. */
   readonly storyCoin?: true;
+  /** One post, one coin (Policy.oneCoin.mode 'live'): this is the coin picked for the post by who is
+      buying it — the card says "Coin for this post". The facts above still say only what holds. */
+  readonly picked?: true;
 }
 
 export interface WireBoardRow {
@@ -768,9 +778,13 @@ export interface WireStory {
    * views gained in it (Most viewed's order and the card's number), the posts we found in it, and
    * its place in the trending order for that window. The place is a position, 1 first; the number
    * that decides it is never sent. A dead narrative (`dead`) has the facts and no place: it is not
-   * in Trending.
+   * in Trending. `viralPosts` (policy.v157): its posts that went up in the window and have For You's
+   * views now (Policy.rising.fypMinReach), a fact about them that Trending is ordered by in part.
+   * `viralAccounts` (policy.v162): the accounts that posted them, each once — what the tab's Trending
+   * lists a story by (services/read narrative-sorts.ts) and its card says — and `viralMinViews` the
+   * views they each have at least, so the card can say the bar as a fact ("40K+ views").
    */
-  readonly inWindow?: readonly { readonly hours: number; readonly viewsGained: WireMeasured; readonly newPosts: number; readonly trendingPlace?: number }[];
+  readonly inWindow?: readonly { readonly hours: number; readonly viewsGained: WireMeasured; readonly newPosts: number; readonly viralPosts?: number; readonly viralAccounts?: number; readonly viralMinViews?: number; readonly trendingPlace?: number }[];
   /**
    * No post it lists went up in the last Policy.narrative.dead.afterMs (the owner's 48 hours): left out
    * of Trending, still in Most viewed and New, its page and posts still here. A fact about its posts'
@@ -779,6 +793,12 @@ export interface WireStory {
   readonly dead?: boolean;
   /** When the newest post it lists went up (when we saved it, for a source that gave no time). */
   readonly lastPostAt?: WireInstant;
+  /**
+   * The countries whose users are trading memes and insults in it — an online meme war (Policy
+   * .narrative.fight, 0130), alphabetical, two or more. Absent when it is not one, was never asked,
+   * or has had no post in the last `fight.activeMs`. The app gathers these under one umbrella.
+   */
+  readonly countries?: readonly string[];
   /** First found: the earliest moment we saved any post it lists now (item.first_seen_at). */
   readonly foundAt?: WireInstant;
   /**

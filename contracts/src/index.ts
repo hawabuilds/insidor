@@ -51,6 +51,7 @@ export type {
   Millis,
   Observation,
   Rate,
+  ReproducedPost,
   StoredRate,
 } from './vocabulary.ts';
 export {
@@ -76,6 +77,7 @@ export type {
   Asset,
   AssetOrigin,
   Depth,
+  LastHourTrading,
   MarketAbsenceReason,
   MarketCapBasis,
   MarketClass,
@@ -97,6 +99,7 @@ export {
   MINT_TIME_CONFIDENCES,
   MINT_TIME_SOURCES,
   OBSERVED_ASSET_ORIGINS,
+  PAIRED_TOKEN_ORIGIN,
   TRADE_COST_CODES,
 } from './asset.ts';
 

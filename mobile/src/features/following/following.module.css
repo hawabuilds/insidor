@@ -8,26 +8,19 @@
  * so "bought" and "sold" use them and nothing else on the row does.
  */
 
-/* The title row: "Feed" at 24px, the round bell at its right with a purple dot when something is unread. */
+/* The title row is the shared one (shared/ui/screen-header.module.css): "Feed" in the same place and face as
+   every tab, the round bell at its right (44px, the tap size) with a purple dot when something is
+   unread. The chips
+   start 15px under the title, as they did. */
 .titleRow {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.title {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  color: var(--text-1);
+  margin-bottom: 8px;
 }
 
 .bell {
   position: relative;
-  width: 40px;
-  height: 40px;
+  width: var(--tap);
+  height: var(--tap);
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -37,8 +30,8 @@
 
 .dot {
   position: absolute;
-  top: 9px;
-  right: 10px;
+  top: 10px;
+  right: 11px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -46,7 +39,7 @@
   box-shadow: 0 0 0 2px var(--card);
 }
 
-/* The tabs as For You's sort chips (features/feed/feed.module.css): the chosen one #241A3A with #E4D6FF text. */
+/* The tabs as For You's sort chips (features/feed/feed.module.css): the chosen one white on a lighter grey. */
 .chips {
   display: flex;
   gap: 2px;
@@ -59,14 +52,14 @@
   padding: 0 12px;
   border-radius: 999px;
   background: transparent;
-  color: #8b8794;
-  font-size: 13.5px;
+  color: var(--text-2);
+  font-size: var(--type-body);
   font-weight: 600;
 }
 
 .chipOn {
-  background: #241a3a;
-  color: #e4d6ff;
+  background: var(--tag-bg);
+  color: var(--text-1);
 }
 
 /* Top calls' This week / All time, as For You's window toggle. */
@@ -80,21 +73,21 @@
   display: flex;
   padding: 3px;
   border-radius: 10px;
-  background: #16151c;
+  background: var(--card);
 }
 
 .windows button {
   height: 26px;
   padding: 0 9px;
   border-radius: 7px;
-  color: #8b8794;
+  color: var(--text-2);
   font-size: 12px;
   font-weight: 700;
 }
 
 .windows .windowOn {
-  background: #2a2733;
-  color: #fff;
+  background: var(--tag-bg);
+  color: var(--text-1);
 }
 
 /* ── Trador's rows: no box, spacing between them ("a feed of boxes reads as a list of adverts") ── */
@@ -286,8 +279,8 @@
 /* People to follow, in Following's place while you follow nobody. */
 .heading {
   margin: 20px 0 4px;
-  font-size: 15px;
-  font-weight: 700;
+  font-size: var(--type-section);
+  font-weight: 600;
   color: var(--text-1);
 }
 
@@ -329,7 +322,8 @@
   color: var(--text-3);
 }
 
-/* Trador's Follow pill: 36px in a 44px tap area. */
+/* Trador's Follow pill: 36px in a 44px tap area, as the approved profile mockup draws it: Follow is
+   solid purple with white 600 text, Following an outline pill on the card (tokens.css --follow-line). */
 .follow {
   flex-shrink: 0;
   height: 44px;
@@ -345,11 +339,12 @@
   border-radius: 999px;
   background: var(--brand);
   color: #fff;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--type-body);
+  font-weight: 600;
 }
 
 .follow.on span {
-  background: var(--overlay-wash);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--follow-line);
   color: var(--text-1);
 }

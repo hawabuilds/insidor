@@ -48,6 +48,8 @@ export interface Evidence {
   readonly permalink: string;
   readonly excerpt: string;
   readonly thumbUrl: string | null;
+  /** Our storage's copy of that picture, by file name; null when there is none yet. */
+  readonly thumbFile: string | null;
   readonly postedAt: Instant;
   /** Why this post is in the story, in plain English, written by the server. */
   readonly relation: string;
@@ -74,6 +76,8 @@ export interface Story {
   readonly title: string;
   readonly summary: readonly [string, string];
   readonly thumbUrl: string | null;
+  /** Our storage's copy of that picture, by file name; null when there is none yet. */
+  readonly thumbFile: string | null;
 
   readonly reach: Measured;
   /**
@@ -150,6 +154,12 @@ export interface Story {
   /** No post it lists went up in the last 48 hours: left out of Trending, still in Most viewed and New. False from a server that does not say. */
   readonly dead: boolean;
   /**
+   * The countries whose users are trading memes and insults in it — an online meme war (services/
+   * project, Policy.narrative.fight), alphabetical, two or more; null when it is not one, has had no
+   * post for a week, or the server does not say. The tab gathers these under "Twitter World War".
+   */
+  readonly countries: readonly string[] | null;
+  /**
    * The tab's Trending: views a minute over the last 30 minutes (`now`) and over the hour before
    * (`before`), its posts' speeds added up over those whose readings measure both. Null when no post
    * was measured, or from a server that does not send it.
@@ -158,6 +168,12 @@ export interface Story {
   /** Views gained over the last 24 hours and 7 days (Most viewed Today, Week). Null from a server that does not send them. */
   readonly viewsGainedDay: Measured | null;
   readonly viewsGainedWeek: Measured | null;
+  /**
+   * How many coins its page's Choose coin lists: those launched no earlier than ten minutes before
+   * its oldest post, or its own (services/read coins-made.ts, the rule of shared/coins-made.ts). Only
+   * the Narratives tab's lists send it; null from any other read, or when the server could not count.
+   */
+  readonly coinsMade: number | null;
 }
 
 export interface ViewsGained {
@@ -178,6 +194,9 @@ export interface InWindow {
   readonly newPosts: number;
   /** Its place in Trending for the window; null for a dead narrative, which is not in Trending. */
   readonly trendingPlace: number | null;
+  /** The accounts whose post went up in the window and has at least `viralMinViews` views now; null when the server did not say. */
+  readonly viralAccounts: number | null;
+  readonly viralMinViews: number | null;
 }
 
 /**
@@ -201,4 +220,21 @@ export interface NarrativesList {
   readonly tick: number;
   readonly stories: readonly Story[];
   readonly provenance: BoardProvenance;
+  /** The meme wars' list only (GET /narratives/:view/fights): the one coin the owner chose for the whole Twitter World War, or null. */
+  readonly warCoin: WarCoin | null;
+}
+
+/**
+ * The Twitter World War's coin (services/read war-coin.ts): the coin's own facts and its current
+ * market reading, each number an absence with its reason when there is none (an old reading is
+ * "not read yet", never yesterday's cap).
+ */
+export interface WarCoin {
+  readonly address: string;
+  readonly ticker: string | null;
+  readonly name: string | null;
+  readonly imageUrl: string | null;
+  readonly marketCapUsd: Measured;
+  readonly changePct: Delta;
+  readonly tradable: boolean;
 }

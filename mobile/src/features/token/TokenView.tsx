@@ -12,7 +12,8 @@
  * ★ TWO WHOLE TRADES ABOVE BUY AND SELL ON A 390 BY 844 PHONE (the owner, 2026-10-17). The top half,
  * down to and including the interval row, is as it was; the card is 68px, the filter sits in the
  * tabs row, a trade is one 33px line, and the Buy and Sell bar is slimmer. Growing any of them
- * pushes the second trade under the bar.
+ * pushes the second trade under the bar. (The pair and venue chips now read the chart's pool, at
+ * the same height; see below.)
  *
  * ★ ONE BODY FOR BOTH WAYS IN. A coin opened from a narrative (TokenPage) and one opened from
  * Search (SearchedToken) are the same page, as Trador's one AssetPage is for every coin: they
@@ -29,8 +30,14 @@
  * Choose coin and the For You card show for that coin. Until anything is read, the header holds a
  * small placeholder where the number goes, never "$0" or an empty space.
  *
- * What breaks if changed carelessly: liquidity is the coin's own read when known, else the market
- * profile's; an absent one is a dash with its reason, and only once the profile has answered.
+ * ★ THE PAIR AND THE LIQUIDITY ARE THE CHART'S POOL'S (the owner, 2026-10-21, the one change to the
+ * top half since): the pair chip names the token the pool pairs the coin with (MSTRx for Laura,
+ * tagged "Stock"), the venue chip the pool's dex when that says something new, and "Liq" the pool's
+ * depth. A SOL-paired coin on the launchpad looks as it did. See pair-view.ts.
+ *
+ * What breaks if changed carelessly: liquidity is the chart's pool's when read, else the coin's own
+ * read, else the market profile's; an absent one is a dash with its reason, and only once the
+ * profile has answered.
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -43,7 +50,8 @@ import { useCoinCap } from '../../shared/useCoinCap.ts';
 import { useWallet } from '../../shared/wallet.tsx';
 import { useToast } from '../../shared/ui/ComingSoon.tsx';
 import { CoinLogo } from '../../shared/ui/CoinLogo.tsx';
-import { BackIcon, CopyIcon, ExternalIcon } from '../../shared/ui/icons.tsx';
+import { BackIcon, CheckIcon, CopyIcon, ExternalIcon } from '../../shared/ui/icons.tsx';
+import { useCopied } from '../../shared/useCopied.ts';
 import { Comments } from '../comments/Comments.tsx';
 import { TradeBar } from '../trade/TradeBar.tsx';
 import { defaultTimeframe } from './chart-data.ts';
@@ -56,11 +64,13 @@ import type { TapeFilter } from './trades-view.ts';
 import { ViralPost } from './ViralPost.tsx';
 import { NarrativeCard } from './NarrativeCard.tsx';
 import { narrativeIdFor } from './coin-narrative.ts';
+import { pairChip, pairFrom, poolLiquidity, shownName, venueChip, type CoinListing, type PairChip, type PairRead } from './pair-view.ts';
 
 export type { TokenFacts } from './token-facts.ts';
 import styles from './token.module.css';
 import { tickerText } from '../../shared/format/ticker.ts';
 import { goBack } from '../../shared/nav.ts';
+import { useScreenActive } from '../../shared/screen-active.ts';
 import type { Route } from '../../shared/route.ts';
 
 type Panel = 'trades' | 'comments' | 'info';
@@ -104,7 +114,6 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   const toast = useToast();
   const { state: walletState } = useWallet();
   const account = walletState.kind === 'connected' ? walletState.account : null;
-  const ticker = facts.ticker ?? '—';
   const [tf, setTf] = useState<MarketTimeframe>(() =>
     defaultTimeframe({ onCurve: facts.venue === 'curve', launchedAt: facts.launchedAt.known ? facts.launchedAt.at : null, now: Date.now() }),
   );
@@ -113,10 +122,13 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   const tape = tapeFilterFor(pickedTape, account);
   const tabs = useRef<HTMLDivElement>(null);
   const [loaded, reload] = useLoad(`market:${facts.coinId}:${tf}`, (signal) => fetchCoinMarket(facts.coinId, tf, signal), 'memory');
+  /* Kept behind another page for Back (App.tsx), the page polls nothing; back on screen it reads at once. */
+  const active = useScreenActive();
   useEffect(() => {
+    if (!active) return;
     const timer = setInterval(reload, MARKET_POLL_MS);
     return () => clearInterval(timer);
-  }, [reload]);
+  }, [reload, active]);
   const market: CoinMarket | null = loaded.state === 'ready' ? loaded.value : null;
   /* Every read's price goes to the shared store, so every screen showing this coin agrees. */
   useEffect(() => {
@@ -138,15 +150,24 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   const cap = useCoinCap(facts.address, servedCap(facts, about), false, facts.price);
   /* Nothing read yet, from either source: a placeholder where the number goes. */
   const capWaiting = !cap.known && (loaded.state === 'loading' || aboutLoad.state === 'loading');
-  const liquidity: Measured | 'loading' = facts.liquidityUsd?.known === true ? facts.liquidityUsd : about !== null ? (about.liquidityUsd.known ? about.liquidityUsd : (facts.liquidityUsd ?? about.liquidityUsd)) : aboutLoad.state === 'loading' ? 'loading' : (facts.liquidityUsd ?? { known: false, pending: 'unreadable' });
+  /* The chart's pool (pair-view.ts): kept from the last read, so switching timeframe does not unknow it. */
+  const [pair, setPair] = useState<PairRead>('unread');
+  useEffect(() => setPair((kept) => pairFrom(market, kept)), [market]);
+  const pairShown = pairChip(pair);
+  const venueShown = venueChip(pair, facts.venueLabel, facts.address);
+  const served: Measured | 'loading' = facts.liquidityUsd?.known === true ? facts.liquidityUsd : about !== null ? (about.liquidityUsd.known ? about.liquidityUsd : (facts.liquidityUsd ?? about.liquidityUsd)) : aboutLoad.state === 'loading' ? 'loading' : (facts.liquidityUsd ?? { known: false, pending: 'unreadable' });
+  const liquidity = poolLiquidity(pair, served);
+  /* The coin's name as its market lists it, over our name index's (pair-view.ts `shownName`). */
+  const [listed, setListed] = useState<CoinListing | null>(null);
+  useEffect(() => {
+    if (market?.kind === 'read' && market.coin !== null) setListed(market.coin);
+  }, [market]);
+  const named = shownName(listed, facts.ticker, facts.name);
+  const ticker = named.ticker ?? '—';
 
+  const { copied, copy: copyText } = useCopied();
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(facts.address);
-      toast('Address copied');
-    } catch {
-      toast('Could not copy', 'Select the address under Info instead.');
-    }
+    if (!(await copyText(facts.address))) toast('Could not copy', 'Select the address under Info instead.');
   };
 
   return (
@@ -157,19 +178,19 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
       {notice}
 
       <div className={styles['head']}>
-        <CoinLogo address={facts.address} ticker={facts.ticker ?? facts.name} imageUrl={facts.imageUrl} size={44} />
+        <CoinLogo address={facts.address} ticker={named.ticker ?? named.name} imageUrl={facts.imageUrl} size={44} />
         <div className={styles['headText']}>
           <h1>{ticker}</h1>
-          <div className={styles['name']}>{facts.name ?? ''}</div>
+          <div className={styles['name']}>{named.name ?? ''}</div>
         </div>
         {/* The coin's own links, aligned to the logo as Trador aligns them; none, no row. */}
         {about !== null ? <SocialRow links={about.links} /> : null}
       </div>
 
       <div className={styles['chips']}>
-        <span className={styles['pair']} title="Priced in SOL">SOL</span>
-        <a className={styles['chip']} href={`https://pump.fun/coin/${facts.address}`} target="_blank" rel="noopener noreferrer" title={`Open ${ticker} on ${facts.venueLabel}`}>
-          {facts.venueLabel}
+        <PairTag chip={pairShown} />
+        <a className={styles['chip']} href={venueShown.url} target="_blank" rel="noopener noreferrer" title={`Open ${ticker} on ${venueShown.label}`}>
+          {venueShown.label}
         </a>
         {chips.map((c) => (
           <span key={c} className={`${styles['chip']} ${styles['chipBrand']}`}>{c}</span>
@@ -177,9 +198,9 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
       </div>
 
       <div className={styles['mintRow']}>
-        <span className={styles['mint']}>
+        <span className={`${styles['mint']} ${copied ? styles['copied'] : ''}`}>
           <span className={styles['mono']}>{shortAddress(facts.address, 5)}</span>
-          <button type="button" onClick={() => void copy()} aria-label="Copy mint address"><CopyIcon size={12} /></button>
+          <button type="button" onClick={() => void copy()} aria-label={copied ? 'Address copied' : 'Copy mint address'}>{copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}</button>
           <a href={`https://solscan.io/token/${facts.address}`} target="_blank" rel="noopener noreferrer" aria-label="View mint on the explorer"><ExternalIcon size={12} /></a>
         </span>
       </div>
@@ -209,17 +230,36 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
 
       <div className={styles['panel']}>
         {panel === 'trades' ? <TradesPanel ticker={ticker} trades={read?.trades != null && read.trades.length > 0 ? read.trades : null} note={tradesNote(loaded.state, market)} account={account} now={now} filter={tape} /> : null}
-        {panel === 'comments' ? <Comments subject={`coin:${facts.coinId}`} holdersOf={facts.ticker !== null ? tickerText(facts.ticker) : 'this coin'} about={ticker} /> : null}
-        {panel === 'info' ? <InfoPanel facts={facts} market={market} about={about} tradable={facts.tradable} now={now} insidor={insidor} /> : null}
+        {panel === 'comments' ? <Comments subject={`coin:${facts.coinId}`} holdersOf={named.ticker !== null ? tickerText(named.ticker) : 'this coin'} about={ticker} /> : null}
+        {panel === 'info' ? <InfoPanel facts={facts} market={market} about={about} tradable={facts.tradable} now={now} insidor={insidor} pair={pair} /> : null}
       </div>
 
-      <TradeBar mint={facts.address} ticker={ticker} priceUsd={latestPrice(market) ?? facts.price} off={offBar} />
+      <TradeBar mint={facts.address} ticker={ticker} priceUsd={latestPrice(market) ?? facts.price} subline={pairShown.kind === 'token' && pairShown.stock ? `paired with ${pairShown.ticker}` : named.name} off={offBar} />
     </>
   );
 }
 
 /**
- * Trador's CurveProgress: how far along the launchpad's curve, the bar and its percentage side by
+ * What the coin is priced in: "SOL" as Trador's PairTicker, or the token its pool pairs it with,
+ * with that token's picture and, for a tokenised stock, a "Stock" tag. Before the first read, a
+ * quiet bar holds the place: the page does not yet know, so it does not say.
+ */
+function PairTag({ chip }: { chip: PairChip }) {
+  if (chip.kind === 'unread') return <span className={styles['pair']} aria-label="reading"><span className={styles['pairWait']} /></span>;
+  if (chip.kind === 'sol') return <span className={styles['pair']} title="Priced in SOL">SOL</span>;
+  return (
+    <>
+      <span className={`${styles['pair']} ${styles['pairToken']}`} title={`Priced in ${chip.ticker}`}>
+        <CoinLogo address={chip.address} ticker={chip.ticker} imageUrl={chip.imageUrl} size={14} small />
+        {chip.ticker}
+      </span>
+      {chip.stock ? <span className={`${styles['pair']} ${styles['pairStock']}`}>Stock</span> : null}
+    </>
+  );
+}
+
+/**
+ * Trador's CurveProgress:how far along the launchpad's curve, the bar and its percentage side by
  * side (length alone is a comparison, the question is absolute). Green from halfway, as Trador's.
  */
 export function CurveProgress({ pct }: { pct: number }) {

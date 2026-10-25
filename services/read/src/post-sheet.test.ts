@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 
 import type { CoinQuote } from '@insidor/market-dexscreener';
 
-import { createPostSheet, launchClock, SHEET_COINS_SQL, SHEET_LIST_SQL, SHEET_POST_SQL, SHEET_STORY_SQL, sheetMedia } from './post-sheet.ts';
+import { createPostSheet, launchClock, SHEET_COINS_SQL, SHEET_LIST_SQL, SHEET_POST_SQL, SHEET_QUOTED_MEDIA_SQL, SHEET_STORY_FIRST_SQL, SHEET_STORY_SQL, sheetMedia } from './post-sheet.ts';
+import { QUOTE_FACES_SQL } from './quote-faces.ts';
+import { PICTURE_FILES_SQL } from './post-pics.ts';
 import type { Row } from './queries.ts';
 
 const SILENT = { info: () => undefined, error: () => undefined } as never;
@@ -55,11 +57,27 @@ test('an outage is not an empty market: every cap is "not read yet"', async () =
 
 test('a post no feed holds is a 404, and its narrative is named when it is in one', async () => {
   assert.equal((await createPostSheet(deps({})).sheet('x:gone')).status, 404);
-  const sheet = createPostSheet(deps({ [SHEET_POST_SQL]: [{ payload: { ...POST, coins: { kind: 'none' } }, media: [] }], [SHEET_STORY_SQL]: [{ story_id: 'st_1', title: 'Goliath', posts: 12 }] }));
-  assert.deepEqual(JSON.parse((await sheet.sheet('x:1')).body).story, { storyId: 'st_1', title: 'Goliath', posts: 12 });
+  const sheet = createPostSheet(deps({ [SHEET_POST_SQL]: [{ payload: { ...POST, coins: { kind: 'none' } }, media: [] }], [SHEET_STORY_SQL]: [{ story_id: 'st_1', title: 'Goliath', posts: 12 }], [SHEET_STORY_FIRST_SQL]: [{ first: 1_792_400_000_000 }] }));
+  /* With when its oldest post went up, so the app lists only the coins made after it. */
+  assert.deepEqual(JSON.parse((await sheet.sheet('x:1')).body).story, { storyId: 'st_1', title: 'Goliath', posts: 12, firstPostedAt: 1_792_400_000_000 });
   assert.equal(JSON.parse((await sheet.sheet('x:1')).body).storyCard, null, 'a story the board does not list gets no card');
   const listed = createPostSheet(deps({ [SHEET_POST_SQL]: [{ payload: { ...POST, coins: { kind: 'none' } }, media: [] }], [SHEET_STORY_SQL]: [{ story_id: 'st_1', title: 'Goliath', posts: 12, thumb_url: 'https://p/t.jpg', listed: true }] }));
   assert.deepEqual(JSON.parse((await listed.sheet('x:1')).body).storyCard, { storyId: 'st_1', title: 'Goliath', posts: 12, thumbUrl: 'https://p/t.jpg' });
+});
+
+test('★ our copies of the card\'s, the media\'s and the narrative card\'s pictures are named beside their links', async () => {
+  const F = 'abcdefabcdefabcdefabcdefabcdef01';
+  const cover = 'https://p16.example/obj/c~cover.jpeg?x-expires=1&x-signature=s';
+  const sheet = createPostSheet(deps({
+    [SHEET_POST_SQL]: [{ payload: { ...POST, coins: { kind: 'none' }, thumbUrl: cover }, media: [{ kind: 'video', uri: cover, durationMs: 9_000 }] }],
+    [SHEET_STORY_SQL]: [{ story_id: 'st_1', title: 'Goliath', posts: 12, thumb_url: 'https://p/t.jpg', listed: true }],
+    [PICTURE_FILES_SQL]: [{ link_path: 'https://p16.example/obj/c~cover.jpeg', file: F }, { link_path: 'https://p/t.jpg', file: F }],
+  }));
+  const body = JSON.parse((await sheet.sheet('x:1')).body);
+  assert.equal(body.post.thumbFile, F);
+  assert.equal(body.media.posterFile, F);
+  assert.equal(body.media.posterUrl, cover, 'the link is still sent: the app falls back to it');
+  assert.equal(body.storyCard.thumbFile, F);
 });
 
 test('a video is offered to play only with an https mp4 of its own; otherwise its still, and nothing when there is no picture', () => {
@@ -87,4 +105,24 @@ test('★ a launch time is the chain\'s block time or not known: never the launc
   assert.deepEqual(launchClock('vendor_field', 3), { kind: 'unknown' }, 'a live notice is seconds off the block, still not it');
   assert.deepEqual(launchClock('vendor_field', null), { kind: 'unknown' }, 'an aggregator pair time is not a launch time');
   assert.deepEqual(launchClock(null, null), { kind: 'unknown' }, 'a time kept after the coin row was swept');
+});
+
+test('★ a quote post with no media of its own shows the quoted post\'s, with the quoted account\'s face and our picture copy', async () => {
+  const F = 'abcdefabcdefabcdefabcdefabcdef01';
+  const G = '0123456789abcdef0123456789abcdef';
+  const cat = 'https://pbs.twimg.com/media/cat.jpg';
+  const quoted = { id: 'x:2', authorLabel: '@catowner', authorName: 'Cat Owner', permalink: 'https://x.com/catowner/status/2', excerpt: 'my cat', thumbUrl: cat, thumbIsVideo: false, postedAt: { at: 1 } };
+  const sheet = createPostSheet(deps({
+    [SHEET_POST_SQL]: [{ payload: { ...POST, coins: { kind: 'none' }, thumbUrl: cat, quote: quoted }, media: [] }],
+    [SHEET_QUOTED_MEDIA_SQL]: [{ media: [{ kind: 'image', uri: cat, width: 900, height: 1200 }] }],
+    [PICTURE_FILES_SQL]: [{ link_path: cat, file: F }],
+    [QUOTE_FACES_SQL]: [{ id: 'x:2', picture_url: 'https://pbs.twimg.com/profile_images/1/me_400x400.jpg', picture_copy: G }],
+  }));
+  const body = JSON.parse((await sheet.sheet('x:1')).body);
+  assert.equal(body.media.posterUrl, cat, 'the meme is the sheet\'s media');
+  assert.equal(body.media.posterFile, F);
+  assert.equal(body.post.quote.thumbFile, F);
+  assert.equal(body.post.quote.authorPictureUrl, 'https://pbs.twimg.com/profile_images/1/me_400x400.jpg');
+  assert.equal(body.post.quote.authorPictureFile, G);
+  assert.equal(body.post.quote.excerpt, 'my cat');
 });

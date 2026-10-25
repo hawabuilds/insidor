@@ -46,7 +46,7 @@ import { asDb, createPool, DB_ROLE, withTransaction } from '@insidor/store';
 import { jupiter, NATIVE } from '@insidor/venue-jupiter';
 import { curveStates } from '@insidor/venue-solana-pumpfun/route.ts';
 
-import { assetsToRead, lastAnswers, writeReadings } from './db.ts';
+import { assetsToRead, firstHourOnly, lastAnswers, writeReadings } from './db.ts';
 import { toReading, tradeAnswer } from './reading.ts';
 import type { MarketReading } from './reading.ts';
 import { routesFor } from './trade-route.ts';
@@ -69,8 +69,23 @@ const DEFAULT_BASE_URL = 'https://api.dexscreener.com';
  */
 const REQUEST_TIMEOUT_MS = 15_000;
 
+/**
+ * The aggregator's pace (trade-route.ts says why): sent back to back it answered five quotes and
+ * refused the sixth on every pass. One every 1.2 s keeps a pass under 50 a minute, so the bound
+ * of 40 takes about 50 s, on the first pass of each reuse window only; a refusal is waited out
+ * for 5 s and asked once more. Not policy: how fast this vendor may be asked, not a product rule.
+ */
+const PROBE_GAP_MS = 1_200;
+const PROBE_RETRY_AFTER_MS = 5_000;
+/** A coin this pass cannot ask keeps a route the aggregator gave it this recently (reading.ts `keptRoute`). */
+const KEPT_ROUTE_MS = 3_600_000;
+
 /** The trade service's own ceiling on one aggregator quote (services/trade/src/main.ts). */
 const ROUTER_TIMEOUT_MS = 8_000;
+/* The saved posts' tied coins read each pass (db.ts savedPostCoins). A busy saved post had 19 tied
+   coins in three hours on 23 Oct; this leaves room for a few such posts inside the pass's bound
+   (Policy.market.maxAssetsPerPass), and the free source's cost is per call of 30 addresses. */
+const SAVED_COINS_PER_PASS = 60;
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 const trimmed = (name: string): string | null => {
@@ -159,8 +174,22 @@ async function main(): Promise<void> {
     );
   }
 
+  /* ★ THE LIGHT PASS (`light` on the command line, Policy.market.firstHour.light): only the tied
+     candidates in their first hour, every minute beside the full pass every five, so the early pick
+     sees a launch's first half hour minute by minute rather than once or twice. The same reading,
+     route and write path; fewer aggregator asks, since a coin this young is nearly always on its
+     curve. Off in the policy, it says so and reads nothing. */
+  const light = process.argv.includes('light');
+  const F = DEFAULT_POLICY.market.firstHour;
+  if (light && !(F.on && F.light.on)) {
+    console.log('light pass off (Policy.market.firstHour.light): nothing read');
+    await pool.end();
+    return;
+  }
+
   try {
-    const assets = await assetsToRead(
+    const firstHour = F.on ? { nowMs: now(), withinMs: F.withinMs, limit: light ? F.light.perPass : F.perPass } : null;
+    const assets = light && firstHour !== null ? await firstHourOnly(asDb(pool), String(CHAIN), firstHour) : await assetsToRead(
       asDb(pool),
       String(CHAIN),
       DEFAULT_POLICY.market.maxAssetsPerPass,
@@ -168,6 +197,16 @@ async function main(): Promise<void> {
       DEFAULT_POLICY.coinVectors.untraded.on
         ? { nowMs: now(), afterLaunchMs: DEFAULT_POLICY.coinVectors.untraded.afterLaunchMs, withinMs: DEFAULT_POLICY.coinVectors.untraded.readWithinMs, limit: DEFAULT_POLICY.coinVectors.untraded.readsPerPass }
         : null,
+      /* The older coins a one-coin pick is weighing, read while it weighs them (db.ts). */
+      { nowMs: now(), withinMs: DEFAULT_POLICY.oneCoin.watchMs, limit: DEFAULT_POLICY.oneCoin.existing.readsPerPass },
+      /* The coins tied to saved posts while they are just launched, for the saved-post push (db.ts). */
+      { nowMs: now(), withinMs: DEFAULT_POLICY.notify.launch.maxLaunchAgeMs, limit: SAVED_COINS_PER_PASS },
+      /* The coins picked for posts and narratives, and the stated-name coins, read every pass (db.ts). */
+      DEFAULT_POLICY.runnerLink.running.on
+        ? { nowMs: now(), withinMs: DEFAULT_POLICY.runnerLink.running.pickWithinMs, limit: DEFAULT_POLICY.runnerLink.running.marketReadsPerPass }
+        : null,
+      /* The tied candidates in their first hour, read every pass for the early pick (db.ts). */
+      firstHour,
     );
     const refs: readonly AssetRef[] = assets.map((row) => ({
       chain: CHAIN,
@@ -194,13 +233,17 @@ async function main(): Promise<void> {
       keyOf,
       {
         curveStates: rpcUrl === null ? null : (mints) => curveStates(rpcUrl, mints),
+        pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         probe: (mint) =>
           router.quote({ inputMint: NATIVE, outputMint: mint, amount: probeLamports, slippageBps: DEFAULT_POLICY.trade.defaultSlippageBps }),
       },
       {
         nowMs: now(),
         reuseMs: DEFAULT_POLICY.market.poolRouteReuseMs,
-        maxProbes: DEFAULT_POLICY.market.maxPoolProbesPerPass,
+        maxProbes: light ? F.light.maxProbes : DEFAULT_POLICY.market.maxPoolProbesPerPass,
+        probeGapMs: PROBE_GAP_MS,
+        retryAfterMs: PROBE_RETRY_AFTER_MS,
+        keepMs: KEPT_ROUTE_MS,
       },
     );
 
@@ -240,10 +283,10 @@ async function main(): Promise<void> {
     }
 
     console.log(
-      `read venue=${String(VENUE_ID)} asked=${refs.length} calls=${batches.length} ` +
+      `read${light ? ' (light)' : ''} venue=${String(VENUE_ID)} asked=${refs.length} calls=${batches.length} ` +
         `written=${written} priced=${priced} no_market=${noMarket} unread=${failed} ` +
         `spent_usd=${meter.spentUsd().toFixed(4)} ` +
-        `route curve=${routeCounts.curve} pool=${routeCounts.pool} none=${routeCounts.none} ` +
+        `route curve=${routeCounts.curve} pool=${routeCounts.pool} kept=${routeCounts.kept} none=${routeCounts.none} ` +
         `not_asked=${routeCounts.notAsked} unavailable=${routeCounts.unavailable} ` +
         `probed=${routeCounts.probed} reused=${routeCounts.reused}${rpcUrl === null ? ' (no HELIUS_API_KEY: nobody asked)' : ''}`,
     );

@@ -299,6 +299,28 @@ export const ITEM_ORIGINS = [
 
 export type ItemOrigin = (typeof ITEM_ORIGINS)[number];
 
+/**
+ * A reproduced post as another post's payload carried it (`Item.reproducedPost`). What the card
+ * shows of it and nothing else: no counters, no carriers, no pointer of its own — it is a picture
+ * of the post at `readAt`, not a reading of it.
+ */
+export interface ReproducedPost {
+  readonly itemId: ItemId;
+  readonly source: SourceId;
+  readonly sourceItemId: string;
+  readonly authorKey: AuthorKey;
+  /** The account as the payload showed it; null fields when it gave none. */
+  readonly authorHandle: string | null;
+  readonly authorName: string | null;
+  readonly authorPictureUri: string | null;
+  readonly postedAt: Millis | null;
+  readonly lang: string | null;
+  readonly text: string;
+  readonly media: readonly MediaRef[];
+  /** When we read the payload that carried it. */
+  readonly readAt: Millis;
+}
+
 export interface Item {
   readonly itemId: ItemId; // ours
   readonly source: SourceId;
@@ -322,6 +344,23 @@ export interface Item {
   readonly rebroadcastOf: ItemId | null;
   /** Added ONE new authorship. The signal we sell. */
   readonly reproductionOf: ItemId | null;
+  /**
+   * Other posts of the same source that the post's own links name, in the order they appear — a
+   * post pointing at another by URL rather than by quoting it ("this is going viral: <link>").
+   * Absent when the source did not say what its links are (an unread link is not "names nothing");
+   * empty when it said and none is a post. Kept apart from `reproductionOf`, which counts as a
+   * reproduction everywhere: a link in passing is not one.
+   */
+  readonly refersTo?: readonly ItemId[];
+
+  /**
+   * The post `reproductionOf` names, as the source sent it INSIDE this post's own payload: its
+   * words, its pictures and who posted it, at no extra read. Absent when the source sent only the
+   * pointer (or none). Kept apart from the post itself, never stored as a post row: a post we only
+   * saw inline was not found by any search, and nothing that counts, judges or groups posts may
+   * meet it. The app shows it inside the reproducing post's card, as the source does.
+   */
+  readonly reproducedPost?: ReproducedPost;
 
   /** Reusable templates — a sound, an effect, a layout. Free carrier joins. */
   readonly formatIds: readonly string[];

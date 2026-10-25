@@ -280,3 +280,78 @@ test('★ the chain list is the chains we have OBSERVED, because the rail reads 
   /* Still ordered, so a caller looping over it does the same work in the same order twice. */
   assert.match(sql, /order by chain/);
 });
+
+test("the creator's opening buy is written once, and a missing field stays missing", async () => {
+  let sql = '';
+  let params: unknown[] = [];
+  const db: Db = {
+    query: async <R>(s: string, p?: readonly unknown[]): Promise<R[]> => {
+      sql = s.replace(/\s+/g, ' ');
+      params = [...(p ?? [])];
+      return [];
+    },
+  };
+  const repo = new PgAssetRepo(db);
+  const ref = (address: string) => ({ chain: chainId('solana'), address }) as Parameters<PgAssetRepo['recordOpenings']>[0][number]['ref'];
+  await repo.recordOpenings([
+    { ref: ref('A'), creatorBuyTokens: 0, creatorBuySol: 0, launchMcapSol: 28 },
+    { ref: ref('B'), creatorBuyTokens: null, creatorBuySol: null, launchMcapSol: null },
+  ]);
+  // First write wins: a stored buy is never moved by a later frame.
+  assert.match(sql, /creator_buy_tokens = coalesce\(a\.creator_buy_tokens, r\.tokens\)/);
+  assert.match(sql, /launch_mcap_sol = coalesce\(a\.launch_mcap_sol, r\.mcap\)/);
+  // A zero buy is sent as 0 and a missing one as null, never folded together.
+  assert.deepEqual(params[2], [0, null]);
+  assert.deepEqual(params[4], [28, null]);
+
+  sql = '';
+  await repo.recordOpenings([]);
+  assert.equal(sql, '', 'an empty page writes nothing');
+});
+
+test('mintedBetween reads the selection every time and a coin whole only when its row changed', async () => {
+  /* Two coins in the window; B is corrected between the reads (a new row version). Checked
+     against the live store, read only: the same coins in the same order for 40 stories, and
+     ~17% of the bytes once held. */
+  const table = new Map([
+    ['A', { v: '100', name: 'Alpha' }],
+    ['B', { v: '101', name: 'Beta' }],
+  ]);
+  const whole: string[][] = [];
+  let selections = 0;
+  const db: Db = {
+    query: async <R>(s: string, p?: readonly unknown[]): Promise<R[]> => {
+      if (s.includes('md5(string_agg')) return [{ d: [...table].map(([a, r]) => `${a}:${r.v}`).join(','), n: table.size } as R];
+      if (s.includes('xmin::text as v') && s.includes('limit $4')) {
+        selections += 1;
+        return [...table].map(([address, r]) => ({ address, v: r.v }) as R);
+      }
+      if (s.includes('address = any($2::text[])')) {
+        const asked = (p?.[1] ?? []) as string[];
+        whole.push(asked);
+        return asked.map((address) => ({
+          chain: 'solana', address, asset_key: `solana:${address}`, venue_id: 'v', origin: 'live_stream', minted_at: new Date(1000),
+          minted_at_source: 'stream', minted_at_conf: 'exact', minted_at_bound_s: null, symbol: address, name: table.get(address)?.name ?? null,
+          image_uri: null, decimals: 6, creator: null, declared_social: null, first_seen_at: new Date(1000), v: table.get(address)?.v,
+        }) as R);
+      }
+      throw new Error(`unexpected statement: ${s}`);
+    },
+  };
+  const repo = new PgAssetRepo(db);
+  const read = () => repo.mintedBetween(chainId('solana'), 0 as Millis, 2000 as Millis, 10, 'observed');
+
+  assert.deepEqual((await read()).map((a) => a.name), ['Alpha', 'Beta']);
+  assert.deepEqual(whole, [['A', 'B']]);
+  assert.deepEqual((await read()).map((a) => a.name), ['Alpha', 'Beta']);
+  assert.equal(whole.length, 1, 'nothing changed, nothing read whole');
+  assert.equal(selections, 1, 'an unchanged window is answered from its digest alone');
+  table.set('B', { v: '205', name: 'Beta (corrected)' });
+  assert.deepEqual((await read()).map((a) => a.name), ['Alpha', 'Beta (corrected)']);
+  assert.deepEqual(whole[1], ['B']);
+  assert.equal(selections, 2);
+  /* A new coin in the window: the digest moves, the selection is read, only the new coin whole. */
+  table.set('C', { v: '300', name: 'Gamma' });
+  assert.deepEqual((await read()).map((a) => a.name), ['Alpha', 'Beta (corrected)', 'Gamma']);
+  assert.deepEqual(whole[2], ['C']);
+});

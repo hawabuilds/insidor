@@ -8,7 +8,8 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
 import type { Row } from './queries.ts';
-import { LIST_NEW_SQL, cardOf, LIST_NUMBERS_SQL, LIST_PAGES_SQL, LIST_VIEWED_SQL, createNarrativeLists, numbersOf, parseNarrativeList, rankNarratives, type NumbersRow } from './narrative-sorts.ts';
+import { COINS_MADE_SQL } from './coins-made.ts';
+import { LIST_NEW_SQL, cardOf, LIST_NUMBERS_SQL, LIST_PAGES_SQL, LIST_VIEWED_SQL, createNarrativeLists, gainNow, GAIN_FRESH_MS, numbersOf, parseNarrativeList, rankNarratives, type NumbersRow } from './narrative-sorts.ts';
 
 const NOW = Date.parse('2026-10-18T15:00:00Z');
 const MIN = 60_000;
@@ -50,10 +51,39 @@ test('Trending: risers by ratio; dead, stale and unmeasured narratives are not o
   assert.deepEqual(rankNarratives(rows, 'trending', null, NOW), ['b', 'a']);
 });
 
+test('★ Trending with too few speeds is filled from the fresh pages\' last-hour gains (2026-10-21: empty while 19 had one)', () => {
+  const rows = nums([
+    row('a', { speeds: speeds(1000, 500), hour: '20' }),
+    row('big', { hour: '586867' }),
+    row('mid', { hour: '48254' }),
+    row('dead', { dead: true, hour: '900000' }),
+    row('stale', { projected_at: new Date(NOW - 40 * MIN), hour: '900000' }),
+    row('unread'),
+    row('flat', { hour: '0' }),
+  ]);
+  assert.deepEqual(rankNarratives(rows, 'trending', null, NOW), ['a', 'big', 'mid']);
+  assert.deepEqual(rankNarratives(rows, 'trending', 'tiktok', NOW), [], 'the site filter holds for the fill too');
+});
+
 test('Today and Week: by the gain, a narrative that does not say is left off, never 0', () => {
   const rows = nums([row('a', { day: '500', week: '9000' }), row('b', { day: '800', week: '100' }), row('c'), row('d', { dead: true, day: '50', week: '20000' })]);
   assert.deepEqual(rankNarratives(rows, 'today', null, NOW), ['b', 'a', 'd']);
   assert.deepEqual(rankNarratives(rows, 'week', null, NOW), ['d', 'a', 'b']);
+});
+
+test('Today and Week: a page measured an hour ago or more is left off, its old day is not today', () => {
+  const rows = nums([
+    row('old', { day: '11503284', week: '11503284', projected_at: new Date(NOW - 4 * 24 * 60 * MIN) }),
+    row('edge', { day: '9000', week: '9000', projected_at: new Date(NOW - GAIN_FRESH_MS) }),
+    row('unwritten', { day: '7000', week: '7000', projected_at: null }),
+    row('fresh', { day: '500', week: '600', projected_at: new Date(NOW - GAIN_FRESH_MS + MIN) }),
+    row('now', { day: '400', week: '9000' }),
+  ]);
+  assert.deepEqual(rankNarratives(rows, 'today', null, NOW), ['fresh', 'now']);
+  assert.deepEqual(rankNarratives(rows, 'week', null, NOW), ['now', 'fresh']);
+  const [old, , , fresh] = rows;
+  assert.equal(gainNow(old as NumbersRow, 'today', NOW), null);
+  assert.equal(gainNow(fresh as NumbersRow, 'today', NOW), 500, 'the sort key is the number the card shows');
 });
 
 test('the site filter keeps only narratives with a post there', () => {
@@ -98,10 +128,22 @@ test('New and Most viewed All page through the index with the site label', async
   assert.equal(page.next, null, 'a short page is the last');
 });
 
-test('★ a list sends a narrative as its card: the page-only series, per-post views and all but one post are cut', () => {
+test('★ a list sends a narrative as its card: the page-only series, per-post views and all but one post are cut; its trend windows stay', () => {
   const page = { id: 'n1', title: 'T', postCount: 3, evidence: [{ e: 1 }, { e: 2 }, { e: 3 }], discussion: [{ d: 1 }], viewsGained: { fromMs: 1, stepMs: 1, values: [] }, viewsGainedAll: {}, postViews: [], inWindow: [], viewsTotal: { v: 9 }, topCoin: { address: 'a' } };
-  assert.deepEqual(cardOf(page), { id: 'n1', title: 'T', postCount: 3, evidence: [{ e: 1 }], discussion: [], viewsTotal: { v: 9 }, topCoin: { address: 'a' } });
+  assert.deepEqual(cardOf(page), { id: 'n1', title: 'T', postCount: 3, evidence: [{ e: 1 }], discussion: [], inWindow: [], viewsTotal: { v: 9 }, topCoin: { address: 'a' } });
   assert.equal(cardOf(null), null);
+});
+
+test('★ Trending: the meme wars rank as one, their viral accounts and gains added up, listed together where they rank; then the steady stories', () => {
+  const rows = nums([
+    row('cn-tr', { views_total: '14957500', countries: ['China', 'Turkey'], viral: 1, hour: null }),
+    row('fr-jp', { views_total: '1813394', countries: ['France', 'Japan'], viral: 8, hour: '71282' }),
+    row('baby', { viral: 5, hour: '268810' }),
+    row('quiet', { viral: 1, hour: '105324' }),
+  ]);
+  /* 9 accounts together outrank the baby's 5; each war alone would not list China vs Turkey at all. */
+  assert.deepEqual(rankNarratives(rows, 'trending', null, NOW), ['cn-tr', 'fr-jp', 'baby', 'quiet']);
+  assert.deepEqual(rankNarratives(nums([row('cn-tr', { countries: ['China', 'Turkey'], viral: 1 }), row('baby', { viral: 5 })]), 'trending', null, NOW), ['baby'], 'one viral account is not steady, and no gain to fill on');
 });
 
 test('★ No coin yet: only the narratives whose card says it, with the site pill, on every ranked sort', () => {
@@ -117,5 +159,30 @@ test('No coin yet is its own ranking a tick, and New and Most viewed pass it to 
   assert.deepEqual((await list(f.db, 3, { sort: 'today', offset: 0, on: null, noCoin: true })).stories, [{ id: 'none' }]);
   assert.deepEqual((await list(f.db, 3, { sort: 'today', offset: 0, on: null, noCoin: false })).stories, [{ id: 'coined' }, { id: 'none' }]);
   await list(f.db, 3, { sort: 'new', offset: 20, on: 'x', noCoin: true });
-  assert.deepEqual(f.calls.at(-1)?.params, [20, 20, 'X', true]);
+  assert.deepEqual(f.calls.findLast((c) => c.sql === LIST_NEW_SQL)?.params, [20, 20, 'X', true]);
+});
+
+test('★ each card carries its "See N coins" count, one statement a tick for the page; a failed count leaves the cards as they were', async () => {
+  const many = [row('a', { day: '9' }), row('b', { day: '5' })];
+  const calls: string[] = [];
+  let fail = false;
+  const fake = {
+    query: async (sql: string, params: readonly unknown[] = []): Promise<Row[]> => {
+      calls.push(sql);
+      if (sql === LIST_NUMBERS_SQL) return [...many];
+      if (sql === LIST_PAGES_SQL) return (params[0] as string[]).map((id) => ({ story_id: id, payload: { id } }));
+      if (sql === COINS_MADE_SQL) {
+        if (fail) throw new Error('down');
+        return [{ story_id: 'a', first_posted: 1000, coins: [{ a: 'c', at: 1000 }] }];
+      }
+      return [];
+    },
+  };
+  const list = createNarrativeLists(() => NOW);
+  const ask = { sort: 'today', offset: 0, on: null, noCoin: false } as const;
+  assert.deepEqual((await list(fake, 4, ask)).stories, [{ id: 'a', coinsMade: 1 }, { id: 'b' }], 'b was not answered for: no count, never 0');
+  await list(fake, 4, ask);
+  assert.equal(calls.filter((s) => s === COINS_MADE_SQL).length, 2, 'b, unanswered, is asked again; a is kept for the tick');
+  fail = true;
+  assert.deepEqual((await list(fake, 5, ask)).stories, [{ id: 'a' }, { id: 'b' }]);
 });

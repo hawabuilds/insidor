@@ -21,6 +21,12 @@
  * on-chain" wait (the trade service sends; it does not report confirmation). And there are no
  * disabled buttons: where Trador greys out Confirm, this shows why in its place.
  *
+ * After a sell is sent, one plain line under Done offers "Share your trade", which swaps the ticket
+ * for its own sheet (ShareTradeSheet.tsx, the flex card); nothing else on the ticket changes. And
+ * once that sell is seen LANDED, the share sheet opens by itself (sell-landed.ts), once: the owner
+ * sold and never found the link. A sell that failed or was never seen landing opens nothing, and
+ * closing the share sheet closes the ticket, so it cannot open a second time.
+ *
  * What breaks if changed carelessly: amounts are exact decimal strings to base units
  * (order-flow.ts `toBaseUnits`), never floats; and a quote is dropped the moment the amount,
  * side or slippage changes, so a price is never shown above a button that trades another size.
@@ -28,11 +34,12 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { buildTrade, fetchHolding, fetchPortfolio, fetchTradeQuote, type TradeLimits, type TradeQuote } from '../../shared/api/index.ts';
+import { buildTrade, fetchHolding, fetchPortfolio, fetchSellCard, fetchTradeQuote, type TradeLimits, type TradeQuote } from '../../shared/api/index.ts';
 import type { Measured } from '../../shared/format/measure.ts';
 import { formatPrice } from '../../shared/format/number.ts';
 import { useWallet } from '../../shared/wallet.tsx';
 import { CloseIcon, GearIcon } from '../../shared/ui/icons.tsx';
+import { Button } from '../../shared/ui/Button.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
 import {
   SELL_STEPS,
@@ -48,7 +55,10 @@ import {
   toBaseUnits,
   type ConfirmOutcome,
 } from './order-flow.ts';
+import { sellLanded } from './sell-landed.ts';
+import { ShareTradeSheet } from './ShareTradeSheet.tsx';
 import styles from './sheet.module.css';
+import { handOffSell, type LateSell } from './late-flex.tsx';
 
 const SOL_DECIMALS = 9;
 /** Every launchpad coin has six decimals; a held balance's own decimals win when read. */
@@ -80,9 +90,11 @@ function writeSlippage(bps: number): void {
 type Quoted = { readonly kind: 'none' } | { readonly kind: 'asking' } | { readonly kind: 'quote'; readonly quote: TradeQuote } | { readonly kind: 'refused'; readonly why: string };
 type Status = { readonly kind: 'idle' } | { readonly kind: 'working'; readonly line: string } | { readonly kind: 'done'; readonly outcome: ConfirmOutcome };
 
-export function OrderSheet({ mint, ticker, side, limits, priceUsd, onClose }: {
+export function OrderSheet({ mint, ticker, side, limits, priceUsd, subline = null, onClose }: {
   mint: string;
   ticker: string;
+  /** The flex card's second line after a sell: "paired with TTWOx" or the coin's name; null when unknown. */
+  subline?: string | null;
   side: 'buy' | 'sell';
   /** The gate's numbers, read with the venue; null when they could not be read (no presets then). */
   limits: TradeLimits | null;
@@ -109,6 +121,16 @@ export function OrderSheet({ mint, ticker, side, limits, priceUsd, onClose }: {
   const [sol, setSol] = useState<Measured | 'loading'>('loading');
   const [quoted, setQuoted] = useState<Quoted>({ kind: 'none' });
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
+  /* After a sell is sent, the card to share it with replaces the ticket (ShareTradeSheet.tsx). */
+  const [sharing, setSharing] = useState<string | null>(null);
+  /* The wait for a sent sell to land, so the share sheet opens by itself; one per ticket, ended when it closes. */
+  const watching = useRef<AbortController | null>(null);
+  /* Closed while a sent sell is still landing: the wait is handed on (late-flex.tsx), so its card still opens. */
+  const pendingSell = useRef<LateSell | null>(null);
+  useEffect(() => () => {
+    watching.current?.abort();
+    if (pendingSell.current !== null) handOffSell(pendingSell.current);
+  }, []);
   const buying = activeSide === 'buy';
 
   useEffect(() => {
@@ -183,6 +205,23 @@ export function OrderSheet({ mint, ticker, side, limits, priceUsd, onClose }: {
     setStatus({ kind: 'idle' });
   };
 
+  /* Opens the share sheet once the sell is seen landed; never for one that failed or was not seen. */
+  const openWhenLanded = (signature: string) => {
+    if (watching.current !== null) return;
+    const ac = new AbortController();
+    watching.current = ac;
+    pendingSell.current = { signature, mint, ticker, subline, signedIn: account !== null };
+    void sellLanded(signature, {
+      ask: fetchSellCard,
+      wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+      now: Date.now,
+      signal: ac.signal,
+    }).then((landed) => {
+      if (!ac.signal.aborted) pendingSell.current = null;
+      if (landed && !ac.signal.aborted) setSharing((s) => s ?? signature);
+    });
+  };
+
   const confirm = async (q: TradeQuote) => {
     if (wallet === null || account === null) return;
     setStatus({ kind: 'working', line: 'Checking the trade' });
@@ -197,6 +236,7 @@ export function OrderSheet({ mint, ticker, side, limits, priceUsd, onClose }: {
         decode: fromBase64,
       });
       setStatus({ kind: 'done', outcome });
+      if (outcome.kind === 'sent' && q.side === 'sell') openWhenLanded(outcome.ref);
     } catch {
       setStatus({ kind: 'done', outcome: { kind: 'failed' } });
     }
@@ -219,6 +259,10 @@ export function OrderSheet({ mint, ticker, side, limits, priceUsd, onClose }: {
                 : impact === 'block' && impactPct !== null
                   ? `Price impact is ${Math.abs(impactPct).toFixed(1)}%, too high to place.`
                   : null;
+
+  if (sharing !== null) {
+    return <ShareTradeSheet signature={sharing} mint={mint} ticker={ticker} subline={subline} signedIn={account !== null} onClose={onClose} />;
+  }
 
   const payLine = amount === null
     ? `— ${buying ? 'SOL' : ticker}`
@@ -343,7 +387,7 @@ export function OrderSheet({ mint, ticker, side, limits, priceUsd, onClose }: {
                 ) : (
                   <Line label="Minimum received">{buying ? `${coinOut(quote.bound)} ${ticker}` : `${solText(BigInt(quote.bound))} SOL`}</Line>
                 )}
-                <Line label="Route">{quote.venue === 'curve' ? 'pump.fun curve' : 'Bonded pool, via Jupiter'}</Line>
+                <Line label="Route">{quote.venue === 'curve' ? 'pump.fun curve' : quote.via === 'curve' ? 'pump.fun curve, via Jupiter' : 'Bonded pool, via Jupiter'}</Line>
                 <Line label="Max slippage">{slippageBps / 100}%</Line>
               </div>
             ) : null}
@@ -361,7 +405,10 @@ export function OrderSheet({ mint, ticker, side, limits, priceUsd, onClose }: {
             {status.kind === 'done' ? <OutcomeLine outcome={status.outcome} /> : null}
 
             {sent !== null ? (
-              <button type="button" className={styles['confirm']} onClick={onClose}>Done</button>
+              <>
+                <button type="button" className={styles['confirm']} onClick={onClose}>Done</button>
+                {!buying ? <Button look="link" onClick={() => setSharing(sent)}>Share your trade</Button> : null}
+              </>
             ) : status.kind === 'working' ? (
               <div className={styles['confirmWait']} role="status">{status.line}</div>
             ) : quote !== null && blockReason === null && !overSol ? (

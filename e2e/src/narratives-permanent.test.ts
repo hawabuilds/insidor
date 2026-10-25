@@ -15,7 +15,8 @@ import { strict as assert } from 'node:assert';
 import { before, test } from 'node:test';
 
 import type { Millis } from '@insidor/contracts';
-import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
+import { DEFAULT_POLICY as LIVE_POLICY } from '@insidor/contracts/policy.ts';
+import { withMeasuredBars } from '@insidor/contracts/policy-measured-bars.ts';
 import type { Meter } from '@insidor/contracts/ports/meter.ts';
 import { projectNarrativeFrame } from '@insidor/project/src/narrative-frame.ts';
 import { SILENT } from '@insidor/read/src/log.ts';
@@ -31,7 +32,8 @@ import { migratedDb } from './db.ts';
 const NOW = Date.now();
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const SPACE = 'multimodal-3.1024.post';
+const DEFAULT_POLICY = withMeasuredBars(LIVE_POLICY);
+const SPACE = DEFAULT_POLICY.group.image.postSpace;
 const JUDGE = 'judge:anthropic/claude-haiku-4-5@abc';
 const meter = { line: () => ({ capUsd: 1, spentUsd: 0 }) } as unknown as Meter;
 const log = createLogger({ test: 'narratives-permanent' });
@@ -41,7 +43,7 @@ let db: Db;
 const along = (axis: number) => `[${Array.from({ length: 1024 }, (_, i) => (i === axis ? 1 : 0)).join(',')}]`;
 
 /** Each post from its own account (a narrative needs two), unless `author` names a shared one. */
-async function post(id: string, atMs: number, story: { name: string; body: string; axis: number }, author = `x:by-${id}`): Promise<void> {
+async function post(id: string, atMs: number, story: { name: string; body: string; axis: number }, author = `x:by-${id}`, views: number | null = DEFAULT_POLICY.rising.fypMinReach): Promise<void> {
   const at = new Date(atMs).toISOString();
   await db.query(`insert into public.author (author_key, source, source_author_id, handle) values ($1, 'x', $2, $2) on conflict do nothing`, [author, author.replace(/[^a-z0-9]/gi, '')]);
   await db.query(
@@ -55,6 +57,11 @@ async function post(id: string, atMs: number, story: { name: string; body: strin
     [`x:${id}`, at, JUDGE, story.name],
   );
   await db.query(`insert into internal.post_embedding (item_id, space, embedding) values ($1, $2, $3::vector)`, [`x:${id}`, SPACE, along(story.axis)]);
+  /* Viral by default: For You's views bar, so the narrative is listed (Policy.narrative.origin.viralFloor). */
+  if (views !== null) await db.query(
+    `insert into public.observation (item_id, kind, captured_at, value, fidelity_kind, observed_at, censored) values ($1, 'reach', $2, $3, 'exact', $2, 'below_step')`,
+    [`x:${id}`, new Date(atMs + HOUR).toISOString(), views],
+  );
 }
 
 const PANCAKE = { name: 'Pancake', body: 'Pancake the cat drinks from the fountain again and everyone online is sharing the clip', axis: 1 };
@@ -289,4 +296,100 @@ test('★ the owner\'s calls outrank the same-subject rule: a narrative he calle
   const r = await passAt(NOW);
   assert.equal(r.mergedSame, 0);
   assert.equal(await narrativeOf('x:r0'), 'n-x:r0');
+});
+
+const KOBUSHI = { name: 'Kobushi', body: 'Kobushi the pygmy hippo wore a green mask at the zoo and it looks like a horror film', axis: 20 };
+const MEMEWAR = { name: 'Memewar', body: 'The Turkish and Chinese accounts are at war over one cat picture and the flag joke', axis: 21 };
+
+test('★ the viral floor: two small posts are kept but not listed; a viral post joining lists them', async () => {
+  await post('kob0', NOW - 2 * HOUR, KOBUSHI, 'x:kob0', 60);
+  await post('kob1', NOW - HOUR, KOBUSHI, 'x:kob1', 25);
+  await passAt(NOW);
+  const kobushi = (await narrativeOf('x:kob0')) ?? '';
+  assert.ok(kobushi !== '', 'kept: narratives are permanent');
+  await frameAt(NOW);
+  assert.equal((await read(`/story/${encodeURIComponent(kobushi)}`)).status, 404, 'no post over the views bar: no page');
+
+  await post('kob2', NOW - HOUR / 2, KOBUSHI);
+  await passAt(NOW);
+  assert.equal(await narrativeOf('x:kob2'), kobushi);
+  await frameAt(NOW);
+  assert.equal((await read(`/story/${encodeURIComponent(kobushi)}`)).status, 200, 'listed once a viral post is in it');
+});
+
+test('★ the starting post: a post four days older that the narrative\'s posts quote joins it, and the page says "Started by"', async () => {
+  await post('origin', NOW - 4 * DAY, MEMEWAR, 'x:barkin');
+  await post('w0', NOW - 2 * HOUR, MEMEWAR);
+  await post('w1', NOW - HOUR, MEMEWAR);
+  await db.query(`insert into internal.post_reference (item_id, refers_to, read_at) values ('x:w1', array['x:origin'], now())`);
+  const r = await passAt(NOW);
+  assert.equal(r.traced, 1);
+  const war = (await narrativeOf('x:w0')) ?? '';
+  assert.equal(await narrativeOf('x:origin'), war, 'four days before, outside every gap: joined by the quote');
+  await frameAt(NOW);
+  const page = await read(`/story/${encodeURIComponent(war)}`);
+  assert.equal(page.status, 200);
+  const earliest = JSON.stringify(page.body);
+  assert.match(earliest, /"startedBy":"quoted"/);
+  assert.match(earliest, /"authorLabel":"@xbarkin"/);
+});
+
+const TAMA = { name: 'Tama', body: 'Tama the station master cat got a new tiny hat and the whole line came to see it', axis: 30 };
+const OKAPI = { name: 'Okapi', body: 'The baby okapi took her first wobbly steps at the zoo and the keepers filmed all of it', axis: 31 };
+const BUBU = { name: 'Bubu', body: 'Bubu the walrus clapped for the crowd again and the aquarium posted the whole show', axis: 32 };
+
+const frameWith = (nowMs: number, policy: typeof DEFAULT_POLICY) =>
+  projectNarrativeFrame(db, 'default', { nowMs: nowMs as Millis, sparkWindowMs: 30 * 60_000, marketFreshnessMs: policy.market.readingFreshnessMs, feedFreshnessMs: policy.assets.feedFreshnessMs }, nowMs - 26 * HOUR, policy);
+
+test('★ once listed, listed: a rule that moves after a page was written never takes it away', async () => {
+  for (const [i, h] of [3 * HOUR, 2 * HOUR].entries()) await post(`tama${i}`, NOW - h, TAMA);
+  await passAt(NOW);
+  const tama = (await narrativeOf('x:tama0')) ?? '';
+  await frameAt(NOW);
+  assert.equal((await read(`/story/${encodeURIComponent(tama)}`)).status, 200);
+  const [row] = await db.query<{ listed: boolean }>(`select listed_at is not null as listed from internal.narrative where narrative_id = $1`, [tama]);
+  assert.equal(row?.listed, true, 'the page written marks it listed');
+
+  /* The bar rises and three accounts are asked for: a new narrative would not be listed now. */
+  const stricter = {
+    ...DEFAULT_POLICY,
+    rising: { ...DEFAULT_POLICY.rising, fypMinReach: DEFAULT_POLICY.rising.fypMinReach * 1000 },
+    narrative: { ...DEFAULT_POLICY.narrative, minAccounts: 3 },
+  };
+  await frameWith(NOW, stricter);
+  const page = await read(`/story/${encodeURIComponent(tama)}`);
+  assert.equal(page.status, 200, 'its page stays');
+  assert.equal((await db.query(`select 1 from public.story_post where story_id = $1`, [tama])).length, 2, 'and its posts keep their tag');
+
+  /* A new narrative is still held to the rules the first time. */
+  for (const [i, h] of [3 * HOUR, 2 * HOUR].entries()) await post(`okapi${i}`, NOW - h, OKAPI);
+  await passAt(NOW);
+  const okapi = (await narrativeOf('x:okapi0')) ?? '';
+  assert.ok(okapi !== '');
+  await frameWith(NOW, stricter);
+  assert.equal((await read(`/story/${encodeURIComponent(okapi)}`)).status, 404, 'never listed: the rules decide');
+});
+
+test('★ a narrative listed before the viral floor, whose page went, comes back with its small posts', async () => {
+  for (const [i, h] of [4 * DAY + 2 * HOUR, 4 * DAY + HOUR].entries()) await post(`bubu${i}`, NOW - h, BUBU, `x:bubu${i}`, 900);
+  await passAt(NOW - 4 * DAY);
+  const bubu = (await narrativeOf('x:bubu0')) ?? '';
+  assert.ok(bubu !== '');
+  await frameAt(NOW);
+  assert.equal((await read(`/story/${encodeURIComponent(bubu)}`)).status, 404, 'small posts: not listed today');
+
+  /* As 0135 seeds one the projector listed before 23 Oct and the floor then deleted. */
+  await db.query(`update internal.narrative set listed_at = first_shown_at where narrative_id = $1`, [bubu]);
+  await frameAt(NOW);
+  const page = await read(`/story/${encodeURIComponent(bubu)}`);
+  assert.equal(page.status, 200, 'its page is written again');
+  assert.equal(page.body['dead'], true);
+  assert.deepEqual(page.body['viewsTotal'], { v: 1800 }, 'its views as last read');
+
+  /* Only the owner takes it: his "Not a meme" on every post. */
+  for (const m of ['x:bubu0', 'x:bubu1']) {
+    await db.query(`insert into internal.owner_feedback (owner_ref, user_id, subject_kind, item_id, verdict) values ('x:owner', 'did:owner', 'post', $1, 'not')`, [m]);
+  }
+  await frameAt(NOW);
+  assert.equal((await read(`/story/${encodeURIComponent(bubu)}`)).status, 404, 'his calls left it no post');
 });

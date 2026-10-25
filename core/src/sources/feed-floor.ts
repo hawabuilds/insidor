@@ -69,6 +69,67 @@ export function bandWindow(ageMin: number, lastUntil: number | null, now: number
 }
 
 /**
+ * ★ PER LANGUAGE (`feed.langSplit`): whether the split is in force — on, with the fresh bands on.
+ */
+export function langSplitOn(p: Policy): boolean {
+  return p.feed.langSplit.on && p.feed.fresh.enabled;
+}
+
+/** A language's share of the bands' money: its `shares` entry over the entries of `feed.langs`. 0 for one not listed. */
+export function langShare(lang: string, p: Policy): number {
+  const shares = p.feed.langSplit.shares;
+  const total = p.feed.langs.reduce((sum, l) => sum + Math.max(0, shares[l] ?? 0), 0);
+  return total > 0 ? Math.max(0, shares[lang] ?? 0) / total : 0;
+}
+
+/** Posts a day a language's share of `langSplit.bandsDailyUsd` buys, at `usdPerPost`. */
+export function langPostsPerDay(lang: string, usdPerPost: number, p: Policy): number {
+  if (!(usdPerPost > 0)) return 0;
+  return (p.feed.langSplit.bandsDailyUsd * langShare(lang, p)) / usdPerPost;
+}
+
+/**
+ * How often a language is asked on each band: when its share has bought `minPostsPerAsk` posts a
+ * band since the last ask, and never less often than `maxEveryMs`. A language whose share buys that
+ * every pass gets a spacing shorter than a pass, so it is asked every pass.
+ */
+export function langEveryMs(lang: string, usdPerPost: number, p: Policy): number {
+  const s = p.feed.langSplit;
+  const perDay = langPostsPerDay(lang, usdPerPost, p);
+  if (!(perDay > 0)) return s.maxEveryMs;
+  const bands = Math.max(1, p.feed.fresh.bandAgesMin.length);
+  return Math.min(s.maxEveryMs, Math.ceil((MS_PER_DAY * bands * Math.max(0, s.minPostsPerAsk)) / perDay));
+}
+
+/**
+ * One language's band window this pass (`feed.langSplit`): like `bandWindow`, but only once it spans
+ * `everyMs` of posting time (null before), and reaching back `everyMs` beyond `fresh.maxWindowMin` so
+ * a language asked every half hour is not cut to the last quarter-hour. A first ask (no `lastUntil`)
+ * reaches back `fresh.maxWindowMin`, as a band's does, and goes at once.
+ *
+ * What breaks if changed carelessly: a cap on the reach-back shorter than `everyMs` leaves posts no
+ * ask of that language ever looks at.
+ */
+export function langBandWindow(ageMin: number, lastUntil: number | null, now: number, everyMs: number, p: Policy): { readonly since: number; readonly until: number } | null {
+  const until = now - ageMin * MS_PER_MINUTE;
+  const reach = p.feed.fresh.maxWindowMin * MS_PER_MINUTE;
+  if (lastUntil === null) return { since: until - reach, until };
+  const since = Math.max(lastUntil, until - reach - Math.max(0, everyMs));
+  if (until - since < Math.max(0, everyMs) || since >= until) return null;
+  return { since, until };
+}
+
+/**
+ * A language's target this pass: the posts its share buys a day, over the minutes of posting time
+ * its band asks covered (`windowMin`, summed over the bands), as a share of the day's — each band
+ * tiles the whole day once, so a day of asks covers `bands` days of minutes.
+ */
+export function langTarget(postsPerDay: number, windowMin: number, p: Policy): number {
+  const bands = Math.max(1, p.feed.fresh.bandAgesMin.length);
+  return (Math.max(0, postsPerDay) * Math.max(0, windowMin)) / (bands * (MS_PER_DAY / MS_PER_MINUTE));
+}
+
+/**
  * Whether a slow-lane slice is already covered by the fresh bands: its youngest age is no older
  * than the oldest band, so the band has looked at those posts at about that age.
  */
@@ -102,8 +163,54 @@ export function lateBandFloor(minApproval: number, floors: LaneFloors, p: Policy
  * What breaks if changed carelessly: dropping a slice the band does not cover leaves an hour of age
  * the slow lane never looks at.
  */
-export function sliceCoveredByLateBand(youngestAgeMin: number, widthMin: number, p: Policy): boolean {
-  return lateBands(p).some((b) => b.ageMin > youngestAgeMin && b.ageMin <= youngestAgeMin + widthMin);
+export function sliceCoveredByLateBand(youngestAgeMin: number, widthMin: number, p: Policy, floors?: LaneFloors, sliceFloorSent?: number): boolean {
+  /* With the slice's own floor given (`slow.ageScaledFloor` sends each slice less than the lane's
+     floor), the band covers it only when the band's floor is no higher than the slice's. */
+  const noHigher = (minApproval: number): boolean => floors === undefined || sliceFloorSent === undefined || lateBandFloor(minApproval, floors, p) <= sliceFloorSent;
+  return lateBands(p).some((b) => b.ageMin > youngestAgeMin && b.ageMin <= youngestAgeMin + widthMin && noHigher(b.minApproval));
+}
+
+/**
+ * ★ ONE SLOW SLICE'S FLOOR (`slow.ageScaledFloor`): the slow lane's sent floor scaled to the slice's
+ * age over the lane's window, as a fresh band's is scaled to its age over the full window
+ * (`bandFloor`), so the two-hour slice asks a third of what the six-hour one does. Off, every slice
+ * asks the lane's floor, as before.
+ *
+ * Why: at one floor for every age the oldest slice took the lane's money — on 25 Oct 03:50–12:00
+ * UTC the slices at two, three, four and six hours returned 3.4, 5.8, 9.2 and 21.0 posts a pass —
+ * and a post found at six hours is at For You's own age limit (`rising.fypMaxAgeMs`). The lane's
+ * floor adapts to the same target either way, so the money does not move; it is spent on the same
+ * kind of post found hours sooner.
+ *
+ * What breaks if changed carelessly: scaling the floor without letting the lane's floor adapt to
+ * the scaled slices' total would multiply the lane's posts several times over at the young slices.
+ */
+export function sliceFloor(sentFloor: number, oldestAgeMin: number, p: Policy): number {
+  if (!p.feed.slow.ageScaledFloor) return sentFloor;
+  const share = Math.min(Math.max(oldestAgeMin, 0) / Math.max(p.feed.slow.windowMin, 1), 1);
+  return Math.max(p.feed.effectiveFloorMin, Math.round(sentFloor * share));
+}
+
+/**
+ * ★ ONE SLOW SLICE'S POSTING-TIME WINDOW, tiled like a fresh band's (`bandWindow`): from where that
+ * slice's last answered ask ended to `youngestAgeMin` before now, so consecutive slow passes leave no
+ * gap at that age. With no earlier ask (a start) it is the slice's own width; it never reaches back
+ * further than the distance between two slices (`slow.windowMin / slow.slices`). Null when there is
+ * nothing new to ask.
+ *
+ * Why: the slices were anchored to now and `slow.everyMs` wide, and the slow passes come every 15 to
+ * 17 minutes, so a minute or two of posting time went unasked at every age on every pass, and a late
+ * pass left more (24 Oct: the slow lane's finds show no pass between 11:28 and 12:08 UTC, so posts of
+ * 05:43 to 06:08 were most likely never asked at six hours — a 1.96M-view post of 06:00 among them).
+ *
+ * What breaks if changed carelessly: starting before `lastUntil` re-buys posts the slice already
+ * returned; capping the reach-back below a pass's spacing brings the gaps back.
+ */
+export function sliceWindow(youngestAgeMin: number, widthMin: number, lastUntil: number | null, now: number, p: Policy): { readonly since: number; readonly until: number } | null {
+  const until = now - youngestAgeMin * MS_PER_MINUTE;
+  const step = (p.feed.slow.windowMin / Math.max(1, Math.floor(p.feed.slow.slices))) * MS_PER_MINUTE;
+  const since = lastUntil === null ? until - widthMin * MS_PER_MINUTE : Math.max(lastUntil, until - step);
+  return since < until ? { since, until } : null;
 }
 
 /**
@@ -162,11 +269,17 @@ export function laneTargets(dailyCapUsd: number, usdPerPost: number, passesPerDa
   const perPass = (posts * (1 - p.feed.slow.share)) / passesPerDay;
   const media = perPass * p.feed.mediaShare;
   const slowPassesPerDay = MS_PER_DAY / p.feed.slow.everyMs;
-  const slow = (posts * p.feed.slow.share) / slowPassesPerDay;
+  /* Its own money a day when set (`slow.dailyUsd`), else its share of the line. */
+  const slow = ((p.feed.slow.dailyUsd === null ? posts * p.feed.slow.share : p.feed.slow.dailyUsd / usdPerPost)) / slowPassesPerDay;
   /* Fresh bands (`feed.fresh`) replace both main lanes: they steer the 'all' floor toward both
      lanes' money, less the share that pays for the longer re-reads. The media lane is not asked. */
   if (p.feed.fresh.enabled) return { all: perPass * p.feed.fresh.targetScale, media: 0, slow };
   return { all: perPass - media, media, slow };
+}
+
+/** The languages the slow lane and the late bands ask (`slow.langs`), each its own search; `feed.langs` when unset. */
+export function slowLangs(p: Policy): readonly string[] {
+  return p.feed.slow.langs ?? p.feed.langs;
 }
 
 /**
@@ -177,16 +290,24 @@ export function slowLaneDue(now: number, lastRanAt: number | null, p: Policy): b
   return lastRanAt === null || now - lastRanAt >= p.feed.slow.everyMs;
 }
 
-export type FloorMove = 'empty' | 'held_other_lane_empty' | 'raised' | 'lowered' | 'held';
+export type FloorMove = 'empty' | 'held_other_lane_empty' | 'raised' | 'lowered' | 'held' | 'cut';
 
 /**
  * One lane's next base floor, from that lane's own result.
  *
+ *   cut short by money         raise by `raiseFactor` — what it returned is a truncated count
  *   returned nothing           lower by `emptyFactor` at once — the floor is shutting it out
  *   the other lane was empty   hold — never raise while either lane is starving
  *   over its target            raise by `raiseFactor`
  *   under `lowBand` × target   lower by `lowerFactor`
  *   otherwise                  hold
+ *
+ * ★ `cut`: the search stopped this language with more to read because a day ran out (its own,
+ * the X search day's, the meter's). Its count is then only what the money reached, which can sit
+ * under the target and LOWER a floor that is already letting in more than the day buys — and the
+ * day, not the floor, goes on deciding which posts are read, newest first, with the older part of
+ * each window never asked. Raising instead hands the steering back to the floor until the window
+ * fits the day.
  */
 export function nextFloor(
   base: number,
@@ -194,8 +315,10 @@ export function nextFloor(
   target: number,
   otherLaneEmpty: boolean,
   p: Policy,
+  cut = false,
 ): { readonly floor: number; readonly move: FloorMove } {
   const f = p.feed;
+  if (cut) return { floor: Math.min(f.floorMax, Math.ceil(base * f.raiseFactor)), move: 'cut' };
   if (returned === 0) return { floor: Math.max(f.floorMin, Math.floor(base * f.emptyFactor)), move: 'empty' };
   if (otherLaneEmpty) return { floor: base, move: 'held_other_lane_empty' };
   if (returned > target) return { floor: Math.min(f.floorMax, Math.ceil(base * f.raiseFactor)), move: 'raised' };

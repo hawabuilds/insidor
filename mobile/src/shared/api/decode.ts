@@ -23,12 +23,13 @@
 
 import type { Instant, Measured, Delta, Millis, PendingReason } from '../format/measure.ts';
 import { instantFrom, measuredFrom } from '../format/measure.ts';
+import { postPicFile } from '../post-pic.ts';
 import { posterPicFile } from '../poster-pic.ts';
 import type { BoardProvenance, BoardRow, BoardTick, Spark, SparkPoint, Tone } from './wire/board.ts';
 import type { Coin, CoinEvidence, CoinLink, CoinOrigin, MarketCapBasis, PostCoinLink } from './wire/coin.ts';
-import type { OlderCoin, PostInStory, PostTranslation, RisingFeed, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
-import type { DiscussionPost, EarliestPost, Evidence, InWindow, NarrativesList, NarrativesPage, PostViews, Story, StoryProvenance, ViewsGained } from './wire/story.ts';
-import type { Candle, CoinMarket, MarketTimeframe, MarketTrade } from './wire/market.ts';
+import type { OlderCoin, PostInStory, PostTranslation, QuotedPost, RisingFeed, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
+import type { DiscussionPost, EarliestPost, Evidence, InWindow, NarrativesList, NarrativesPage, PostViews, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
+import type { Candle, CoinMarket, MarketPair, MarketTimeframe, MarketTrade } from './wire/market.ts';
 import type { CreatedCoin, Gain, Holding, Portfolio, PortfolioRange } from './wire/wallet.ts';
 import type { NameIdea, OriginGap, SameNameCoins, SearchCoin, SearchCoins, TickerUse, SearchedCoin, SearchNarrative, SearchPost, SearchResults } from './wire/search.ts';
 import {
@@ -37,6 +38,7 @@ import {
   FORBIDDEN_KEYS,
   FORBIDDEN_SUBSTRINGS,
   OLDER_COIN_FIELDS,
+  QUOTED_POST_FIELDS,
   RISING_POST_FIELDS,
   STORY_FIELDS,
 } from './wire/fields.ts';
@@ -295,7 +297,9 @@ export function decodeCoinLink(raw: unknown, path = '$.coins'): CoinLink {
     case 'unsure': {
       const claimCount = int(o['claimCount'], `${path}.claimCount`);
       /* Only a literal true is "at least": anything else is the whole count. */
-      return o['more'] === true ? { kind: 'unsure', claimCount, more: true } : { kind: 'unsure', claimCount };
+      /* `ownerList` only as a literal true: anything else is a list everyone may open. */
+      const owner = o['ownerList'] === true ? { ownerList: true as const } : {};
+      return o['more'] === true ? { kind: 'unsure', claimCount, more: true, ...owner } : { kind: 'unsure', claimCount, ...owner };
     }
     case 'one':
       return { kind: 'one', coin: decodeCoin(o['coin'], `${path}.coin`) };
@@ -356,6 +360,22 @@ export function decodeNarratives(raw: unknown, path = '$'): NarrativesList {
     tick: int(o['tick'], `${path}.tick`),
     stories: arr(o['stories'], `${path}.stories`).map((s, i) => decodeStory(s, `${path}.stories[${i}]`)),
     provenance: decodeBoardProvenance(o['provenance'], `${path}.provenance`),
+    warCoin: decodeWarCoin(o['warCoin'], `${path}.warCoin`),
+  };
+}
+
+/** The Twitter World War's coin, or null: absent (an older server, or another list) is no coin, never an error. */
+export function decodeWarCoin(raw: unknown, path = '$.warCoin'): WarCoin | null {
+  if (raw === null || raw === undefined) return null;
+  const o = obj(raw, path);
+  return {
+    address: str(o['address'], `${path}.address`),
+    ticker: optStr(o['ticker']),
+    name: optStr(o['name']),
+    imageUrl: httpsOrNull(o['imageUrl']),
+    marketCapUsd: measured(o['marketCapUsd'], `${path}.marketCapUsd`, 'not_read_yet'),
+    changePct: delta(o['priceChange24h'], `${path}.priceChange24h`, 'not_read_yet'),
+    tradable: o['tradable'] === true,
   };
 }
 
@@ -412,6 +432,8 @@ function decodeEvidence(raw: unknown, path: string): Evidence {
     permalink: str(o['permalink'], `${path}.permalink`),
     excerpt: str(o['excerpt'], `${path}.excerpt`),
     thumbUrl: optStr(o['thumbUrl']),
+    /* Our copy's file name (0119); anything but 32 hex characters, or a server before it, is none. */
+    thumbFile: postPicFile(o['thumbFile']),
     postedAt: instantAt(o['postedAt'], `${path}.postedAt`, 'not_reported'),
     relation: str(o['relation'], `${path}.relation`),
   };
@@ -456,6 +478,7 @@ export function decodeStory(raw: unknown, path = '$.story'): Story {
     title: str(o.title, `${path}.title`),
     summary: twoLines(o.summary, `${path}.summary`),
     thumbUrl: optStr(o.thumbUrl),
+    thumbFile: postPicFile(o.thumbFile),
     reach: measured(o.reach, `${path}.reach`, 'not_read_yet'),
     reachDelta24h: delta(o.reachDelta24h, `${path}.reachDelta24h`, 'not_read_yet'),
     spark: decodeSpark(o.spark, `${path}.spark`),
@@ -492,9 +515,12 @@ export function decodeStory(raw: unknown, path = '$.story'): Story {
     postCount: count(o.postCount),
     foundAt: o.foundAt === undefined || o.foundAt === null ? null : instantAt(o.foundAt, `${path}.foundAt`, 'not_reported'),
     dead: o.dead === true,
+    countries: countriesOf(o.countries),
     viewsPerMinute: decodeSpeeds(o.viewsPerMinute, `${path}.viewsPerMinute`),
     viewsGainedDay: o.viewsGainedDay === undefined || o.viewsGainedDay === null ? null : measured(o.viewsGainedDay, `${path}.viewsGainedDay`, 'not_read_yet'),
     viewsGainedWeek: o.viewsGainedWeek === undefined || o.viewsGainedWeek === null ? null : measured(o.viewsGainedWeek, `${path}.viewsGainedWeek`, 'not_read_yet'),
+    /* Absent, or not a whole count: null, and the card offers no "See N coins" (never a 0 it did not count). */
+    coinsMade: count(o.coinsMade),
   };
 }
 
@@ -506,6 +532,12 @@ function decodeSpeeds(raw: unknown, path: string): { readonly now: number; reado
   if (!ok(o['now'])) throw new WireShapeError(`${path}.now`, o['now']);
   if (!ok(o['before'])) throw new WireShapeError(`${path}.before`, o['before']);
   return { now: o['now'], before: o['before'] };
+}
+
+/** The countries of a meme war: two or more names, or null for anything else (never a page dropped for it). */
+function countriesOf(v: unknown): readonly string[] | null {
+  if (!Array.isArray(v) || v.length < 2 || !v.every((c): c is string => typeof c === 'string' && c.trim() !== '')) return null;
+  return v.map((c) => c.trim());
 }
 
 /** A whole count of posts the server sent, or null when it sent none or something that is not one. */
@@ -557,7 +589,7 @@ function decodeInWindow(raw: unknown, path: string): ReadonlyMap<number, InWindo
     /* A dead narrative has the window's facts and no Trending place. */
     if (hours === null || posts === null) return [];
     try {
-      return [[hours, { viewsGained: measured(r['viewsGained'], `${path}[${i}].viewsGained`, 'not_read_yet'), newPosts: posts, trendingPlace: place }] as const];
+      return [[hours, { viewsGained: measured(r['viewsGained'], `${path}[${i}].viewsGained`, 'not_read_yet'), newPosts: posts, trendingPlace: place, viralAccounts: n(r['viralAccounts']), viralMinViews: n(r['viralMinViews']) }] as const];
     } catch {
       return [];
     }
@@ -618,6 +650,8 @@ export function decodeRisingPost(raw: unknown, path = '$.post'): RisingPost {
     permalink: optStr(o.permalink),
     excerpt: str(o.excerpt, `${path}.excerpt`),
     thumbUrl: optStr(o.thumbUrl),
+    /* Our copy of that picture's file name, added by the read service since 0119; else none. */
+    thumbFile: postPicFile(o.thumbFile),
     /* Absent from a row projected before the field existed: no play icon, the picture still shows. */
     thumbIsVideo: o.thumbIsVideo === undefined ? false : bool(o.thumbIsVideo, `${path}.thumbIsVideo`),
     postedAt: instantAt(o.postedAt, `${path}.postedAt`, 'not_reported'),
@@ -630,6 +664,55 @@ export function decodeRisingPost(raw: unknown, path = '$.post'): RisingPost {
     runningOlder: o.runningOlder === undefined || o.runningOlder === null ? [] : arr(o.runningOlder, `${path}.runningOlder`).map((c, i) => decodeOlderCoin(c, `${path}.runningOlder[${i}]`)),
     ...decodeTranslation(o.translation, `${path}.translation`),
     ...decodeInStory(o.inStory),
+    ...decodeQuote(o.quote, `${path}.quote`),
+    ...decodeDeleted(o.deletedAt),
+  };
+}
+
+/**
+ * When the post was found deleted from its source. Only a whole positive time in ms counts: absent,
+ * null or anything else is "not known to be deleted", and the card shows as it always did — a
+ * malformed field never refuses the card, and never marks a live post deleted.
+ */
+export function decodeDeleted(raw: unknown): { deletedAt?: number } {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? { deletedAt: raw } : {};
+}
+
+/**
+ * The post a card's post quotes. Absent or null: none. One that is not a readable quote (no id, no
+ * account, nothing to draw) is dropped and the card shown without it: another account's post is
+ * never a reason to refuse the card, or the feed. The internal-vocabulary check has already run over
+ * the whole card, quote included.
+ */
+export function decodeQuote(raw: unknown, path = '$.quote'): { quote?: QuotedPost } {
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const o = pick(raw as Record<string, unknown>, QUOTED_POST_FIELDS);
+  const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
+  const id = text(o.id);
+  const authorLabel = text(o.authorLabel);
+  const excerpt = typeof o.excerpt === 'string' ? o.excerpt : '';
+  const thumbUrl = httpsOrNull(o.thumbUrl);
+  if (id === null || authorLabel === null || (excerpt.trim() === '' && thumbUrl === null)) return {};
+  let postedAt: Instant;
+  try {
+    postedAt = instantAt(o.postedAt, `${path}.postedAt`, 'not_reported');
+  } catch {
+    postedAt = instantFrom(null, 'not_reported');
+  }
+  return {
+    quote: {
+      id,
+      authorLabel,
+      authorName: text(o.authorName),
+      authorPictureUrl: httpsOrNull(o.authorPictureUrl),
+      authorPictureFile: posterPicFile(o.authorPictureFile),
+      permalink: httpsOrNull(o.permalink),
+      excerpt,
+      thumbUrl,
+      thumbFile: postPicFile(o.thumbFile),
+      thumbIsVideo: o.thumbIsVideo === true,
+      postedAt,
+    },
   };
 }
 
@@ -638,7 +721,7 @@ export function decodeRisingPost(raw: unknown, path = '$.post'): RisingPost {
  * card shows its own words. One with no words or no readable language code is dropped, never shown
  * and never a reason to refuse the whole feed: the original words are always there to fall back on.
  */
-function decodeTranslation(raw: unknown, path: string): { translation?: PostTranslation } {
+export function decodeTranslation(raw: unknown, path: string): { translation?: PostTranslation } {
   if (raw === undefined || raw === null) return {};
   const o = obj(raw, path);
   const text = o['text'];
@@ -779,6 +862,22 @@ export function decodeCoinMarket(raw: unknown, path = '$.market'): CoinMarket {
     candles,
     trades,
     curveProgress: o['curveProgress'] === null || o['curveProgress'] === undefined ? null : measured(o['curveProgress'], `${path}.curveProgress`, 'not_reported'),
+    pair: marketPair(o['pair'], `${path}.pair`),
+    coin: o['coin'] === null || o['coin'] === undefined ? null : { ticker: optStr(obj(o['coin'], `${path}.coin`)['ticker']), name: optStr(obj(o['coin'], `${path}.coin`)['name']) },
+  };
+}
+
+/** The chart's pool. Absent (an older read service) is null, the same as "trades nowhere we can see". */
+function marketPair(v: unknown, path: string): MarketPair | null {
+  if (v === null || v === undefined) return null;
+  const o = obj(v, path);
+  const t = o['token'] === null || o['token'] === undefined ? null : obj(o['token'], `${path}.token`);
+  const address = t === null ? null : optStr(t['address']);
+  const venue = o['venue'] === null || o['venue'] === undefined ? {} : obj(o['venue'], `${path}.venue`);
+  return {
+    token: t === null || address === null ? null : { address, ticker: optStr(t['ticker']), name: optStr(t['name']), imageUrl: httpsOrNull(t['imageUrl']), stock: t['stock'] === true },
+    venue: { name: optStr(venue['name']), launchpad: venue['launchpad'] === true, url: httpsOrNull(venue['url']) },
+    liquidityUsd: measured(o['liquidityUsd'], `${path}.liquidityUsd`, 'not_reported'),
   };
 }
 
@@ -886,6 +985,8 @@ export function decodeCoinEvidence(raw: unknown, path = '$.evidence'): CoinEvide
     ...(o['storyCoin'] === true ? { storyCoin: true as const } : {}),
     /* The server's `posterBioNamesCoin`; only a literal true is said. */
     ...(o['posterBioNamesCoin'] === true ? { posterBio: true as const } : {}),
+    /* The coin picked for the post (one post, one coin); only a literal true. */
+    ...(o['picked'] === true ? { picked: true as const } : {}),
   };
 }
 
@@ -998,7 +1099,17 @@ export function decodePortfolio(raw: unknown, path = '$'): Portfolio {
   const created = arr(c['coins'], `${path}.created.coins`).map((x, i): CreatedCoin => {
     const q = `${path}.created.coins[${i}]`;
     const r = obj(x, q);
-    return { coinId: str(r['coinId'], `${q}.coinId`), address: str(r['address'], `${q}.address`), name: optStr(r['name']), ticker: optStr(r['ticker']), marketCapUsd: measured(r['marketCapUsd'], `${q}.marketCapUsd`, 'not_reported') };
+    return {
+      coinId: str(r['coinId'], `${q}.coinId`),
+      address: str(r['address'], `${q}.address`),
+      name: optStr(r['name']),
+      ticker: optStr(r['ticker']),
+      marketCapUsd: measured(r['marketCapUsd'], `${q}.marketCapUsd`, 'not_reported'),
+      /* An older service sends none of these three: unknown, and not from a catch. */
+      launchedAt: typeof r['launchedAt'] === 'number' && Number.isFinite(r['launchedAt']) ? r['launchedAt'] : null,
+      graduated: typeof r['graduated'] === 'boolean' ? r['graduated'] : null,
+      fromCatch: r['fromCatch'] === true,
+    };
   });
   return {
     kind: 'read',

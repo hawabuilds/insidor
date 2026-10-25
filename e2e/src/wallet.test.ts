@@ -44,7 +44,8 @@ before(async () => {
 const route = (over: Partial<Parameters<typeof createWallet>[0]> = {}) => createWallet({
   db, log: SILENT, policy: DEFAULT_POLICY.wallet,
   reader: { balances: async () => balances },
-  quotes: { quotes: async (addrs) => new Map(addrs.map((a) => [a, { name: null, ticker: null, priceUsd: 2, priceSol: 0.01, marketCapUsd: 9_000, liquidityUsd: null, change: { h1: 1, h6: null, h24: -3 }, bonded: false }])) },
+  /* SOL at $200, every coin at $2: 0.01 SOL each, as a SOL pair says. */
+  quotes: { quotes: async (addrs) => new Map(addrs.map((a) => [a, { name: null, ticker: null, priceUsd: a.startsWith('So111') ? 200 : 2, priceSol: 0.01, marketCapUsd: 9_000, liquidityUsd: null, change: { h1: 1, h6: null, h24: -3 }, bonded: false }])) },
   images: null,
   creatorFees: async () => 1_500_000_000n,
   now: () => 1_000,
@@ -79,11 +80,11 @@ test('★ the gain is from landed trades in our record, at average cost: in SOL,
   const by = new Map(w.holdings.map((h: any) => [h.address, h.profit]));
   const whole = by.get(WHOLE) as any;
   assert.equal(whole.kind, 'known');
-  /* Worth 0.01 SOL now (1 coin at 0.01), cost 0.002: +0.008 SOL, +400%, $0.016 at SOL's $2. */
+  /* Worth 0.01 SOL now (1 coin at 0.01), cost 0.002: +0.008 SOL, +400%, $1.60 at SOL's $200. */
   assert.ok(Math.abs(whole.sol - 0.008) < 1e-12);
   assert.ok(Math.abs(whole.costSol - 0.002) < 1e-12);
   assert.ok(Math.abs(whole.pct - 400) < 1e-9);
-  assert.ok(Math.abs(whole.usd.v - 0.016) < 1e-12);
+  assert.ok(Math.abs(whole.usd.v - 1.6) < 1e-9);
   assert.equal(whole.partial, false);
   const part = by.get(CONFIDENT) as any;
   assert.equal(part.kind, 'known');
@@ -113,6 +114,17 @@ test('totals, the range\'s move, and the coins this wallet created with its uncl
   assert.ok(w.totalUsd.v > 0);
   assert.equal(w.created.coins.length, 1);
   assert.deepEqual(w.created.unclaimedFeesSol, { v: 1.5 });
+});
+
+test('★ a holding is named as its market lists it, over a stale name index; the index only fills a gap', async () => {
+  await db.query(`insert into public.coin_name (address, name, ticker) values ($1, 'Junior USD*', 'USD*-J'), ($2, 'Kept Name', 'KEPT') on conflict (address) do nothing`, [UNSURE, WHOLE]);
+  const named = (a: string) => (a === UNSURE ? { name: 'MicroStrategy xStock', ticker: 'MSTRx' } : { name: null, ticker: null });
+  const w = await read(route({ quotes: { quotes: async (addrs) => new Map(addrs.map((a) => [a, { ...named(a), priceUsd: a.startsWith('So111') ? 200 : 2, priceSol: 0.01, marketCapUsd: 9_000, liquidityUsd: null, change: { h1: 1, h6: null, h24: -3 }, bonded: false }])) } }));
+  const byAddress = new Map(w.holdings.map((h: any) => [h.address, h]));
+  assert.equal((byAddress.get(UNSURE) as any).ticker, 'MSTRx');
+  assert.equal((byAddress.get(UNSURE) as any).name, 'MicroStrategy xStock');
+  assert.equal((byAddress.get(WHOLE) as any).ticker, 'KEPT', 'no market name: the index\'s');
+  await db.query(`delete from public.coin_name where address = any($1)`, [[UNSURE, WHOLE]]);
 });
 
 test('★ an outage is said, never an empty wallet', async () => {

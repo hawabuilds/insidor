@@ -38,6 +38,15 @@
  *    starts cold — which is a different thing from a process that restarted and
  *    lost its place, because that one finds a watermark and the silence since it
  *    becomes a recorded gap.
+ *
+ * 4. THE LAUNCH LISTING WRITES COINS AND NOTHING ELSE (`buildListing`). It shares this
+ *    process's one connection and its lock, adds rows only where none exist, and never
+ *    touches the coverage log, which stays the socket's own record.
+ *
+ * 5. THE TRADE FEED (`buildTrades`) shares the connection and the lock too: the lock is what
+ *    makes it the only writer of the trade tables, which it writes whole rather than by
+ *    increment. Its key is HELIUS_API_KEY, put into the socket and RPC addresses here and
+ *    nowhere else; no log line, error or note carries either address.
  */
 
 import { createHash } from 'node:crypto';
@@ -46,32 +55,48 @@ import {
   DB_ROLE,
   PgAssetRepo,
   PgStageRunRepo,
+  PgTradeFeedRepo,
   createPool,
   withAdvisoryLock,
   type Db,
 } from '@insidor/store';
+import type { Millis } from '@insidor/contracts';
+import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
+import { BASE_URLS, geckoterminal } from '@insidor/market-geckoterminal';
+import { curveAddress, curvePlaces, launchOpening, transactionLogs } from '@insidor/venue-solana-pumpfun/curve-rpc.ts';
+import { curveEvents } from '@insidor/venue-solana-pumpfun/events.ts';
+import { createTradeSocket } from '@insidor/venue-solana-pumpfun/trade-socket.ts';
 import {
+  ACCOUNTS_PER_CALL,
   CHAIN,
   TOKEN_DECIMALS,
   VENUE_ID,
+  assetFromSearch,
   createMintStream,
   openWebSocket,
+  tokenMetadata,
 } from '@insidor/venue-solana-pumpfun';
 
 import { backoffDelayMs } from './backoff.ts';
 import type { ChainwatchConfig } from './config.ts';
 import { coldCursor, type CursorStore } from './cursor.ts';
 import type { MintFeed, MintSink } from './feed.ts';
+import { createListing, type Listing } from './listing.ts';
 import type { Logger } from './log.ts';
 import { NotImplemented } from './not-implemented.ts';
 import type { StageRunRecorder } from './run-record.ts';
 import { createStreamFeed } from './stream-feed.ts';
+import { createTradeWatch, type ChainPort, type TradeWatch } from './trade-watch.ts';
 
 export interface Runtime {
   readonly feed: MintFeed;
+  /** The second way launches arrive (listing.ts). Null when the policy turns it off. */
+  readonly listing: Listing | null;
   readonly sink: MintSink;
   readonly cursors: CursorStore;
   readonly stageRuns: StageRunRecorder;
+  /** The trade feed (trade-watch.ts) and how to stop its socket. Null when off or keyless. */
+  readonly trades: { readonly watch: TradeWatch; readonly stop: () => void } | null;
 }
 
 /**
@@ -179,6 +204,156 @@ function lockKey(name: string): number {
   return createHash('sha256').update(name).digest().readUInt32BE(0);
 }
 
+/**
+ * The launch listing, and the second place this service names a vendor.
+ *
+ * ★ WHY THESE TWO SOURCES. The newest-pools listing is the market data source the runner already
+ * reads, and it lists launches on the curve a few minutes after they happen, whichever
+ * transaction version made them — which is exactly what the socket misses.
+ *
+ * ★ WITH THE PLAN'S KEY WHEN THE SERVICE HAS ONE (COINGECKO_API_KEY), keyless otherwise. Reversed
+ * on 20 Oct: keyless, from the host's shared address, the listing was refused (429) often enough
+ * to fall behind. Keyed, each page costs one credit of the monthly plan the runner and the read
+ * service already use, so the pages are capped by the day in policy (`dayCapPages`) and held to
+ * an even pace through it; keyless, the cap is not applied, because nothing is billed. The chain
+ * read is one `getMultipleAccounts` a pass for the
+ * coins the listing found that we do not hold, on LISTING_RPC_URL when it is set and otherwise on
+ * the trade feed's own keyed endpoint (HELIUS_API_KEY), counted against the policy's day of
+ * credits for it.
+ *
+ * ★ NEVER THE CHAIN'S PUBLIC ENDPOINT (the owner: no outside service without asking). With
+ * neither variable set the chain is not read at all: listed coins are added with the listing's
+ * own name and ticker and no metadata link, and the boot says so once.
+ *
+ * ★ THE KEY IS NEVER LOGGED. The URL is built here and handed only to the reader; a failed read
+ * reports the vendor and the status, never the URL.
+ *
+ * A listed coin is a `backfill` row (search-asset.ts): we learned of it after the fact, from a
+ * listing, and its mint time is the listing's pool creation, ('vendor_field', 'bounded'). It is
+ * added only when no row exists, so a coin the socket delivered first is never touched.
+ */
+function buildListing(cfg: ChainwatchConfig, assets: PgAssetRepo, log: Logger): Listing | null {
+  const lp = DEFAULT_POLICY.assets.launchListing;
+  if (!lp.on) return null;
+  const keyed = cfg.listingMarketKey;
+  const market = geckoterminal(
+    keyed === null
+      ? { plan: 'free', baseUrl: BASE_URLS.free, fetch: globalThis.fetch, timeoutMs: lp.timeoutMs, now: () => Date.now() }
+      : { plan: keyed.plan, apiKey: keyed.key, baseUrl: BASE_URLS[keyed.plan], fetch: globalThis.fetch, timeoutMs: lp.timeoutMs, now: () => Date.now() },
+  );
+  const listingLog = log.child({ part: 'launch-listing' });
+  const rpcUrl = cfg.listingRpcUrl ?? (cfg.tradeFeedKey === null ? null : TRADE_RPC_URL + cfg.tradeFeedKey);
+  listingLog.info('launch listing on', { chainReads: cfg.listingRpcUrl !== null ? 'LISTING_RPC_URL' : rpcUrl !== null ? 'HELIUS_API_KEY' : 'none', dayCapCredits: lp.dayCapCredits, listingPlan: keyed?.plan ?? 'free', dayCapPages: keyed === null ? null : lp.dayCapPages });
+  return createListing(
+    {
+      page: (n) => market.newLaunches(n),
+      known: (addresses) => assets.knownAddresses(CHAIN, addresses),
+      details: async (addresses) => (rpcUrl === null ? new Map() : tokenMetadata({ rpcUrl, fetch: globalThis.fetch, timeoutMs: lp.timeoutMs }, addresses)),
+      add: (launches, seenAt) =>
+        assets.addListed(
+          launches.flatMap(({ hit, details }) => {
+            const asset = assetFromSearch(
+              { ...hit, name: details?.name ?? hit.name, ticker: details?.symbol ?? hit.ticker },
+              { firstSeenAt: seenAt, metadataUri: details?.uri ?? null, chainCreatedAt: null },
+            );
+            return asset === null ? [] : [asset];
+          }),
+        ),
+      /* ★ A paired token is marked only when the chain holds no curve for it (0122): a coin
+         paired against another coin is a launch too, and keeps its row. Without a chain endpoint
+         nothing can tell the two apart, so nothing is marked. */
+      ...(rpcUrl === null
+        ? {}
+        : {
+            markPaired: async (tokens: readonly { address: string; symbol: string | null; name: string | null }[], seenAt: Millis) => {
+              const held = await assets.pairedAddresses(CHAIN, tokens.map((t) => t.address));
+              const open = tokens.filter((t) => !held.has(t.address));
+              if (open.length === 0) return { marked: [], settled: [...held], calls: 0 };
+              const { places, calls } = await curvePlaces({ rpcUrl, fetch: globalThis.fetch, timeoutMs: lp.timeoutMs }, open.map((t) => t.address));
+              const noCurve = open.filter((t) => places.get(t.address) === 'no_curve');
+              const coins = open.filter((t) => places.get(t.address) === 'curve' || places.get(t.address) === 'graduated');
+              const marked = await assets.markPaired(CHAIN, VENUE_ID, noCurve, seenAt);
+              return { marked, settled: [...held, ...noCurve.map((t) => t.address), ...coins.map((t) => t.address)], calls };
+            },
+          }),
+      now: () => Date.now() as Millis,
+      note: (msg, fields) => listingLog.warn(msg, fields),
+    },
+    {
+      pagesPerPass: lp.pagesPerPass,
+      maxAgeMs: lp.maxAgeMs,
+      accountsPerCall: ACCOUNTS_PER_CALL,
+      creditsPerCall: lp.creditsPerCall,
+      /* No chain to read: nothing is spent, whatever the cap says. */
+      dayCapCredits: rpcUrl === null ? Number.POSITIVE_INFINITY : lp.dayCapCredits,
+      /* Keyless pages are not billed: no cap, no pace. */
+      dayCapPages: keyed === null ? Number.POSITIVE_INFINITY : lp.dayCapPages,
+      paceSlackPages: keyed === null ? Number.POSITIVE_INFINITY : lp.paceSlackPages,
+    },
+  );
+}
+
+/** The chain socket and RPC behind the trade feed, keyed. */
+const TRADE_SOCKET_URL = 'wss://mainnet.helius-rpc.com/?api-key=';
+const TRADE_RPC_URL = 'https://mainnet.helius-rpc.com/?api-key=';
+
+/**
+ * The trade feed, and the third place this service names a vendor. Off when the policy says so
+ * or no key is set: every watched coin then stays unmeasured, and the rule judges on readings.
+ */
+function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime['trades'] {
+  const tf = DEFAULT_POLICY.oneCoin.tradeFeed;
+  const tradeLog = log.child({ part: 'trade-feed' });
+  if (!tf.on || cfg.tradeFeedKey === null) {
+    tradeLog.warn('trade feed off: watched coins stay unmeasured', { policyOn: tf.on, keySet: cfg.tradeFeedKey !== null });
+    return null;
+  }
+  const socket = createTradeSocket({
+    url: TRADE_SOCKET_URL + cfg.tradeFeedKey,
+    accountOf: curveAddress,
+    staleAfterMs: tf.staleAfterMs,
+    probeEveryMs: tf.probeEveryMs,
+    // The same answer to "how long must a connection last" as the launch stream's.
+    healthyAfterMs: cfg.backoffMaxMs,
+    now: () => Date.now() as Millis,
+    reconnectDelayMs: (attempt) => backoffDelayMs(attempt, { baseMs: cfg.backoffBaseMs, maxMs: cfg.backoffMaxMs }, Math.random()),
+    open: openWebSocket,
+    schedule: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref();
+      return () => clearTimeout(timer);
+    },
+    note: (msg, fields) => tradeLog.warn(msg, fields),
+  });
+  const rpc = { rpcUrl: TRADE_RPC_URL + cfg.tradeFeedKey, fetch: globalThis.fetch, timeoutMs: tf.callTimeoutMs };
+  const chain: ChainPort = {
+    places: (coins) => curvePlaces(rpc, coins),
+    transactionTrades: async (signature, coin) => {
+      const logs = await transactionLogs(rpc, signature);
+      if (logs === null) return null;
+      const ev = curveEvents(logs);
+      const own = ev.trades.filter((t) => t.mint === coin);
+      // Still cut, or a trade not in SOL: not readable whole here.
+      if (ev.truncated || own.some((t) => !t.solQuoted)) return null;
+      return own.map((t) => ({ coin, user: t.user, creator: t.creator, isBuy: t.isBuy, timestampS: t.timestampS, sol: t.sol, mcapSol: t.mcapSol }));
+    },
+    opening: async (coin) => {
+      const r = await launchOpening(rpc, coin);
+      return { opening: r.opening, historyCalls: r.calls };
+    },
+  };
+  const watch = createTradeWatch({
+    socket,
+    chain,
+    store: new PgTradeFeedRepo(db, cfg.chain),
+    policy: DEFAULT_POLICY.oneCoin,
+    now: () => Date.now(),
+    note: (level, msg, fields) => tradeLog[level](msg, fields),
+  });
+  socket.start();
+  return { watch, stop: () => socket.stop() };
+}
+
 function buildRuntime(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime {
   const assets = new PgAssetRepo(db);
 
@@ -201,6 +376,8 @@ function buildRuntime(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime {
 
   return {
     feed: createFeed(cfg, log),
+    listing: buildListing(cfg, assets, log),
+    trades: buildTrades(cfg, db, log),
 
     sink: {
       // A MintEvent already carries a whole Asset — the feed's job is to have
@@ -216,6 +393,11 @@ function buildRuntime(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime {
       // backwards into a row that already had a better one.
       recordMints: async (mints) => {
         await assets.upsert(mints.map((mint) => mint.asset));
+        // The creator's opening buy, where the transport stated one (0112). After the upsert,
+        // because it updates the row the upsert just made; a frame without it adds nothing.
+        await assets.recordOpenings(
+          mints.flatMap((mint) => (mint.opening === undefined ? [] : [{ ref: mint.asset.ref, ...mint.opening }])),
+        );
       },
 
       // A gap is a coverage row that says so, never a missing row. `gap.kind` is

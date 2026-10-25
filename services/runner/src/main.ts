@@ -40,16 +40,19 @@ import { coinModelLoop } from './loops/coin-model.ts';
 import { narrativesLoop } from './loops/narratives.ts';
 import { refillLoop } from './loops/refill.ts';
 import { findersLoop } from './loops/finders.ts';
+import { oneCoinLoop } from './loops/one-coin.ts';
 import { middleLoop } from './loops/middle.ts';
 import { readingsLoop } from './loops/readings.ts';
 import { nameSearchLoop } from './loops/name-search.ts';
 import { quotesLoop } from './loops/quotes.ts';
+import { accountWatchLoop } from './loops/account-watch.ts';
 import { earlyLoop } from './loops/early.ts';
 import { groupLoop } from './loops/group.ts';
 import { qualifyLoop } from './loops/qualify.ts';
 import { rankLoop } from './loops/rank.ts';
 import { resolveLoop } from './loops/resolve.ts';
 import { trackLoop } from './loops/track.ts';
+import { startReembed } from './reembed-on-boot.ts';
 
 const log = createLogger({ svc: 'runner' });
 
@@ -147,6 +150,9 @@ async function main(): Promise<void> {
     const server = startHealthServer(cfg.healthPort, health, () => Date.now(), log);
 
     const ac = new AbortController();
+    /* The one-off fill into our own embedding model's space (reembed-on-boot.ts), when the policy
+       asks for it. NOT awaited here: it runs beside the loops and is settled at shutdown with them. */
+    const reembedding = startReembed({ cfg, db: runtime.db, log, signal: ac.signal });
     const supervisorDeps: SupervisorDeps = {
       stageRuns: runtime.stageRuns,
       heartbeat: createHeartbeat(cfg.heartbeat, log),
@@ -180,6 +186,8 @@ async function main(): Promise<void> {
         floors: runtime.feedFloors,
         /* The same ledger as the middle lane's: a search reading past short pages keeps its day there. */
         ledger: runtime.middleLane.ledger,
+        /* The X search day (`feed.searchDay`): one bill for every catch-all search and the middle lane. */
+        searchDay: runtime.searchDay,
         afterPass: [
           ['score-posts', runtime.scorePosts],
           ['name-guesses', runtime.guessNames],
@@ -211,6 +219,7 @@ async function main(): Promise<void> {
           runtime.loopDeps.policy.budget.supplierLines.posts,
         ),
         middle: runtime.middleLane,
+        searchDay: runtime.searchDay,
       }),
       /* Every new coin's metadata, and where it came from. Its own loop so a slow gateway
          never holds up the search. */
@@ -233,8 +242,12 @@ async function main(): Promise<void> {
       readingsLoop(runtime.loopDeps.policy.feed.readings.everyMs, runtime.readings),
       /* The narrative-name and quote searches (`feed.narrativeNames`, `feed.reproductions`, the owner 2026-10-18):
          each its own loop, deadline and daily cap, so neither can hold up discovery or the judge. */
-      nameSearchLoop(runtime.loopDeps.policy.feed.narrativeNames.everyMs, runtime.nameSearch),
+      /* Turns at the faster of the name search's cadence and the meme-war word search's (`feed.fightWords`). */
+      nameSearchLoop(Math.min(runtime.loopDeps.policy.feed.narrativeNames.everyMs, runtime.loopDeps.policy.feed.fightWords.on ? runtime.loopDeps.policy.feed.fightWords.everyMs : Number.POSITIVE_INFINITY), runtime.nameSearch),
       quotesLoop(runtime.loopDeps.policy.feed.reproductions.everyMs, runtime.quoteSearch),
+      /* The account watch (`feed.accountWatch`): the accounts whose posts get coined again and again,
+         asked by name every few minutes, its own loop, deadline and daily cap (loops/account-watch.ts). */
+      accountWatchLoop(runtime.loopDeps.policy.feed.accountWatch.everyMs, runtime.accountWatch),
       /* Early judging (`judge.early`, work/early-judge.ts): the likeliest catch-all posts judged before
          their views clear For You's bar. Its own loop, cadence and daily cap, never in the discovery
          pass, so a slow judge here cannot hold up the normal judging or the feed. */
@@ -247,6 +260,9 @@ async function main(): Promise<void> {
         ...runtime.finders,
         log,
       }),
+      /* One post, one coin (Policy.oneCoin): new launches matched to posts and each post's single coin
+         judged on who is buying it, every five seconds, in shadow until the owner says live (loops/one-coin.ts). */
+      oneCoinLoop(runtime.loopDeps.policy.oneCoin.everyMs, runtime.oneCoin),
       admitLoop(runtime.loopDeps),
       trackLoop(runtime.loopDeps),
       detectLoop(runtime.loopDeps),
@@ -290,7 +306,7 @@ async function main(): Promise<void> {
        finished runner open for six hours. Settled here so the pool does not close under
        an in-flight CREATE TABLE. */
     await Promise.race([
-      Promise.allSettled([...running, maintaining]),
+      Promise.allSettled([...running, maintaining, reembedding]),
       delay(cfg.shutdownGraceMs),
     ]);
 
@@ -335,7 +351,31 @@ process.on('unhandledRejection', (e) => {
   process.exit(1);
 });
 
-main().catch((e: unknown) => {
+/*
+ * ★ A RUNNER THAT FINDS THE LOCK HELD WAITS FOR IT IN THIS PROCESS, rather than exiting. On a deploy
+ * the platform starts the new runner while the old one still holds insidor.runner; the new one used
+ * to exit at once, the platform restarted it a few times inside the old one's shutdown, gave up, and
+ * then stopped the old one — leaving no runner at all (six times on 2026-10-19/20, the longest 33
+ * minutes with nothing searched or judged). Waiting here, the new runner takes the lock the moment
+ * the old one lets it go. Only the held lock is waited out: any other boot failure exits as before.
+ */
+const LOCK_WAIT_START_MS = 2_000;
+const LOCK_WAIT_MAX_MS = 15_000;
+
+async function boot(): Promise<void> {
+  for (let waitMs = LOCK_WAIT_START_MS; ; waitMs = Math.min(waitMs * 2, LOCK_WAIT_MAX_MS)) {
+    try {
+      await main();
+      return;
+    } catch (e) {
+      if (!errorText(e).includes('already holds')) throw e;
+      log.warn('the lock is still held by the runner being replaced; waiting for it', { retryInMs: waitMs });
+      await delay(waitMs);
+    }
+  }
+}
+
+boot().catch((e: unknown) => {
   log.error('boot failed', { err: errorText(e) });
   process.exit(1);
 });

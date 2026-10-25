@@ -26,12 +26,16 @@ import { createRoot } from 'react-dom/client';
 /* The port alone (no SDK): the vendor's code arrives later, in wallet-vendor.tsx. */
 import { embeddedWallet } from '@insidor/wallet-embedded/store.ts';
 import { hasEntered } from './features/landing/entered.ts';
+import { takeInviteLink } from './features/invites/invite-code.ts';
 import { afterFirstScreen } from './shared/preload.ts';
 import { listenForNewVersion } from './shared/new-version.ts';
 
 import { App } from './App.tsx';
-import { listenForOpens, settleLaunch } from './features/alerts/push-open.ts';
+import { listenForOpens, settleLaunch, tapInHand } from './features/alerts/push-open.ts';
 import { trackHistory } from './shared/nav.ts';
+import { startTapLog } from './shared/tap-log.ts';
+import { noteBeforeMoves } from './shared/entry-scroll.ts';
+import { followVisibleScreen, holdZoom } from './shared/viewport.ts';
 import { toBase64 } from './features/trade/order-flow.ts';
 import { sendSigned } from './shared/api/index.ts';
 import { WalletProvider } from './shared/wallet.tsx';
@@ -42,16 +46,27 @@ import './shared/ui/tokens.css';
    shell after every edit. See public/sw.js for what it does and, mostly, what it refuses to. */
 /* A tapped notification: its screen, with For You under it (features/alerts/push-open.ts). Before the
    first frame, so the router reads the settled address. */
+/* The tap diagnostics' switch, before anything notes a step (shared/tap-log.ts). */
+startTapLog();
 settleLaunch();
+/* An invite link (insidor.app/i/<CODE>): the code kept for the door, the address put back to the app's own (features/invites/invite-code.ts). */
+takeInviteLink(window.location, (url) => history.replaceState(history.state, '', url));
+/* The scroll of the screen being left, noted as the address changes and before nav.ts moves on (shared/entry-scroll.ts). */
+noteBeforeMoves();
 /* Every history entry numbered from here, so a Back with nothing of ours under it still leads somewhere (shared/nav.ts). */
 trackHistory();
 listenForOpens();
+/* An iPhone never zooms the page in on a small text box, which left the tab bar sliding with every
+   scroll until the app was closed (shared/viewport.ts). Before the first frame. */
+holdZoom();
+/* The bottom bars follow the visible screen when the page box drifts from it mid-scroll (shared/viewport.ts). */
+followVisibleScreen();
 /* iPhone Safari draws a pressed (:active) state only on a page that listens for touches (tokens.css). */
 document.addEventListener('touchstart', () => undefined, { passive: true });
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  /* A newer build seen while the kept one stood in: taken at the next return to the app. */
-  listenForNewVersion();
+  /* A newer build seen while the kept one stood in: taken at the next return to the app, unless that return is a tapped notification opening its screen. */
+  listenForNewVersion(tapInHand);
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error: unknown) => {
       console.warn('service worker registration failed', error);

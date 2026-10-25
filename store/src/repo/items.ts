@@ -73,18 +73,67 @@ export interface TrackingFacts {
   readonly judged: ReadonlyMap<string, TrackingJudgement>;
 }
 
-const SELECT_ITEM = `
+const SELECT_ITEM_COLUMNS = `
   select item_id, source, source_item_id, origin, author_key, posted_at, first_seen_at,
          lang, body, media, counters, rebroadcast_of, reproduction_of,
-         format_ids, raw_ref
+         format_ids, raw_ref`;
+const SELECT_ITEM = `${SELECT_ITEM_COLUMNS}
     from public.item
 `;
 
+/**
+ * A post's row version: Postgres's `xmin` (new on every update of the row) and how many
+ * fingerprints it has (append only, never updated). Equal versions, equal `Item`.
+ */
+const ITEM_VERSION = `public.item.xmin::text || '/' || (select count(*) from public.item_fingerprint f where f.item_id = public.item.item_id)::text`;
+
+/** A held post unused this long is dropped: the stages read the last day's posts, and a post leaves that window. */
+const HELD_ITEM_IDLE_MS = 60 * 60_000;
+
 export class PgItemRepo implements ItemRepo {
   readonly #db: Db;
+  /**
+   * ★ POSTS THIS REPO HAS READ, BY ROW VERSION. ADMIT, DETECT and GROUP each read the last day's
+   * newest posts every pass, body, media and counters (~1.1 KB a post, ~1,700 a read), and the
+   * stages ask `byIds` for the same posts over and over; nearly all are unchanged since the last
+   * read. `admittedSince` and `byIds` now ask for each post's version (`ITEM_VERSION`) and read
+   * whole only the posts not held at it. A post whose row or fingerprints changed has a new version
+   * and is read again, so the answer is the one a full read gives.
+   */
+  readonly #held = new Map<string, { readonly version: string; readonly item: Item; usedAt: number }>();
+  #sweptAt = 0;
 
   constructor(db: Db) {
     this.#db = db;
+  }
+
+  /**
+   * The posts `picked` names, in that order, from what is held or read whole now. A post gone
+   * between the two reads is left out, as a read a moment later would.
+   */
+  async #heldItems(picked: readonly { readonly item_id: string; readonly v: string }[]): Promise<Item[]> {
+    const now = Date.now();
+    const stale = [...new Set(picked.filter((p) => this.#held.get(p.item_id)?.version !== p.v).map((p) => p.item_id))];
+    if (stale.length > 0) {
+      const rows = await this.#db.query<ItemRow & { v: string }>(
+        `${SELECT_ITEM_COLUMNS}, ${ITEM_VERSION} as v from public.item where item_id = any($1::text[])`,
+        [stale],
+      );
+      const fingerprints = await this.#fingerprintsFor(rows.map((row) => row.item_id));
+      for (const row of rows) this.#held.set(row.item_id, { version: row.v, item: this.#toItem(row, fingerprints), usedAt: now });
+    }
+    const out: Item[] = [];
+    for (const p of picked) {
+      const held = this.#held.get(p.item_id);
+      if (held === undefined) continue;
+      held.usedAt = now;
+      out.push(held.item);
+    }
+    if (now - this.#sweptAt >= HELD_ITEM_IDLE_MS) {
+      this.#sweptAt = now;
+      for (const [k, h] of this.#held) if (now - h.usedAt >= HELD_ITEM_IDLE_MS) this.#held.delete(k);
+    }
+    return out;
   }
 
   /**
@@ -140,7 +189,79 @@ export class PgItemRepo implements ItemRepo {
       );
       await this.#writeFingerprints(item);
     }
+    await this.#writeReferences(items);
+    await this.#writeReproduced(items);
     return items.length;
+  }
+
+  /** Whether 0128's public.reproduced_post is there; looked up, never found missing by a failed statement. */
+  #reproducedPresent: boolean | null = null;
+
+  /**
+   * The quoted posts these posts' payloads carried (`Item.reproducedPost`, 0128), one row per quoted
+   * post, the newest read kept. Never a public.item row (the migration says why). Skipped before
+   * 0128, looked up first, for `#writeReferences`' reason.
+   */
+  async #writeReproduced(items: readonly Item[]): Promise<void> {
+    const byId = new Map(items.flatMap((i) => (i.reproducedPost === undefined ? [] : [[i.reproducedPost.itemId, i.reproducedPost] as const])));
+    if (byId.size === 0) return;
+    if (this.#reproducedPresent !== true) {
+      const rows = await this.#db.query<{ t: string | null }>(`select to_regclass('public.reproduced_post')::text as t`);
+      this.#reproducedPresent = (rows[0]?.t ?? null) !== null;
+      if (!this.#reproducedPresent) return;
+    }
+    const posts = [...byId.values()];
+    const https = (u: string | null): string | null => (u !== null && u.startsWith('https://') ? u : null);
+    await this.#db.query(
+      `insert into public.reproduced_post (item_id, source, source_item_id, author_key, author_handle, author_name,
+                                           author_picture_url, posted_at, lang, body, media, read_at)
+       select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+                            $7::text[], $8::timestamptz[], $9::text[], $10::text[], $11::jsonb[], $12::timestamptz[])
+       on conflict (item_id) do update set
+         author_key = excluded.author_key, author_handle = excluded.author_handle, author_name = excluded.author_name,
+         author_picture_url = excluded.author_picture_url, posted_at = excluded.posted_at, lang = excluded.lang,
+         body = excluded.body, media = excluded.media, read_at = excluded.read_at
+       where excluded.read_at >= public.reproduced_post.read_at`,
+      [
+        posts.map((p) => p.itemId),
+        posts.map((p) => p.source),
+        posts.map((p) => p.sourceItemId),
+        posts.map((p) => p.authorKey),
+        posts.map((p) => p.authorHandle),
+        posts.map((p) => p.authorName),
+        posts.map((p) => https(p.authorPictureUri)),
+        posts.map((p) => (p.postedAt === null ? null : new Date(p.postedAt).toISOString())),
+        posts.map((p) => p.lang),
+        posts.map((p) => p.text),
+        posts.map((p) => JSON.stringify(p.media)),
+        posts.map((p) => new Date(p.readAt).toISOString()),
+      ],
+    );
+  }
+
+  /** Whether 0118's internal.post_reference is there; looked up, never found missing by a failed statement. */
+  #referencesPresent: boolean | null = null;
+
+  /**
+   * The posts each post's own links name (`Item.refersTo`, 0118), for the posts whose source said:
+   * a post it did not say about keeps whatever row it had. Skipped before 0118, looked up first —
+   * a failed statement would abort the caller's transaction and lose the posts themselves.
+   */
+  async #writeReferences(items: readonly Item[]): Promise<void> {
+    const said = items.filter((i) => i.refersTo !== undefined);
+    if (said.length === 0) return;
+    if (this.#referencesPresent !== true) {
+      const rows = await this.#db.query<{ t: string | null }>(`select to_regclass('internal.post_reference')::text as t`);
+      this.#referencesPresent = (rows[0]?.t ?? null) !== null;
+      if (!this.#referencesPresent) return;
+    }
+    await this.#db.query(
+      `insert into internal.post_reference (item_id, refers_to, read_at)
+       select r.item_id, array(select jsonb_array_elements_text(r.refs)), now()
+         from unnest($1::text[], $2::jsonb[]) as r(item_id, refs)
+       on conflict (item_id) do update set refers_to = excluded.refers_to, read_at = excluded.read_at`,
+      [said.map((i) => i.itemId), said.map((i) => JSON.stringify(i.refersTo ?? []))],
+    );
   }
 
   /**
@@ -191,8 +312,9 @@ export class PgItemRepo implements ItemRepo {
        With `notJunkSkipped`, a post the junk filter kept from the judge (internal.junk_skip, 0091) is
        left out, or it would be scored again every pass and crowd the page. Only set by the scorer
        while the filter is on and a fit was read from 0091, so the table is known to exist. */
-    const rows = await this.#db.query<ItemRow>(
-      `${SELECT_ITEM}
+    /* Ids and versions under the page's own filter and order; posts whole only when not held (`#held`). */
+    const picked = await this.#db.query<{ item_id: string; v: string }>(
+      `select item_id, ${ITEM_VERSION} as v from public.item
         where origin = 'observed'
           and first_seen_at >= $1
           and ((exists (select 1 from internal.item_found_by f where f.item_id = public.item.item_id and ($4::text is null or f.lane = $4))
@@ -206,8 +328,63 @@ export class PgItemRepo implements ItemRepo {
         limit $2`,
       [toTimestamp(at), limit, minReach, lane],
     );
+    return this.#heldItems(picked);
+  }
+
+  /**
+   * Never-judged posts a big account has just reproduced (Policy.judge.reproductionBoost): the originals of
+   * the posts first seen since `reproducedSince` by an account with at least `minFollowers` followers
+   * as last read, or whose handle is in `handles` (lower case) — an original being the post a
+   * reproduction names (`reproduction_of`), or an earlier post by another account whose first
+   * picture or video has the same address. Only stored, observed originals posted since
+   * `postedSince`, by another account, with no judgement at all; newest reproduction first.
+   *
+   * ★ THE SAME MEDIA ADDRESS COUNTS: the text source names a quote, but a repost of someone's video
+   * under one's own words carries no quote — only the video's address, which is the original's.
+   * That is how the Saylor repost of 2026-10-20 looked (reproduction_of empty, the same video).
+   */
+  async reproducedOriginals(args: { readonly reproducedSince: Millis; readonly postedSince: Millis; readonly minFollowers: number; readonly handles: readonly string[]; readonly limit: number }): Promise<readonly { readonly item: Item; readonly by: string }[]> {
+    if (args.limit <= 0) return [];
+    const rows = await this.#db.query<ItemRow & { by_item: string }>(
+      `with q as (
+         select i.item_id, i.author_key, i.posted_at, i.reproduction_of, i.media->0->>'uri' as m, i.first_seen_at
+           from public.item i
+           join public.author a on a.author_key = i.author_key
+          where i.first_seen_at >= $1
+            and i.origin = 'observed'
+            and i.rebroadcast_of is null
+            and (a.follower_count >= $3 or lower(a.handle) = any($4::text[]))
+       ), pairs as (
+         select q.reproduction_of as oid, q.item_id as by_item, q.author_key as by_author, q.first_seen_at as at
+           from q where q.reproduction_of is not null
+         union all
+         select o.item_id, q.item_id, q.author_key, q.first_seen_at
+           from q
+           join public.item o on o.media->0->>'uri' = q.m
+                             and o.first_seen_at >= $2
+                             and o.posted_at < q.posted_at
+          where q.m is not null
+       ), picked as (
+         select distinct on (p.oid) p.oid, p.by_item, p.at
+           from pairs p
+           join public.item o on o.item_id = p.oid
+          where o.origin = 'observed'
+            and o.posted_at >= $2
+            and o.author_key <> p.by_author
+            and not exists (select 1 from internal.post_judgement j where j.item_id = p.oid)
+          order by p.oid, p.at desc
+       )
+       select i.item_id, i.source, i.source_item_id, i.origin, i.author_key, i.posted_at, i.first_seen_at,
+              i.lang, i.body, i.media, i.counters, i.rebroadcast_of, i.reproduction_of,
+              i.format_ids, i.raw_ref, picked.by_item
+         from picked
+         join public.item i on i.item_id = picked.oid
+        order by picked.at desc
+        limit $5`,
+      [toTimestamp(args.reproducedSince), toTimestamp(args.postedSince), args.minFollowers, args.handles.map((h) => h.toLowerCase()), args.limit],
+    );
     const fingerprints = await this.#fingerprintsFor(rows.map((row) => row.item_id));
-    return rows.map((row) => this.#toItem(row, fingerprints));
+    return rows.map((row) => ({ item: this.#toItem(row, fingerprints), by: row.by_item }));
   }
 
   /**
@@ -331,12 +508,12 @@ export class PgItemRepo implements ItemRepo {
     const found = new Map<ItemId, Item>();
     if (ids.length === 0) return found;
 
-    const rows = await this.#db.query<ItemRow>(`${SELECT_ITEM} where item_id = any($1)`, [[...ids]]);
-    const fingerprints = await this.#fingerprintsFor(rows.map((row) => row.item_id));
-    for (const row of rows) {
-      const item = this.#toItem(row, fingerprints);
-      found.set(item.itemId, item);
-    }
+    /* Versions first, posts whole only when not held at that version: see `#held`. */
+    const picked = await this.#db.query<{ item_id: string; v: string }>(
+      `select item_id, ${ITEM_VERSION} as v from public.item where item_id = any($1::text[])`,
+      [[...ids]],
+    );
+    for (const item of await this.#heldItems(picked)) found.set(item.itemId, item);
     return found;
   }
 
@@ -379,7 +556,9 @@ export class PgItemRepo implements ItemRepo {
    *     runner's work/paid-reads.ts, so a wider window here costs nothing it has not budgeted.
    *
    * On-screen and judged posts sort first, so the unjudged watch list can never crowd them out
-   * of the page TRACK pulls.
+   * of the page TRACK pulls — and ahead of them, ★ a found post whose newest answer is a yes, posted
+   * since `watch.judgedYesSince` and not on For You (Policy.track.judgedYesMaxAgeMs): read until it
+   * joins, whatever its views rate, and first, so TRACK's per-pass reads reach it before the rest.
    *
    * TRACK narrows this further with `trackingFacts` (the runner's work/track-gate.ts): a story
    * member that can never be shown — a firm "no", a failed name test — is not re-read.
@@ -394,11 +573,19 @@ export class PgItemRepo implements ItemRepo {
       readonly judgedSince: Millis;
       readonly judgedMinReach: number;
       readonly longer?: { readonly source: string; readonly since: Millis; readonly minPerMinute: number };
+      /** A found post whose newest answer is a yes, posted since this and not on For You, is kept and pulled first (Policy.track.judgedYesMaxAgeMs). */
+      readonly judgedYesSince?: Millis;
     },
   ): Promise<readonly Item[]> {
     const rows = await this.#db.query<ItemRow>(
       `with recent as (
          select i.item_id, i.source, i.posted_at, i.first_seen_at,
+                (i.posted_at >= $11
+                 and exists (select 1 from internal.item_found_by f where f.item_id = i.item_id)
+                 and coalesce((select j.coinable from internal.post_judgement j
+                                where j.item_id = i.item_id and j.prompt_id not like 'post-kind%'
+                                order by j.judged_at desc, j.id desc limit 1), false)
+                 and not exists (select 1 from public.rising_row r where r.item_id = i.item_id and r.feed_id = 'fyp')) as yes,
                 (exists (select 1 from public.story_member m
                            join public.story s on s.story_id = m.story_id
                           where m.item_id = i.item_id and s.state = 'promoted' and s.merged_into is null)
@@ -413,8 +600,8 @@ export class PgItemRepo implements ItemRepo {
            from public.item i
           where i.first_seen_at >= $1
        ), picked as (
-         select r.item_id, r.kept, r.first_seen_at from recent r
-          where r.kept
+         select r.item_id, r.yes, r.kept or r.yes as kept, r.first_seen_at from recent r
+          where r.kept or r.yes
              or (r.posted_at >= (case when r.source = $8 then $9::timestamptz else $3::timestamptz end)
                  and exists (select 1 from internal.item_found_by f where f.item_id = r.item_id)
                  and not exists (select 1 from internal.post_judgement j where j.item_id = r.item_id)
@@ -422,7 +609,7 @@ export class PgItemRepo implements ItemRepo {
                        where o.item_id = r.item_id and o.kind = 'reach' and o.value is not null
                        order by o.captured_at desc limit 1)
                      >= (case when r.source = $8 then $10::float8 else $4::float8 end) * greatest(extract(epoch from ($5::timestamptz - r.posted_at)) / 60, 1))
-          order by r.kept desc, r.first_seen_at desc
+          order by r.yes desc, (r.kept or r.yes) desc, r.first_seen_at desc
           limit $2
        )
        select item.item_id, item.source, item.source_item_id, item.origin, item.author_key,
@@ -430,11 +617,13 @@ export class PgItemRepo implements ItemRepo {
               item.rebroadcast_of, item.reproduction_of, item.format_ids, item.raw_ref
          from picked p
          join public.item item on item.item_id = p.item_id
-        order by p.kept desc, p.first_seen_at desc`,
+        order by p.yes desc, p.kept desc, p.first_seen_at desc`,
       [
         toTimestamp(at), limit, toTimestamp(watch.since), watch.minPerMinute, toTimestamp(watch.now), toTimestamp(watch.judgedSince), watch.judgedMinReach,
         /* No longer window: a source name nothing has, so every post takes the half-hour one. */
         watch.longer?.source ?? '', toTimestamp(watch.longer?.since ?? watch.since), watch.longer?.minPerMinute ?? watch.minPerMinute,
+        /* No yes window: a time nothing is posted after, so no post is kept as a yes. */
+        toTimestamp(watch.judgedYesSince ?? (8_640_000_000_000_000 as Millis)),
       ],
     );
     const fingerprints = await this.#fingerprintsFor(rows.map((row) => row.item_id));
@@ -475,22 +664,35 @@ export class PgItemRepo implements ItemRepo {
       if (row.catch_all) catchAll.add(row.item_id);
     }
 
-    const members = await this.#db.query<{ story_id: string; item_id: string; member_id: string }>(
-      `select m.story_id, m.item_id, all_m.item_id as member_id
-         from public.story_member m
-         join public.story s on s.story_id = m.story_id
-         join public.story_member all_m on all_m.story_id = m.story_id
-        where m.item_id = any($1::text[]) and s.state = 'promoted' and s.merged_into is null`,
+    /* ★ EACH STORY'S MEMBERS ONCE, NOT ONCE PER ASKED POST IN IT. This was one join of the asked
+       posts to every member of their stories: a story with 40 asked posts and 200 members came back
+       as 8,000 rows, ~90k a pass and the largest row count the database served. Now the asked posts'
+       stories (`own`) and every member of those stories (`member`) come back as two row kinds of
+       one statement — the same pairs, without the product. */
+    const members = await this.#db.query<{ kind: 'own' | 'member'; story_id: string; item_id: string }>(
+      `with own as (
+         select m.story_id, m.item_id
+           from public.story_member m
+           join public.story s on s.story_id = m.story_id
+          where m.item_id = any($1::text[]) and s.state = 'promoted' and s.merged_into is null)
+       select 'own' as kind, story_id, item_id from own
+       union all
+       select 'member' as kind, all_m.story_id, all_m.item_id
+         from public.story_member all_m
+        where all_m.story_id in (select story_id from own)`,
       [ids],
     );
     for (const row of members) {
-      const stories = storiesOf.get(row.item_id) ?? [];
-      if (!stories.includes(row.story_id)) storiesOf.set(row.item_id, [...stories, row.story_id]);
-      const list = membersOf.get(row.story_id) ?? [];
-      if (!list.includes(row.member_id)) membersOf.set(row.story_id, [...list, row.member_id]);
+      if (row.kind === 'own') {
+        const stories = storiesOf.get(row.item_id) ?? [];
+        if (!stories.includes(row.story_id)) storiesOf.set(row.item_id, [...stories, row.story_id]);
+      } else {
+        const list = membersOf.get(row.story_id) ?? [];
+        if (!list.includes(row.item_id)) membersOf.set(row.story_id, [...list, row.item_id]);
+      }
     }
 
-    const everyone = [...new Set([...ids, ...members.map((m) => m.member_id)])];
+    const everyone = [...new Set([...ids, ...members.filter((m) => m.kind === 'member').map((m) => m.item_id)])];
     const answers = await this.#db.query<{ item_id: string; coinable: boolean; confidence: number; looked_at: TrackingJudgement['lookedAt']; proposed_name: string | null }>(
       `select distinct on (item_id) item_id, coinable, confidence, looked_at, proposed_name
          from internal.post_judgement
@@ -520,12 +722,13 @@ export class PgItemRepo implements ItemRepo {
    * world and is null whenever the source omits it or is known to lie.
    */
   async admittedSince(at: Millis, limit: number): Promise<readonly Item[]> {
-    const rows = await this.#db.query<ItemRow>(
-      `${SELECT_ITEM} where first_seen_at >= $1 order by first_seen_at desc limit $2`,
+    /* The page's posts and their versions, in the page's order; posts whole only when not held
+       at that version (see `#held`). */
+    const picked = await this.#db.query<{ item_id: string; v: string }>(
+      `select item_id, ${ITEM_VERSION} as v from public.item where first_seen_at >= $1 order by first_seen_at desc limit $2`,
       [toTimestamp(at), limit],
     );
-    const fingerprints = await this.#fingerprintsFor(rows.map((row) => row.item_id));
-    return rows.map((row) => this.#toItem(row, fingerprints));
+    return this.#heldItems(picked);
   }
 
   /**

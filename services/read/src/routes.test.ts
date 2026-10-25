@@ -16,6 +16,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { WAR_COIN_SQL } from './war-coin.ts';
 import { SILENT } from './log.ts';
 import {
   BOARD_ROWS_SQL,
@@ -26,6 +27,7 @@ import {
   RISING_VIEW_SQL,
   SOURCE_VIEW_SQL,
   NARRATIVES_SQL,
+  FIGHT_NARRATIVES_SQL,
   STORY_SQL,
   type Row,
 } from './queries.ts';
@@ -655,6 +657,20 @@ test('★ the narratives list is the board\'s stories as whole pages, in board o
   assert.equal((await handle('GET', '/narratives/nope', fakeDb({}).deps)).status, 404, 'a view never projected is a 404');
 });
 
+test('★ the meme wars: the pages that name their countries, most viewed first, in the board\'s envelope', async () => {
+  const war = { ...FERRY, id: 'n-war', countries: ['China', 'Turkey'] };
+  const { deps, calls } = fakeDb({ [BOARD_VIEW_SQL]: [{ tick: '9', provenance: OBSERVED }], [FIGHT_NARRATIVES_SQL]: [{ payload: war }] });
+  const reply = await handle('GET', '/narratives/default/fights', deps);
+  assert.equal(reply.status, 200);
+  assert.deepEqual(JSON.parse(reply.body), { tick: 9, stories: [war], provenance: { kind: 'observed' }, warCoin: null }, 'no coin chosen: null');
+  assert.ok(calls.some((c) => c.sql === FIGHT_NARRATIVES_SQL));
+  const coin = { address: 'COIN1111111111111111111111111111111', symbol: 'MWW', name: 'Meme World War', image_uri: null, market_cap_usd: 13987, market_cap_absent: null, price_change_24h_pct: -6.5, price_change_24h_absent: null, tradable: true, taken_ms: Date.now() };
+  const withCoin = await handle('GET', '/narratives/default/fights', fakeDb({ [BOARD_VIEW_SQL]: [{ tick: '9', provenance: OBSERVED }], [FIGHT_NARRATIVES_SQL]: [{ payload: war }], [WAR_COIN_SQL]: [coin] }).deps);
+  assert.deepEqual(JSON.parse(withCoin.body).warCoin, { address: coin.address, ticker: 'MWW', name: 'Meme World War', imageUrl: null, marketCapUsd: { v: 13987 }, priceChange24h: { v: -6.5 }, tradable: true });
+  assert.match(FIGHT_NARRATIVES_SQL, /jsonb_array_length\(payload -> 'countries'\) >= 2/);
+  assert.equal((await handle('GET', '/narratives/nope/fights', fakeDb({}).deps)).status, 404);
+});
+
 test('★ a coin\'s market: only for a coin we hold; candles, trades and, on a curve, its progress', async () => {
   const market = {
     market: {
@@ -674,6 +690,8 @@ test('★ a coin\'s market: only for a coin we hold; candles, trades and, on a c
   assert.equal(body.timeframe, '5m');
   assert.equal(body.venue, 'curve');
   assert.deepEqual(body.curveProgress, { v: 0.218 });
+  assert.deepEqual(body.pair, { token: null, venue: { name: null, launchpad: true, url: 'https://pump.fun/coin/Mint1' }, liquidityUsd: { v: null, why: 'not_reported' } }, 'the chart\'s pool, said even when its sides were not listed');
+  assert.equal(body.coin, null);
   assert.deepEqual(body.trades[0], { tx: 'tx1', side: 'buy', tokenAmount: { v: 10 }, usd: { v: 2 }, priceUsd: { v: 0.2 }, at: { at: 5 }, maker: 'm' });
 
   assert.equal((await handle('GET', '/coin/solana%3AUnknown/market', { ...fakeDb({}).deps, market })).status, 404, 'a coin we do not hold is never fetched');

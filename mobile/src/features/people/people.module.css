@@ -1,7 +1,17 @@
-/* Profiles, rank cards, the leaderboard and the rank-up screen: Trador's, in Insidor's tokens. */
+/* Profiles, rank cards, the leaderboard and the rank-up screen: Trador's, in Insidor's tokens.
+   The leaderboard, the follow lists and the rank-up are on the approved system (tokens.css): rows
+   apart by space with no rule between them, no text under 12px, the 56px main button, and every
+   picture drawn plain, your own included (no ring when signed in, the owner 2026-10-22). The profile's own classes (head, counts, follow,
+   folio) are the profile redesign's and are left for it. */
 
 .screen {
   padding: 12px var(--gutter) var(--tabbar-space);
+}
+
+/* A list with a title row (Leaderboard, Followers): the row is the shared one
+   (shared/ui/screen-header.module.css) and brings its own room above it. A profile keeps .screen's. */
+.titled {
+  padding-top: 0;
 }
 
 .back {
@@ -31,7 +41,7 @@
   border-radius: 999px;
   background: var(--card);
   color: var(--text-2);
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 700;
 }
 
@@ -59,14 +69,14 @@
 
 .handle {
   color: var(--text-3);
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 600;
 }
 
 .bio {
   margin: 12px 0 0;
   color: var(--text-2);
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 1.5;
   white-space: pre-wrap;
 }
@@ -75,7 +85,7 @@
   display: flex;
   gap: 16px;
   margin-top: 12px;
-  font-size: 14px;
+  font-size: var(--type-body);
   color: var(--text-3);
 }
 
@@ -99,7 +109,7 @@
   flex: 1;
   height: 40px;
   border-radius: 20px;
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 700;
 }
 
@@ -125,8 +135,8 @@
 
 .cardText b {
   display: block;
-  font-size: 16px;
-  font-weight: 800;
+  font-size: var(--type-section);
+  font-weight: var(--type-section-weight);
 }
 
 .cardText span {
@@ -144,7 +154,7 @@
 
 .note {
   color: var(--text-3);
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 1.5;
 }
 
@@ -155,7 +165,6 @@
   padding: 10px 0;
   color: var(--text-1);
   text-decoration: none;
-  border-bottom: 1px solid var(--border-subtle);
 }
 
 .rowText {
@@ -179,30 +188,25 @@
 .position {
   width: 26px;
   color: var(--text-3);
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 800;
   text-align: center;
 }
 
 .me {
   background: var(--card);
-  border-radius: 12px;
-  padding-left: 8px;
-  padding-right: 8px;
+  border: 1px solid var(--card-line);
+  border-radius: var(--r-card);
+  padding-left: 10px;
+  padding-right: 10px;
 }
 
 .rep {
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
 
-.title {
-  margin: 6px 0 4px;
-  font-size: 28px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-}
 
 .bioField {
   width: 100%;
@@ -214,7 +218,7 @@
   background: var(--input);
   color: var(--text-1);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--type-body);
   resize: vertical;
 }
 
@@ -271,23 +275,23 @@
 
 .share {
   width: 100%;
-  height: 48px;
+  height: var(--button-h);
   margin-top: 14px;
-  border-radius: 24px;
+  border-radius: var(--r-button);
   background: var(--brand);
   color: #fff;
-  font-size: 15px;
-  font-weight: 800;
+  font-size: var(--button-size);
+  font-weight: 700;
   display: grid;
   place-items: center;
   text-decoration: none;
 }
 
 .notNow {
-  height: 44px;
-  color: var(--text-3);
+  height: var(--tap);
+  color: var(--text-2);
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 
@@ -298,14 +302,16 @@
 
 
 /* Trador's small Follow / Following button, at the end of the header row. */
+/* Follow, Follow back and Following on someone's profile, as the approved profile mockup draws
+   them: a solid purple pill with white 600 text, and once followed an outline pill on the card. */
 .pillFollow,
 .pillGhost {
   flex-shrink: 0;
-  height: 34px;
+  height: 36px;
   padding: 0 16px;
-  border-radius: 17px;
-  font-size: 13px;
-  font-weight: 800;
+  border-radius: 999px;
+  font-size: var(--type-body);
+  font-weight: 600;
 }
 
 .pillFollow {
@@ -314,9 +320,9 @@
 }
 
 .pillGhost {
-  background: transparent;
+  background: var(--card);
   color: var(--text-1);
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow: inset 0 0 0 1px var(--follow-line);
 }
 
 .skAvatar {

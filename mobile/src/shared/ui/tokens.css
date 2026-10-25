@@ -26,18 +26,23 @@
   --hover: #1c1c21;
 
   --border: #26262c;
-  --border-subtle: #1a1a1f;
+  /* A card's hairline edge: the approved system's #1f1f26 (see the sign-up block below). */
+  --border-subtle: #1f1f26;
 
   --text-1: #f4f4f6;
   --text-2: #a1a1aa;
   --text-3: #7a7a85;
   --text-4: #4a4a54;
 
-  /* Trador purple. 500 is the action colour: buttons, the active tab underline, selected
-     pills. Green and red stay reserved for price (rule 1); purple never means up or down. */
+  /* Trador purple. 500 is the main action's colour (the primary button), the logo, a progress
+     bar, and a state the owner reads at a glance: the chosen tab's rule, an on switch, the unread
+     dot, a watched star, and every chart line. No purple wash sits behind content (the owner,
+     2026-10-22): a chosen chip is white on a lighter grey (--tag-bg), and a link, tag, border or
+     empty picture is white and grey (--link, --tag-*, below). Green and red stay reserved for
+     price (rule 1); purple never means up or down. */
   --brand: #9945ff;
-  --brand-400: #a96bff; /* links */
-  --brand-300: #b688ff; /* view sparklines and accent text */
+  --brand-400: #a96bff;
+  --brand-300: #b688ff; /* chart lines and sparklines */
   --brand-200: #cdaeff;
   --brand-wash: rgb(153 69 255 / 16%);
   --brand-glow: rgb(153 69 255 / 45%);
@@ -105,6 +110,42 @@
   --sheet-action: #9945ff;
   /* The sheet's top edge: about 54px down, never under the status bar. */
   --sheet-top: max(54px, calc(var(--safe-top) + 10px));
+
+  /* ★ THE APPROVED SIGN-UP AND PROFILE SYSTEM (reports/signup/signup.html, the owner, 2026-10-22),
+     as names every other screen draws with. Purple is kept for the main action and for state
+     (see the brand scale above); links, tags, borders, secondary buttons and the empty-picture
+     letter are white and grey. In-app pictures have no ring, yours included. */
+  --card-line: #1f1f26; /* a card's edge */
+  --hairline: #26262d; /* a chip's, a control's, a secondary button's edge */
+  --tag-bg: #232329; /* a tag, a grey chosen state, the empty-picture letter's ground */
+  --tag-line: #3a3a42; /* a lighter edge: a focused field, a grey chosen state */
+  --link: var(--text-1); /* a tappable word: white, never purple */
+  /* Follow, as the approved profile mockup draws it: Follow and Follow back a solid purple pill with
+     white 600 text, Following an outline pill on the card with this edge and light text. */
+  --follow-line: #2a2a33;
+
+  /* Buttons and tap areas. The main button is 56px, 17px corners, 700 at 17px, at the bottom in
+     the thumb zone; a second action is a plain text link under it, never a second filled button. */
+  --button-h: 56px;
+  --r-button: 17px;
+  --button-size: 17px;
+  --tap: 44px; /* the smallest thing a thumb is asked to hit: back, close, share, star, bell */
+
+  /* ★ THE ONE TYPE SCALE (the owner, 2026-10-22). Size and weight as a pair; a screen picks a step,
+     it never invents a size. Money, prices, market caps, multiples and percentage changes are set
+     in --font-mono (shared/ui/Num.tsx, Value's `num`). Buttons are --button-* above (56/17/700).
+     Nothing is smaller than --type-caption, outside the coin page's top half and the Buy and Sell
+     pop-ups, which are left as they are. */
+  --type-onboarding: 32px; /* the sign-up screens' question */
+  --type-onboarding-weight: 600;
+  --type-screen-title: 28px; /* ScreenHeader */
+  --type-screen-title-weight: 700;
+  --type-section: 17px; /* section headings and sheet titles */
+  --type-section-weight: 600;
+  --type-body: 15px;
+  --type-body-weight: 400;
+  --type-secondary: 13px; /* bylines, meta lines, notes */
+  --type-caption: 12px; /* the floor */
 }
 
 *,

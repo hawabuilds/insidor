@@ -64,11 +64,18 @@ export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries
 export { earlyMatches, earlyShortlist } from './group/narrative-early.ts';
 export type { EarlyInput, EarlyNarrative } from './group/narrative-early.ts';
 /* Narratives are permanent: what a regroup may add, create, merge (the owner's) and remove (group/narrative-keep.ts). */
-export { keepNarratives, narrativeDead, ownerMerges, ownerSplits, removedPosts, survivorOf } from './group/narrative-keep.ts';
-export type { KeepInput, KeptPass, NarrativeState, OwnerSplit } from './group/narrative-keep.ts';
+export { keepNarratives, narrativeDead, ownerAdds, ownerMerges, ownerSplits, removedPosts, survivorOf } from './group/narrative-keep.ts';
+export type { KeepInput, KeptPass, NarrativeState, OwnerAdd, OwnerSplit } from './group/narrative-keep.ts';
 /* One story, one narrative: a new group joins the narrative it is the same subject as; a newer duplicate merges into the older (group/narrative-same.ts). */
 export { joinExisting, sameSubject, sameSubjectMerges, subjectName, subjectOf, subjectPosts } from './group/narrative-same.ts';
 export type { NarrativeSubject, SubjectPost } from './group/narrative-same.ts';
+/* The starting post, one story across languages, and the viral floor (group/narrative-origin.ts). */
+export { barWindowMs, linkReach, standsOnViralPost, traceStories, withReproductions } from './group/narrative-origin.ts';
+export { cjkPieces, contentWords, phrasesOf, rarePhrases, storyWords } from './group/narrative-phrase.ts';
+export type { OriginInput, OriginNarrative, OriginTie, StoryMerge, StoryPlan, TracedPost } from './group/narrative-origin.ts';
+/* Meme-war posts by the country they name in their own language (group/fight-native.ts). */
+export { answerHoldsPair, canonicalCountry, countriesIn, countriesNamed, fightPairsOf, homeLangsByReach, homesOf, joinReachOf, mayBeFightPost, namedWarKeys, phrasePairsOf, planFights, warWords } from './group/fight-native.ts';
+export type { FightNarrative, FightPlan, FightPost, PlacedNarrative } from './group/fight-native.ts';
 /* The trending order among narratives (group/narrative-trend.ts): order only, never shown. */
 export { trendFacts, trendOrder, trendStanding } from './group/narrative-trend.ts';
 export type { TrendCoin, TrendFacts, TrendInput, TrendPost, TrendStanding } from './group/narrative-trend.ts';
@@ -82,8 +89,8 @@ export type { HeldKind, NeverShownKind, NewsKind } from './qualify/kinds.ts';
 export type { AnswerSide, BlockCutoff, CryptoSignal, PassRoute, PostScoreReason } from './qualify/post-score.ts';
 export { clearsReachBar } from './qualify/reach-bar.ts';
 export { coinVouches, type CoinVouchFacts } from './qualify/coin-vouch.ts';
-export { junkProbability, junkVerdict } from './qualify/junk-filter.ts';
-export type { JunkFit, JunkVerdict } from './qualify/junk-filter.ts';
+export { forYouJunkBar, junkProbability, junkVerdict, underJunkBar } from './qualify/junk-filter.ts';
+export type { HeldOutRow, JunkFit, JunkVerdict } from './qualify/junk-filter.ts';
 export type { ReachBar, ReachLevel } from './qualify/reach-bar.ts';
 export { SCORE_SIGNALS, postRankScore, postSignals, termInput } from './qualify/post-rank.ts';
 export type { PostSignals, RankFacts, ScoreFit, ScoreSignal, ScoreTerm } from './qualify/post-rank.ts';
@@ -148,17 +155,17 @@ export type { VelocityRank } from './track/velocity.ts';
  */
 export { gainIn as sortGainIn, runsOf as sortRunsOf, sortOrder, sortPlace, riserPlace, riserSpeeds, trendFloor, trendingList, viewedPlace } from './rank/post-sorts.ts';
 export type { GainRun, PostSortBy, SortGroup, SortPlace, SortReading } from './rank/post-sorts.ts';
-export { floorSpeed, narrativeSpeeds, narrativeTrending } from './rank/narrative-sorts.ts';
-export type { NarrativePostReadings, NarrativeSpeeds, TrendingNarrative } from './rank/narrative-sorts.ts';
+export { floorSpeed, narrativeSpeeds, narrativeTrending, narrativeTrendingIds } from './rank/narrative-sorts.ts';
+export type { HourGain, NarrativePostReadings, NarrativeSpeeds, SteadyNarrative, TrendingNarrative } from './rank/narrative-sorts.ts';
 
 /**
  * The catch-all search's approval floor: what is sent, what each lane aims at, how a pass
  * moves it. Not a stage; a budget lever with policy thresholds, so it lives here.
  */
-export { bandFloor, bandWindow, effectiveFloor, laneTargets, laneWindowMin, lateBandFloor, lateBands, middleLaneDue, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, slowLaneDue, startFloors } from './sources/feed-floor.ts';
+export { bandFloor, bandWindow, effectiveFloor, langBandWindow, langEveryMs, langPostsPerDay, langShare, langSplitOn, langTarget, laneTargets, laneWindowMin, lateBandFloor, lateBands, middleLaneDue, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLaneDue, slowLangs, startFloors } from './sources/feed-floor.ts';
 export type { FloorMove, LaneFloors } from './sources/feed-floor.ts';
 /** A search lane's own daily cap (Policy LaneCapPolicy): whether an ask fits, and its judging. */
-export { laneJudgeUsd, laneMayAsk } from './sources/lane-cap.ts';
+export { laneJudgeUsd, laneMayAsk, pacedDailyUsd, rereadAllowanceUsd, searchDayAllowanceUsd, searchDayMayAsk, searchDayStart } from './sources/lane-cap.ts';
 export { approvalsAt, crossingAgeMin, fitGrowthTau, inSearch, missReasonBefore, searchFilter, verdict } from './sources/recall.ts';
 export type { DiscoverySettings, LaneSetting, PostFacts as RecallPostFacts, Verdict } from './sources/recall.ts';
 export { MISSED_DIAGNOSES, MISSED_FAILURES, crossedBarAt, diagnoseMissed, missedSuggestion } from './learning/missed.ts';
@@ -185,11 +192,31 @@ export type { SharedDetail, StoryAnchor, StoryCoin, StoryCoinBars, StoryPost } f
 /* An older coin's trading against a post's time: the runner measures with it (match/older-coin.ts). */
 export { olderCoinRun } from './match/older-coin.ts';
 export type { OlderRun, OlderRunBars, VolumeBucket } from './match/older-coin.ts';
+/* One post, one coin: the launch-time matcher and the pick by who is buying (match/one-coin.ts),
+   and the same rule replayed over stored trade minutes for the replay tool and the weekly refit. */
+export { biggestOfName, hashGap, launchMatches, namedInText, oneCoinBars, pickOneCoin, priorCoins, statedNamesOf } from './match/one-coin.ts';
+export { statedInText, statesName, type StatedBars } from './match/stated-name.ts';
+export { rankRunnerPosts, runnerTies, type RunnerBars, type RunnerCoin, type RunnerMatch, type RunnerPost } from './match/missed-runner.ts';
+export { runnerHandover, runsAt, type CoinHour, type HandoverBars, type HandoverCoin, type HandoverHeld, type HandoverOutcome } from './match/runner-handover.ts';
+/* The early pick under $20K, on the launch wave's market readings (match/early-pick.ts, Policy.oneCoin.early). */
+export { earlyPick, riseOf, type EarlyBars, type EarlyCoin, type EarlyPick } from './match/early-pick.ts';
+export type { Basis as OneCoinBasis, Contender, ExistingCoin, Holder as OneCoinHolder, LaunchMatch, LaunchMatchBars, LaunchSide, MarketFacts, MatchEvidence, MatchPost, OneCoinBars, OneCoinOutcome, OutReason, PriorBars, PriorCoin, Standing as OneCoinStanding, TradeFacts, WaitingReason } from './match/one-coin.ts';
+export { coinAt, replayMerit, replayTimeline, scoreReplay, tradesAt } from './match/one-coin-replay.ts';
+/* The coin-first route onto For You: what the runner does for a post a running coin links, and whether it joins (match/coin-first.ts). */
+export { coinFirstAdmits, coinFirstBars, coinFirstStep, firstTie, inRouteAge } from './match/coin-first.ts';
+export type { CoinFirstAdmitFacts, CoinFirstBars, CoinFirstStep, CoinFirstTarget, CoinFirstTie } from './match/coin-first.ts';
+/* Which post the coin-first route takes: the original a coin's linked post points at (match/coin-origin.ts); and at the launch, one hop. */
+export { follows, isLauncher, pointsAt, promoFollows, promoPointsAt, resolveOrigin } from './match/coin-origin.ts';
+export type { AccountCoinFacts, LauncherBars, OriginBars, OriginFacts, OriginHop, OriginLookup, OriginOutcome, PromoFacts } from './match/coin-origin.ts';
+/* A post that only points at another account's bigger post: never shown, and its coin goes to the original (match/promotion.ts). */
+export { promotionAge, promotionMaxAgeMs, promotionOf, promotionRevives } from './match/promotion.ts';
+export type { PromotedCoinHour, PromotedOriginal, PromotionBars } from './match/promotion.ts';
+export type { ReplayCase, ReplayCoin, ReplayScore, Timeline, TradeMinute } from './match/one-coin-replay.ts';
 export { biggestFirst, groupCoins } from './history/group.ts';
 export type { HistoryCoin, HistoryNarrative, PicturePair } from './history/group.ts';
 export { RANKS, boughtEarly, earnsRep, goatCount, nextRank, rankFor, rankedUp, seasonOf, standings, votePoints } from './social/rank.ts';
 export type { RankId, Standing } from './social/rank.ts';
-export { ALERT_KINDS, FEED_KINDS, GROUPED_KINDS, LIST_ONLY, SWITCHES, defaultPrefs, deliveryFor, groupDue, highestMilestone, isQuiet, normalisePrefs, pacedScope, pacingOf, spentWith, underDailyAllowance, wants } from './notify/alerts.ts';
+export { ALERT_KINDS, FEED_KINDS, GROUPED_KINDS, LIST_ONLY, OWNER_ALARM_KINDS, PUSHED_KINDS, SWITCHES, UNCOUNTED_PUSH_KINDS, pushable, defaultPrefs, deliveryFor, groupDue, highestMilestone, isQuiet, normalisePrefs, pacedScope, pacingOf, spentWith, underDailyAllowance, wants } from './notify/alerts.ts';
 export type { AlertKind, AlertPrefs, AlertSwitch, Delivery, Pacing, PushedOfKind } from './notify/alerts.ts';
 export { dropped, recovered, replayLanguageDrops } from './notify/language-drop.ts';
 export type { LanguageDropChange, LanguageDropReplay, LanguageFinds, LanguageNow } from './notify/language-drop.ts';

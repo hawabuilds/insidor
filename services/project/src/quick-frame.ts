@@ -10,8 +10,9 @@
  * full frame's: readings land every few seconds and would keep this running for little.
  *
  * What it does, in one transaction:
- *   1. the changed posts: every post with an answer filed after the cursor's answer id, and every post
- *      the judge passed that a coin linked, or the owner called, after the cursor's time;
+ *   1. the changed posts: every post with an answer filed after the cursor's answer id, every post
+ *      the judge passed that a coin linked, or the owner called, after the cursor's time, and every
+ *      coin-first post (coin-first.ts) whose coin was picked since — the pick is what lets it in;
  *   2. those posts built exactly as the full frame builds them (rising.ts `buildRising` with `only`):
  *      the same judge, kind, signal, view and coin bars, the same six hours, the same coin evidence;
  *   3. For You is the committed list with each changed post put in, re-placed or taken off, in
@@ -44,6 +45,8 @@ import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
 import { PgFeedRejectionRepo, type Db } from '@insidor/store';
 
+import { recordAdmitted } from './coin-first.ts';
+import { beyondCap } from './late-no-coin.ts';
 import { loadMembership, writeMembership } from './feed-members.ts';
 import { keepFeedHistory } from './feed-history.ts';
 import { changedPosts, lockForYou, type QuickCursor } from './for-you-lock.ts';
@@ -75,6 +78,8 @@ export interface QuickProbe extends QuickCursor {
   readonly answerAtMs: number | null;
   readonly linkAtMs: number | null;
   readonly callAtMs: number | null;
+  /** The newest pick of a coin-first post (0116); absent or null when none or not readable. */
+  readonly pickAtMs?: number | null;
   readonly kinds?: KindsSince | null;
 }
 
@@ -122,8 +127,21 @@ export async function readProbe(db: Db, since: QuickCursor | null = null): Promi
     answerAtMs: ms(r?.answer_at),
     linkAtMs: ms(r?.link_at),
     callAtMs: ms(r?.call_at),
+    pickAtMs: await coinFirstPickAt(db),
     kinds: since === null || answerId <= since.answerId ? null : await kindsSince(db, since.answerId),
   };
+}
+
+/** When a coin-first post's coin was last picked (0113, 0116); null when none, or before 0116 (looked up, never failed into). */
+async function coinFirstPickAt(db: Db): Promise<number | null> {
+  const present = await db.query<{ t: string | null }>(`select to_regclass('internal.coin_first_post')::text as t`);
+  if ((present[0]?.t ?? null) === null) return null;
+  const rows = await db.query<{ at: Date | string | null }>(
+    `select max(p.decided_at) as at from internal.coin_first_post c
+       join internal.post_coin_pick p on p.item_id = c.item_id and p.outcome = 'picked'
+      where c.launched_at > now() - interval '1 day'`,
+  );
+  return ms(rows[0]?.at);
 }
 
 /** Whether every yes past the cursor has its kind answer (and there is one): a post is ready to show now. */
@@ -133,7 +151,7 @@ export const kindsAllIn = (probe: QuickProbe): boolean => probe.kinds !== undefi
 export function quickDue(cursor: QuickCursor | null, lastQuickAtMs: number | null, probe: QuickProbe, nowMs: number, p: Policy = DEFAULT_POLICY): boolean {
   const q = p.rising.quickFrame;
   if (!q.on || cursor === null) return false;
-  const changed = probe.answerId > cursor.answerId || (probe.linkAtMs ?? 0) > cursor.atMs || (probe.callAtMs ?? 0) > cursor.atMs;
+  const changed = probe.answerId > cursor.answerId || (probe.linkAtMs ?? 0) > cursor.atMs || (probe.callAtMs ?? 0) > cursor.atMs || (probe.pickAtMs ?? 0) > cursor.atMs;
   if (!changed) return false;
   /* ★ Every yes has its kind: nothing can show between its two answers, so no wait and no gap. */
   if (q.kindsInSkipsWait && kindsAllIn(probe)) return true;
@@ -170,30 +188,36 @@ export async function quickForYou(db: Db, nowMs: Millis, cursor: QuickCursor, po
   const showing = (await db.query<{ item_id: string; payload: WireRisingPost }>(`select item_id, payload from public.rising_row where feed_id = 'fyp' order by position`)).map((r) => r.payload);
   const sinceMs = (nowMs - policy.rising.windowMs) as Millis;
   const mergedIds = [...new Set([...showing.map((p) => p.id), ...frame.fyp.map((p) => p.id)])];
-  const rows = await loadCandidates(db, sinceMs, mergedIds, mergedIds);
+  /* Uncredited too: a late post (late-no-coin.ts) has no lane's credit and must still be found here. */
+  const rows = await loadCandidates(db, sinceMs, mergedIds, mergedIds, null, mergedIds);
   const rowAt = new Map(rows.map((r) => [r.item_id, new Date(r.posted_at ?? r.first_seen_at).getTime()] as const));
   const at = (p: WireRisingPost): number => rowAt.get(p.id) ?? p.postedAt.at ?? 0;
   const merged = mergeForYou(showing, changed, frame.fyp, at);
   const cards = merged.map((post) => ({ at: at(post), post }));
-  const fyp = (policy.rising.varietyOn ? await varied(db, cards, rows, policy) : cards).slice(0, policy.rising.maxRows).map((c) => c.post);
+  const variedAll = await varied(db, cards, rows, policy);
+  const fyp = variedAll.slice(0, policy.rising.maxRows).map((c) => c.post);
+  /* ★ The late route's posts the cut left under the list join For You's list all the same (late-no-coin.ts). */
+  const cutHere = beyondCap(variedAll.map((c) => c.post), policy.rising.maxRows, frame.late ?? new Set(), membership?.fyp ?? new Set());
+  const lateJoins = [...cutHere, ...(frame.lateJoins ?? []).filter((p) => !cutHere.some((c) => c.id === p.id))];
 
   const before = new Set(showing.map((p) => p.id));
   const after = new Set(fyp.map((p) => p.id));
   const added = fyp.filter((p) => !before.has(p.id));
   const left = showing.filter((p) => !after.has(p.id));
   const replaced = fyp.filter((p) => before.has(p.id) && changed.has(p.id));
-  if (added.length === 0 && left.length === 0 && replaced.length === 0) return { changed: ids.length, added: 0, removed: 0, wrote: false };
+  if (added.length === 0 && left.length === 0 && replaced.length === 0 && lateJoins.length === 0) return { changed: ids.length, added: 0, removed: 0, wrote: false };
 
   /* Why a changed post that was showing left; one pushed off by the cut or the variety rule left for no failing of its own. */
   await new PgFeedRejectionRepo(db).record(left.flatMap((p) => {
     const why = changed.has(p.id) ? frame.whyNot.get(p.id) : undefined;
     return why === undefined ? [] : [{ kind: 'post' as const, id: p.id, reason: why, detail: kindDetail(frame.heldBy.get(p.id)) }];
   }));
-  const fresh = [...added, ...replaced].map((p) => p.id);
+  const fresh = [...added, ...replaced, ...lateJoins].map((p) => p.id);
   await replaceSameNameCoins(db, 'post', fresh, frame.sameName, frame.sameNameEvidence);
   await writeNameIdeas(db, await loadNameIdeas(db, fresh), fresh);
   await writeRising(db, 'fyp', fyp);
-  if (membership !== null) await writeMembership(db, nowMs, { fyp: [...added, ...replaced], popular: [] }, [], []);
+  if (membership !== null) await writeMembership(db, nowMs, { fyp: [...added, ...replaced, ...lateJoins], popular: [] }, [], []);
+  await recordAdmitted(db, added.filter((p) => frame.coinFirst?.has(p.id) === true).map((p) => p.id), nowMs);
   await keepFeedHistory(db, nowMs);
   return { changed: ids.length, added: added.length, removed: left.length, wrote: true };
 }

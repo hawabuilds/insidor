@@ -8,7 +8,7 @@ import { SILENT } from './log.ts';
 import type { Row } from './queries.ts';
 import { handle } from './routes.ts';
 import { SAME_NAME_SQL } from './same-name.ts';
-import { ASSET_SEARCH_SQL, createSearch, normaliseTerm, POST_SEARCH_SQL, STORY_SEARCH_SQL, TICKER_COUNT_SQL, type NamedSearch } from './search.ts';
+import { addressIn, ASSET_FACTS_SQL, ASSET_SEARCH_SQL, coinHitFromQuote, createSearch, normaliseTerm, POST_SEARCH_SQL, STORY_SEARCH_SQL, TICKER_COUNT_SQL, type NamedSearch } from './search.ts';
 
 const POLICY = DEFAULT_POLICY.search;
 
@@ -34,7 +34,7 @@ const STORY_ROW: Row = {
   },
 };
 
-function harness(opts: { sources?: readonly NamedSearch[]; rows?: Partial<Record<string, readonly Row[]>>; curve?: (a: string) => Promise<number | null> } = {}) {
+function harness(opts: { sources?: readonly NamedSearch[]; rows?: Partial<Record<string, readonly Row[]>>; curve?: (a: string) => Promise<number | null>; lookup?: (a: string) => Promise<CoinSearchHit | null> } = {}) {
   let now = 10_000;
   const queries: string[] = [];
   const db = {
@@ -51,6 +51,7 @@ function harness(opts: { sources?: readonly NamedSearch[]; rows?: Partial<Record
     curveProgress: opts.curve ?? null,
     images: async (mints) => new Map(mints.filter((m) => m === 'A').map((m) => [m, 'https://ipfs.io/ipfs/a'])),
     market: { coin: async () => ({ pool: null, candles: [{ t: 1, o: 1, h: 0.004, l: 1, c: 1 }], trades: [] }) } as never,
+    ...(opts.lookup === undefined ? {} : { lookup: opts.lookup }),
     now: () => now,
   });
   return { search, queries, tick: (ms: number) => { now += ms; } };
@@ -84,8 +85,8 @@ test('★ one coin per address across the sources, biggest first, and only the p
 });
 
 test('★ a post found by search carries no narrative and no coin, so nothing can put a Buy button on it', async () => {
-  const live = { id: 'x:9', permalink: 'https://x.com/b/status/9', authorLabel: '@b', excerpt: 'JIM to the moon', postedAt: { at: 1 }, storyId: 'st_jim', coins: { kind: 'one' }, sourceLabel: 'X', thumbUrl: null };
-  const { search } = harness({ rows: { [POST_SEARCH_SQL]: [{ payload: live }], [STORY_SEARCH_SQL]: [STORY_ROW] } });
+  const live = { id: 'x:9', permalink: 'https://x.com/b/status/9', authorLabel: '@b', excerpt: 'JIM to the moon', postedAt: { at: 1_000 }, storyId: 'st_jim', coins: { kind: 'one' }, sourceLabel: 'X', thumbUrl: null };
+  const { search } = harness({ rows: { [POST_SEARCH_SQL]: [{ payload: live, live: true }], [STORY_SEARCH_SQL]: [STORY_ROW] } });
   const r = body(await search.search('jim', 'c1'));
   assert.equal(r.posts.items.length, 2, 'one live from the feed, one historical from the narrative');
   for (const p of r.posts.items) {
@@ -94,6 +95,24 @@ test('★ a post found by search carries no narrative and no coin, so nothing ca
     assert.equal('coin' in p, false);
   }
   assert.deepEqual(r.posts.items.map((p: any) => p.live), [true, false]);
+});
+
+test('★ a post of any age is found, newest posted first, and only the frame\'s own is live', async () => {
+  const card = (id: string, at: number) => ({ id, permalink: `https://x.com/a/status/${id}`, authorLabel: '@a', excerpt: `o rato caiu na ratoeira ${id}`, postedAt: { at }, sourceLabel: 'X', thumbUrl: null });
+  const rows = [{ payload: card('old', 100), live: false }, { payload: card('now', 9_000), live: true }, { payload: null, live: false }];
+  const { search } = harness({ rows: { [POST_SEARCH_SQL]: rows } });
+  const r = body(await search.search('mousetrap', 'c1'));
+  assert.deepEqual(r.posts.items.map((p: any) => [p.excerpt.split(' ').at(-1), p.live]), [['now', true], ['old', false]], 'a row with no card is left out, never sent half');
+});
+
+test('★ the post search reaches every For You post and every narrative\'s post, by its words or their English, never one the owner withdrew', () => {
+  assert.match(POST_SEARCH_SQL, /from public\.feed_post f where f\.feed_id = 'fyp' and f\.withdrawn_at is null/);
+  assert.match(POST_SEARCH_SQL, /from public\.story_post s/);
+  assert.match(POST_SEARCH_SQL, /i\.body ilike \$1/);
+  assert.match(POST_SEARCH_SQL, /t\.text_en ilike \$1/);
+  assert.match(POST_SEARCH_SQL, /w\.withdrawn_at is not null/);
+  assert.match(POST_SEARCH_SQL, /provenance,kind\}' = 'observed'/, 'a seeded narrative\'s posts are a fiction and are not searched');
+  assert.match(POST_SEARCH_SQL, /limit \$2/);
 });
 
 test('★ a historical narrative\'s line: first post, first coin, and its peak from the price history', async () => {
@@ -111,6 +130,10 @@ test('only observed narratives and only chainwatch\'s own coins are searched —
   /* The name index admits only the mint stream's and a search's coins (0037's trigger); the
      e2e coin-keep test proves a seed never reaches it. */
   assert.match(ASSET_SEARCH_SQL, /from public\.coin_name/);
+});
+
+test('a ticker its creator wrote with a dollar sign is found by the ticker typed without one', () => {
+  assert.match(ASSET_SEARCH_SQL, /upper\(n\.ticker\) in \(\$1, '\$' \|\| \$1\)/);
 });
 
 test('★ an outage is not an empty list: every source down is "unavailable", one down is counted', async () => {
@@ -160,6 +183,61 @@ test('★ a coin a search returned opens as a token page for a while; an address
   assert.equal((await handle('GET', '/coin/solana%3AQ/market?tf=1h', deps)).status, 404);
   h.tick(POLICY.openableMs);
   assert.equal((await handle('GET', '/coin/solana%3AA/market?tf=1h', deps)).status, 404);
+});
+
+const LAURA = 'Cg9zDsrNUzkm7cUgrXyv5TaKpbH5dpnr4E7pFAZYpump';
+
+test('★ a held coin we never indexed opens by its address once a market source lists it; one nobody lists is still a 404', async () => {
+  const asked: string[] = [];
+  let down = false;
+  const lookup = async (a: string) => {
+    asked.push(a);
+    if (down) throw new Error('responded 429');
+    return a === LAURA ? hit({ address: LAURA, name: 'Forever Laura', ticker: 'Laura', venue: 'pool', marketAddress: 'Fv44ZP4nZa45cT7Vv2UaQ8o5jNdrZzjuE3jvT1jPYVDK', createdAt: null, source: 'lookup' }) : null;
+  };
+  const h = harness({ lookup });
+  const pools: string[] = [];
+  const deps = {
+    db: { query: async () => [] as Row[] },
+    log: SILENT,
+    search: h.search,
+    market: { market: { coin: async (m: string) => { pools.push(m); return { pool: { address: 'Fv44', dex: 'pumpswap', reserveUsd: 18_000 }, candles: [{ t: 1, o: 1, h: 1, l: 1, c: 1 }], trades: [] }; } } as never, curveProgress: null },
+  };
+  /* The page asks for its facts and its chart at once: both answer, from one lookup. */
+  const [facts, market] = await Promise.all([handle('GET', `/coin/solana%3A${LAURA}`, deps), handle('GET', `/coin/solana%3A${LAURA}/market?tf=1h`, deps)]);
+  assert.equal(facts.status, 200);
+  assert.equal(body(facts).ticker, 'Laura');
+  assert.equal(body(facts).venue, 'pool');
+  assert.equal(market.status, 200);
+  assert.equal(body(market).venue, 'pool', 'the chart is the pool it actually trades in');
+  assert.deepEqual(pools, [LAURA]);
+  assert.deepEqual(asked, [LAURA]);
+
+  /* Unlisted anywhere: a 404, and the answer is kept, so asking again costs no call. */
+  const NOBODY = 'So11111111111111111111111111111111111111113';
+  assert.equal((await handle('GET', `/coin/solana%3A${NOBODY}`, deps)).status, 404);
+  assert.equal((await handle('GET', `/coin/solana%3A${NOBODY}/market?tf=1h`, deps)).status, 404);
+  assert.deepEqual(asked, [LAURA, NOBODY]);
+  /* Not an address at all: never looked up. */
+  assert.equal((await handle('GET', '/coin/solana%3Anot-an-address', deps)).status, 404);
+  assert.equal(asked.length, 2);
+
+  /* An outage is not remembered as "not listed": the next ask tries again. */
+  h.tick(POLICY.openableMs);
+  down = true;
+  assert.equal((await handle('GET', `/coin/solana%3A${LAURA}`, deps)).status, 404);
+  down = false;
+  assert.equal((await handle('GET', `/coin/solana%3A${LAURA}`, deps)).status, 200);
+});
+
+test('a looked-up coin: its deepest pair\'s venue, and a launch time only where the pair\'s creation is the launch', () => {
+  const q = { name: 'Forever Laura', ticker: 'Laura', priceUsd: null, priceSol: null, marketCapUsd: null, liquidityUsd: null, change: { h1: null, h6: null, h24: null }, bonded: true };
+  const pool = coinHitFromQuote(LAURA, { ...q, pair: { address: 'Fv44', dex: 'pumpswap', createdAt: 1_792_498_067_000 } }, 'https://ipfs.io/ipfs/l');
+  assert.deepEqual(pool, { address: LAURA, name: 'Forever Laura', ticker: 'Laura', venue: 'pool', marketAddress: 'Fv44', createdAt: null, marketCapUsd: null, imageUrl: 'https://ipfs.io/ipfs/l', source: 'lookup' });
+  const curve = coinHitFromQuote(LAURA, { ...q, pair: { address: 'curve', dex: 'pumpfun', createdAt: 5 } }, null);
+  assert.equal(curve?.venue, 'curve');
+  assert.equal(curve?.createdAt, 5);
+  assert.equal(coinHitFromQuote(LAURA, undefined, null), null, 'not listed');
 });
 
 test('the ticker check counts the coins we have seen with it, and nothing more', async () => {
@@ -255,4 +333,77 @@ test('the list is kept a minute and counted against the per-client limit like a 
   tick(POLICY.keepMs);
   for (let i = 0; i < POLICY.perClient; i += 1) await search.postCoins(`x:${i + 2}`, 'c2');
   assert.equal((await search.postCoins('x:99', 'c2')).status, 429);
+});
+
+const MEMEWAR = '58YoqjCKAdp9W7bPq16P2YvfTsxM8h7eqos3hUuMpump';
+const PAIR = '9KxknuL6Vb1eBkYdDZ5Vt3yUqYb7JkqXo1m2cSx4Ae7Q';
+
+test('★ an address is read bare, with a dollar sign, or out of a market page\'s link; words are words', () => {
+  assert.equal(addressIn(`  ${MEMEWAR} `), MEMEWAR);
+  assert.equal(addressIn(`$${MEMEWAR}`), MEMEWAR);
+  assert.equal(addressIn(`https://pump.fun/coin/${MEMEWAR}`), MEMEWAR);
+  assert.equal(addressIn(`pump.fun/coin/${MEMEWAR}?include-nsfw=true`), MEMEWAR);
+  assert.equal(addressIn(`https://pump.fun/${MEMEWAR}`), MEMEWAR);
+  assert.equal(addressIn(`https://dexscreener.com/solana/${PAIR}`), PAIR);
+  assert.equal(addressIn('jim'), null);
+  assert.equal(addressIn('cat meme'), null);
+  assert.equal(addressIn('https://pump.fun/board'), null);
+  assert.equal(addressIn(null), null);
+});
+
+test('★ a pasted address is that one coin, listed even though we never indexed it, and its page then opens', async () => {
+  const neighbour = hit({ address: 'HAYa4qgzMKoWGvCYTQFDD5U3HUxjnC2EtzGT7dhmpump', ticker: 'japan', marketAddress: 'GDSw' });
+  const terms: string[] = [];
+  const dex = source(async () => ({ hits: [hit({ address: MEMEWAR, ticker: 'MEMEWAR', name: 'France vs Japan', venue: 'pool', marketAddress: '2FJe', marketCapUsd: 250_000 }), neighbour], capped: true }));
+  const spy: NamedSearch = { name: 'dex', source: { search: async (t) => { terms.push(t); return dex.search(t); } } };
+  const { search, queries } = harness({ sources: [spy] });
+  const r = await search.search(`https://pump.fun/coin/${MEMEWAR}`, 'c1');
+  assert.equal(r.status, 200, 'an address is longer than a word may be, and is never "bad request"');
+  const b = body(r);
+  assert.equal(b.term, MEMEWAR);
+  assert.deepEqual(terms, [MEMEWAR], 'the sources are asked for the address, not the link');
+  assert.deepEqual(b.coins.items.map((c: any) => c.coinId), [`solana:${MEMEWAR}`], 'a source\'s fuzzy neighbour is not the coin');
+  assert.equal(b.coins.capped, false);
+  assert.equal(queries.includes(STORY_SEARCH_SQL), false, 'no narrative is named by an address');
+  assert.equal(queries.includes(ASSET_FACTS_SQL), true, 'our own row of it, by address');
+  assert.ok(queries.includes(POST_SEARCH_SQL), 'posts that quote the address are found too');
+  assert.notEqual(search.recent(MEMEWAR), null, 'its token page opens, with Buy');
+
+  /* The same address again inside the minute: one call; the client's limit still counts it. */
+  await search.search(MEMEWAR, 'c1');
+  assert.equal(terms.length, 1);
+});
+
+test('★ a market page\'s link names a pair: the pair\'s coin is the hit', async () => {
+  const dex = source(async () => ({ hits: [hit({ address: MEMEWAR, ticker: 'MEMEWAR', marketAddress: PAIR })], capped: false }));
+  const { search } = harness({ sources: [{ name: 'dex', source: dex }] });
+  const b = body(await search.search(`https://dexscreener.com/solana/${PAIR}`, 'c1'));
+  assert.deepEqual(b.coins.items.map((c: any) => c.address), [MEMEWAR]);
+});
+
+test('★ an address no search source lists is looked up as a token page would, once, and shown when listed', async () => {
+  const asked: string[] = [];
+  const lookup = async (a: string) => { asked.push(a); return a === MEMEWAR ? hit({ address: MEMEWAR, ticker: 'MEMEWAR', venue: 'pool', marketCapUsd: 250_000, source: 'lookup' }) : null; };
+  const empty = source(async () => ({ hits: [], capped: false }));
+  const { search } = harness({ sources: [{ name: 'dex', source: empty }], lookup });
+  const b = body(await search.search(MEMEWAR, 'c1'));
+  assert.equal(b.coins.kind, 'read');
+  assert.deepEqual(b.coins.items.map((c: any) => [c.ticker, c.venue, c.marketCapUsd]), [['MEMEWAR', 'pool', { v: 250_000 }]]);
+  assert.deepEqual(asked, [MEMEWAR]);
+  assert.equal(await search.open(`solana:${MEMEWAR}`), true, 'its page opens without a second lookup');
+  assert.deepEqual(asked, [MEMEWAR]);
+
+  const NOBODY = 'So11111111111111111111111111111111111111113';
+  const none = body(await search.search(NOBODY, 'c1'));
+  assert.deepEqual(none.coins, { kind: 'read', capped: false, sourcesMissing: 0, items: [] }, 'listed nowhere: no coin, said as an empty list');
+});
+
+test('★ every source down, and the lookup lists it: still the coin, with the outage counted', async () => {
+  const down = source(async () => { throw new Error('429'); });
+  const lookup = async () => hit({ address: MEMEWAR, ticker: 'MEMEWAR', source: 'lookup' });
+  const { search } = harness({ sources: [{ name: 'dex', source: down }], lookup });
+  const b = body(await search.search(MEMEWAR, 'c1'));
+  assert.equal(b.coins.kind, 'read');
+  assert.equal(b.coins.sourcesMissing, 1);
+  assert.equal(b.coins.items.length, 1);
 });

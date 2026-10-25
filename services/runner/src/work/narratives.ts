@@ -11,7 +11,8 @@
  * add new posts to the one narrative it holds or be a new one (core group/narrative-keep.ts); a
  * narrative no group touched is not written at all. Only the owner merges (his "Merge with…"
  * moves its posts to the one he chose), splits (his "Split" moves the posts he picked to a new
- * narrative, written this pass and titled by step 7 like any new one) and removes posts, and his
+ * narrative, written this pass and titled by step 7 like any new one), removes posts and adds them
+ * (his "Add a post" moves the post into the narrative and the pins keep it there), and his
  * "Not a narrative" hides one.
  *
  * One pass, in order:
@@ -34,9 +35,31 @@
  *      older than its window but inside seven days, or over its cap — and in no narrative yet,
  *      matched into the shown narratives that formed or grew (core group/narrative-early.ts), so a
  *      story's first post is in it. Written with the narrative, marked early, kept for good
+ *   6b. the starting posts, one story across languages and the loose posts' join (work/narrative-origin.ts,
+ *      Policy.narrative.origin). From policy.v145 the owner's pasted posts of the last
+ *      `origin.missedLookbackMs` are read with step 1's posts though older than its window, and the
+ *      good posts the regroup placed nowhere are offered to the narratives they quote or echo
+ *   6c. the meme-war posts (core group/fight-native.ts, policy.v157 `narrative.fight.native`): stored
+ *      posts at For You's views, in no narrative, that name another country in their own language,
+ *      judged or not — the judge's "not coinable" never kept a war's posts out again. Each joins the
+ *      open war of its pair; a pair with none and enough posts from enough accounts becomes a new
+ *      narrative kept off the board (a seed) until step 7's titler names both countries. Every
+ *      `catchUpEveryMs` (policy.v162) the live wars' words are also searched back to each war's
+ *      start, in or out of a small narrative: an older post joins as an early one, an English post
+ *      naming both sides joins when alike to the war, and a small narrative wholly the war's is folded
+ *      into it — never one the owner touched. With it (policy.v169 `answersOn`), the stored posts
+ *      quoting or linking a named war's post: one in the other side's language joins it. From
+ *      policy.v175 a language may be home to several countries, Japanese joins at its own views bar,
+ *      a post holding a named war's phrase joins it, and a seed of a war the owner named (`named`)
+ *      is shown at once, its pair written as his answer (`OWNER_TITLE_MODEL`, so the titler's later
+ *      answer never overwrites it)
  *   7. titles: up to `title.perPass` shown narratives with no title, or grown by `retitleGrowth`
  *      since theirs, asked of the cheap open model (contracts ports/titles.ts) on its own ledger
- *      endpoint; a failure leaves the judge's name, asked again next pass
+ *      endpoint; a failure leaves the judge's name, asked again next pass. Never a narrative the
+ *      owner renamed (0130): his title stands however much it grows. The same call answers whether
+ *      it is an online meme war between countries (Policy.narrative.fight, 0130 `fight`); live
+ *      narratives never asked are asked a few a pass, for that answer only; and the meme-war seeds
+ *      a few a pass, each shown the moment the answer names both of its countries
  *
  * ★ NOTHING HERE IS ON THE FEED'S CLOCK. The projector reads what this wrote; it never waits on
  * this pass, and this pass never holds a lock the projector needs (one short transaction at the
@@ -67,7 +90,13 @@ import type { EmbedPort } from '@insidor/contracts/ports/embed.ts';
 import type { Meter } from '@insidor/contracts/ports/meter.ts';
 import type { TitlePort } from '@insidor/contracts/ports/titles.ts';
 import {
+  answerHoldsPair,
   climbPerMinute,
+  fightPairsOf,
+  homeLangsByReach,
+  mayBeFightPost,
+  planFights,
+  warWords,
   earlyMatches,
   earlyShortlist,
   embedInput,
@@ -84,6 +113,7 @@ import {
   subjectPosts,
   narrativeShown,
   narrativeStanding,
+  ownerAdds,
   ownerMerges,
   ownerSplits,
   postPicture,
@@ -95,12 +125,14 @@ import {
   type NarrativePair,
   type NarrativePost,
   type NarrativeStanding,
+  type StoryPlan,
 } from '@insidor/core';
 import { answerSide } from '@insidor/judge-openai-compatible/setup.ts';
-import type { NarrativePass, NarrativePostRow, PgNarrativeRepo, StoredNarrative } from '@insidor/store';
+import { FIGHT_SEED_DECLINED, FIGHT_SEED_MODEL, OWNER_TITLE_MODEL, type FightPostRow, type NarrativePass, type NarrativePostRow, type PgNarrativeRepo, type StoredNarrative } from '@insidor/store';
 import { BudgetRefused } from '@insidor/vendor-kit';
 
 import { errorText, type Logger } from '../log.ts';
+import { originTracer } from './narrative-origin.ts';
 
 /** The source whose posts are held to the short-video bars (as services/project rising.ts). */
 const SHORT_VIDEO_SOURCE = 'tiktok';
@@ -115,7 +147,7 @@ const outOfEither = (a: ReadonlyMap<string, ReadonlySet<string>>, b: ReadonlyMap
 };
 
 export interface NarrativeDeps {
-  readonly repo: Pick<PgNarrativeRepo, 'candidates' | 'vectors' | 'reach' | 'calls' | 'setTitle' | 'storedGood' | 'ofPosts' | 'states' | 'byIds'> & Partial<Pick<PgNarrativeRepo, 'live' | 'postNames'>>;
+  readonly repo: Pick<PgNarrativeRepo, 'candidates' | 'vectors' | 'reach' | 'calls' | 'setTitle' | 'storedGood' | 'ofPosts' | 'states' | 'byIds'> & Partial<Pick<PgNarrativeRepo, 'live' | 'postNames' | 'standingRows' | 'references' | 'coinTied' | 'barReadings' | 'pastedPosts' | 'english' | 'fightUnasked' | 'setFight' | 'fights' | 'fightPending' | 'fightPosts' | 'showFight' | 'fightWarPosts' | 'fightQuotes' | 'fightRowsOf' | 'ownStarts'>>;
   /** Writes a pass inside one transaction; false before 0093. */
   readonly save: (pass: NarrativePass) => Promise<boolean>;
   /** The applied learned block's own yes/no cutoff (0086) and the model it was chosen on (0094); nulls: none, not recorded. */
@@ -155,6 +187,14 @@ export interface NarrativeResult {
   /** Early posts listed with the shown narratives, and the narratives matched for them this pass. */
   readonly early: number;
   readonly earlyMatched: number;
+  /** Earlier starting posts taken, and narratives merged as one story, this pass (core group/narrative-origin.ts). */
+  readonly traced: number;
+  /** Loose posts joined to the narrative they quote or say the same words as, this pass (core `joinLoose`). */
+  readonly joinedStory: number;
+  readonly mergedStory: number;
+  /** Meme-war posts joined to their war (early ones, moved ones and those of folded narratives included), and new meme-war seeds made, this pass (core group/fight-native.ts). */
+  readonly joinedFight: number;
+  readonly seededFight: number;
   /** What the early step took this pass, its stored-post read included when it ran. */
   readonly earlyMs: number;
   readonly usd: number;
@@ -173,6 +213,8 @@ export interface GroupedPass {
   readonly result: Omit<NarrativeResult, 'titled' | 'usd' | 'ms' | 'skipped'>;
   /** What embedding the posts with no vector cost this pass. */
   readonly embedUsd: number;
+  /** The starting-post step's plan (core group/narrative-origin.ts), for the replay's report. */
+  readonly origin?: StoryPlan;
 }
 
 const dot = (a: Float32Array, b: Float32Array): number => {
@@ -241,6 +283,9 @@ export function narrativeGrouper(deps: NarrativeDeps) {
      the ones it has placed since that read. */
   let stored: { readonly atMs: number; readonly rows: readonly NarrativePostRow[] } | null = null;
   const placed = new Set<string>();
+  /* When the meme-war catch-up last read (policy.v162 `fight.native.catchUpEveryMs`); never yet: due on the first pass. */
+  let lastCatchUp = Number.NEGATIVE_INFINITY;
+  const traceOrigins = originTracer(deps.repo, () => deps.policy);
 
   async function vectorsFor(ids: readonly string[], space: string, kind: 'post' | 'picture', cache: Map<string, Float32Array>): Promise<void> {
     const missing = ids.filter((id) => !cache.has(id));
@@ -400,6 +445,164 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     return { kept: { grown, created }, joined: joins.size, merges };
   }
 
+  /**
+   * Step 6c (see the header). `entries` is the pass's list, grown in place: a war this pass already
+   * touched gets the posts added to its entry, an untouched one is listed for its new posts only, and
+   * a seed is listed as a new narrative, not shown, with its pair in `fights`. Off, or before the repo
+   * can read it: nothing changes.
+   *
+   * ★ THE CATCH-UP (policy.v162), every `catchUpEveryMs`: the live wars' own words searched in the
+   * stored posts back to each war's start (store `fightWarPosts`), in no narrative or in a small one
+   * that is not a war. Those older than the war's own posts join as early posts; a small narrative
+   * wholly the war's is folded into it (`folds`, written as `meme_war` merges); a small mixed one gives
+   * up only its viral war posts (`moved`). ★ Never a narrative the owner called on, renamed, answered
+   * or hid, one this pass already touched, or another war — his edits stand.
+   */
+  async function fightStep(input: {
+    readonly entries: NarrativePass['narratives'][number][];
+    readonly placed: ReadonlySet<string>;
+    readonly mergedAway: ReadonlySet<string>;
+    readonly removedFrom: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly hideOf: (id: string, members: readonly string[]) => boolean;
+    readonly standing: (r: NarrativePostRow) => NarrativeStanding;
+    /** Narratives the owner made a call on (and where they lead now), and those this pass merges or splits. */
+    readonly ownerCalled: ReadonlySet<string>;
+    readonly space: string;
+    readonly nowMs: number;
+  }): Promise<{ readonly fights: readonly { readonly id: string; readonly countries: readonly string[]; readonly named: boolean }[]; readonly joined: number; readonly rows: ReadonlyMap<string, NarrativePostRow>; readonly folds: readonly { readonly from: string; readonly into: string }[]; readonly moved: readonly { readonly itemId: string; readonly from: string; readonly into: string }[] }> {
+    const p = deps.policy;
+    const f = p.narrative.fight;
+    const n = f.native;
+    const none = { fights: [], joined: 0, rows: new Map<string, NarrativePostRow>(), folds: [], moved: [] };
+    const repo = deps.repo;
+    if (!f.on || !n.on || repo.fightPosts === undefined || repo.fights === undefined || repo.standingRows === undefined) return none;
+    const wars = (await repo.fights(input.nowMs - f.activeMs)).filter((x) => !input.mergedAway.has(x.id) && !input.hideOf(x.id, x.members));
+    /* ★ One read per views bar (policy.v175 `minReachByLang`): Japanese at 5k must not crowd the
+       other languages' 40k posts out of one `maxRead`. Kept: a post naming a country or holding a war phrase. */
+    const bars = homeLangsByReach(p);
+    const lowest = bars[0]?.minReach ?? n.minReach;
+    const read = (await Promise.all(bars.map((b) => repo.fightPosts?.(input.nowMs - n.lookbackMs, b.langs, b.minReach, n.maxRead) ?? []))).flat();
+    const light = [...new Map(read.map((r) => [r.itemId, r] as const)).values()]
+      .filter((r) => !input.placed.has(r.itemId) && mayBeFightPost({ lang: r.lang, text: r.body }, p));
+
+    /* The catch-up's read: due, with a live war and the repo able to search. */
+    const due = wars.length > 0 && repo.fightWarPosts !== undefined && repo.ownStarts !== undefined && repo.fightRowsOf !== undefined && input.nowMs - lastCatchUp >= n.catchUpEveryMs;
+    const starts = due && repo.ownStarts !== undefined ? await repo.ownStarts(wars.map((w) => w.id)) : new Map<string, number>();
+    let caught: readonly (FightPostRow & { readonly narrativeId: string | null })[] = [];
+    /* ★ The quote rule's reads (policy.v169 `answersOn`): the posts of the wars the titler or the owner
+       named — never a waiting seed's, which may be the news — with their languages, and the stored
+       posts quoting or linking one, with what each refers to. */
+    const quoteWars = wars.filter((w) => w.shown && w.fightModel !== FIGHT_SEED_MODEL);
+    const refsOf = new Map<string, readonly string[]>();
+    let warPostLangs: ReadonlyMap<string, string | null> | null = null;
+    if (due && repo.fightWarPosts !== undefined) {
+      lastCatchUp = input.nowMs;
+      const earliest = Math.min(input.nowMs - n.lookbackMs, ...wars.map((w) => (starts.get(w.id) ?? input.nowMs) - n.warLeadMs));
+      const since = Math.max(input.nowMs - f.activeMs, earliest);
+      /* At the lowest bar: core holds each post to its own language's (`joinReachOf`). */
+      caught = await repo.fightWarPosts(since, warWords(wars.map((w) => ({ countries: w.fight ?? [] })), p), lowest, n.maxRead, n.moveMaxPosts);
+      if (n.answersOn && repo.fightQuotes !== undefined && repo.fightRowsOf !== undefined && quoteWars.length > 0) {
+        const targets = [...new Set(quoteWars.flatMap((w) => w.members))];
+        warPostLangs = new Map((await repo.fightRowsOf(targets)).map((r) => [r.itemId, r.lang] as const));
+        const quotes = await repo.fightQuotes(since, targets, Object.keys(n.home), lowest, n.maxRead, n.moveMaxPosts);
+        for (const q of quotes) refsOf.set(q.itemId, q.refersTo);
+        const had = new Set(caught.map((r) => r.itemId));
+        caught = [...caught, ...quotes.filter((q) => !had.has(q.itemId))];
+      }
+    }
+    const lightIds = new Set(light.map((r) => r.itemId));
+    const looseCaught = caught.filter((r) => r.narrativeId === null && !input.placed.has(r.itemId) && !lightIds.has(r.itemId));
+    /* ★ The small narratives holding a caught post that the catch-up may touch (see above). */
+    const touched = new Set(input.entries.map((x) => x.id));
+    const warIds = new Set(wars.map((w) => w.id));
+    const candidateIds = [...new Set(caught.flatMap((r) => (r.narrativeId === null ? [] : [r.narrativeId])))].filter((id) => !touched.has(id) && !warIds.has(id) && !input.ownerCalled.has(id) && !input.mergedAway.has(id));
+    const candidates = (candidateIds.length === 0 ? [] : await repo.byIds(candidateIds)).filter((x) => x.titleModel !== OWNER_TITLE_MODEL && x.fightModel !== OWNER_TITLE_MODEL && !input.hideOf(x.id, x.members) && x.members.length <= n.moveMaxPosts);
+    const memberIds = [...new Set(candidates.flatMap((x) => x.members))];
+    const memberRows = new Map((memberIds.length === 0 || repo.fightRowsOf === undefined ? [] : await repo.fightRowsOf(memberIds)).map((r) => [r.itemId, r] as const));
+
+    const all = [...light, ...looseCaught, ...memberRows.values()];
+    if (all.length === 0) return none;
+    /* ★ The owner's "Not a meme", a shill and a held kind (an ad) never join, as in every other step; the judge's no does. */
+    const rows = new Map((await repo.standingRows([...new Set(all.map((r) => r.itemId))])).map((r) => [r.itemId, r] as const));
+    const isFit = (id: string): boolean => {
+      const row = rows.get(id);
+      if (row === undefined) return false;
+      const s = input.standing(row);
+      return s !== 'owner_not_meme' && s !== 'shill' && s !== 'held_kind';
+    };
+    /* Vectors for the alike rule: the wars' posts and every caught post with no pair of its own language. */
+    const needVector = [...looseCaught, ...memberRows.values()].filter((r) => fightPairsOf({ lang: r.lang, text: r.body }, p).length === 0).map((r) => r.itemId);
+    if (needVector.length > 0) await vectorsFor([...needVector, ...wars.flatMap((w) => w.members)], input.space, 'post', postVectors);
+    const asPost = (r: FightPostRow) => {
+      const refersTo = refsOf.get(r.itemId);
+      return { itemId: r.itemId, authorKey: r.authorKey, lang: r.lang, text: r.body, atMs: r.atMs, reach: r.reach, vector: postVectors.get(r.itemId) ?? null, ...(refersTo === undefined ? {} : { refersTo }) };
+    };
+    const quoted = new Set(quoteWars.map((w) => w.id));
+    const postsOf = (x: StoredNarrative) => (warPostLangs === null || !quoted.has(x.id) ? {} : { posts: new Map(x.members.map((m) => [m, warPostLangs?.get(m) ?? null] as const)) });
+    /* An unfit member stays in its narrative and keeps it from folding: it is offered with no words, no views and no vector. */
+    const asMember = (id: string) => {
+      const r = memberRows.get(id);
+      return r === undefined || !isFit(id) ? { itemId: id, authorKey: null, lang: null, text: '', atMs: 0, reach: null, vector: null } : asPost(r);
+    };
+    const plan = planFights({
+      posts: [...light, ...looseCaught].filter((r) => isFit(r.itemId)).map(asPost),
+      narratives: wars.map((x) => ({ id: x.id, countries: x.fight ?? [], newestPostAtMs: x.newestPostAtMs ?? null, startAtMs: starts.get(x.id) ?? null, vectors: x.members.flatMap((m) => postVectors.get(m) ?? []), ...postsOf(x), confirmed: x.shown && x.fightModel !== FIGHT_SEED_MODEL })),
+      placed: candidates.map((x) => ({ id: x.id, members: x.members.map(asMember) })),
+      nowMs: input.nowMs,
+    }, p);
+    const atOf = new Map(all.map((r) => [r.itemId, r.atMs] as const));
+    const warOf = new Map(wars.map((x) => [x.id, x] as const));
+    const entryOf = new Map(input.entries.map((x, i) => [x.id, i] as const));
+    const notRemoved = (id: string) => (m: string) => !(input.removedFrom.get(m)?.has(id) ?? false);
+    /* The war's entry in the pass, made from what is stored when this pass did not touch it. */
+    const entryFor = (id: string): number | undefined => {
+      const at = entryOf.get(id);
+      if (at !== undefined) return at;
+      const w = warOf.get(id);
+      if (w === undefined) return undefined;
+      const own = w.members.filter((m) => !(w.early ?? []).includes(m));
+      input.entries.push({ id, members: own, added: [], early: [], anchor: w.anchor, newestPostAtMs: w.newestPostAtMs ?? null, shown: w.shown, changed: true });
+      entryOf.set(id, input.entries.length - 1);
+      return input.entries.length - 1;
+    };
+    let joined = 0;
+    for (const id of new Set([...plan.joins.keys(), ...plan.early.keys()])) {
+      const free = (plan.joins.get(id) ?? []).filter(notRemoved(id));
+      const before = (plan.early.get(id) ?? []).filter(notRemoved(id));
+      if (free.length === 0 && before.length === 0) continue;
+      const at = entryFor(id);
+      const had = at === undefined ? undefined : input.entries[at];
+      if (had === undefined || at === undefined) continue;
+      joined += free.length + before.length;
+      const newest = Math.max(0, ...free.map((m) => atOf.get(m) ?? 0));
+      input.entries[at] = { ...had, members: [...had.members, ...free], added: [...(had.added ?? had.members), ...free], early: [...(had.early ?? []), ...before], newestPostAtMs: Math.max(had.newestPostAtMs ?? 0, newest) || null, changed: true };
+    }
+    const candidateOf = new Map(candidates.map((x) => [x.id, x] as const));
+    const folds = plan.merges.filter((m) => (candidateOf.get(m.from)?.members ?? []).every(notRemoved(m.into)));
+    joined += folds.reduce((sum, m) => sum + (candidateOf.get(m.from)?.members.length ?? 0), 0);
+    const moved = plan.moves.filter((mv) => notRemoved(mv.into)(mv.itemId));
+    joined += moved.length;
+    /* A seed's id as a new narrative's: its first post's, or the next free one — never one given out. */
+    const wanted = plan.seeds.flatMap((sd) => [`n-${sd.members[0] ?? ''}`, `n-${sd.members[0] ?? ''}-1`, `n-${sd.members[0] ?? ''}-2`]);
+    const taken = new Set([...(wanted.length === 0 ? [] : await repo.states(wanted)).map((x) => x.id), ...input.entries.map((x) => x.id)]);
+    const fights: { id: string; countries: readonly string[]; named: boolean }[] = [];
+    for (const sd of plan.seeds) {
+      const first = sd.members[0];
+      if (first === undefined) continue;
+      const id = [`n-${first}`, `n-${first}-1`, `n-${first}-2`].find((x) => !taken.has(x));
+      if (id === undefined) continue;
+      taken.add(id);
+      const newest = Math.max(0, ...sd.members.map((m) => atOf.get(m) ?? 0));
+      /* ★ A war the owner named (policy.v175 `named`) is shown at once, its pair written as his answer;
+         any other seed waits for the titler. */
+      input.entries.push({ id, members: sd.members, added: sd.members, anchor: first, newestPostAtMs: newest > 0 ? newest : null, shown: sd.named, changed: true });
+      fights.push({ id, countries: sd.countries, named: sd.named });
+    }
+    if (joined > 0 || fights.length > 0) deps.log.info('meme-war posts placed by the country they name', { joined, early: [...plan.early.values()].reduce((s, l) => s + l.length, 0), folded: folds.map((m) => `${m.from} → ${m.into}`), moved: moved.length, caught: caught.length, seeds: fights.map((x) => `${x.countries.join(' vs ')} (${x.id}${x.named ? ', named by the owner' : ''})`) });
+    return { fights, joined, rows, folds, moved };
+  }
+
+
   /** Steps 1–6 without the write: what the dry run (tools/narratives.ts) and a live pass share. */
   async function group(): Promise<GroupedPass | string> {
     const p = deps.policy;
@@ -409,7 +612,13 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     const nowMs = deps.now();
     const held = answerPolicies(p, await deps.block().catch(() => ({ cutoff: null, chosenOn: null })));
 
-    const rows = await deps.repo.candidates(nowMs - n.windowMs, n.searchedPosts);
+    /* ★ THE OWNER'S PASTED POSTS TAKE PART THOUGH OLDER THAN THE WINDOW (policy.v145
+       `origin.missedLookbackMs`): he pasted them because they started a story we missed. First, so the
+       `maxPosts` cap never cuts them. */
+    const windowRows = await deps.repo.candidates(nowMs - n.windowMs, n.searchedPosts);
+    const pasted = n.origin.on && n.origin.missedLookbackMs > 0 && deps.repo.pastedPosts !== undefined ? await deps.repo.pastedPosts(nowMs - n.origin.missedLookbackMs) : [];
+    const inWindow = new Set(windowRows.map((r) => r.itemId));
+    const rows = [...pasted.filter((r) => !inWindow.has(r.itemId)), ...windowRows];
     const left: Record<string, number> = {};
     const count = (why: string) => (left[why] = (left[why] ?? 0) + 1);
     const good: NarrativePostRow[] = [];
@@ -437,7 +646,8 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     const calls = foldNarrativeCalls(callRows);
     /* ★ WHAT IS ALREADY MADE STAYS MADE: each window post's narrative, the owner's merges and removals. */
     const pinnedNow = await deps.repo.ofPosts(used.map((r) => r.itemId));
-    const callIds = callRows.flatMap((c) => ((c.verdict === 'merge' || c.verdict === 'split') && c.otherId !== null ? [c.narrativeId, c.otherId] : c.verdict === 'remove_post' ? [c.narrativeId] : []));
+    const byWindow = new Set(used.map((r) => r.itemId));
+    const callIds = callRows.flatMap((c) => ((c.verdict === 'merge' || c.verdict === 'split') && c.otherId !== null ? [c.narrativeId, c.otherId] : c.verdict === 'remove_post' || c.verdict === 'add_post' ? [c.narrativeId] : []));
     const states = new Map((await deps.repo.states([...new Set([...callIds, ...pinnedNow.values()])])).map((s) => [s.id, { state: s.state, mergedInto: s.mergedInto }] as const));
     const merges = ownerMerges(callRows, states);
     for (const m of merges) states.set(m.from, { state: 'merged', mergedInto: m.into });
@@ -450,6 +660,13 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     const splits = ownerSplits(callRows, states);
     for (const sp of splits.pending) for (const m of sp.members) if (pinned.get(m) === sp.from) pinned.set(m, sp.into);
     const removedFrom = outOfEither(ownerRemoved, splits.movedFrom);
+    /* ★ The owner's adds: each post he added belongs to where his narrative leads now; only the ones
+       not there yet are written (a post still queued for reading waits, the write skips it), and a
+       window post among them is pinned there, so this pass's regroup groups it as that narrative's. */
+    const standingAdds = ownerAdds(callRows, states);
+    const addedWhere = standingAdds.length === 0 ? new Map<string, string>() : await deps.repo.ofPosts(standingAdds.map((a) => a.itemId));
+    const added = standingAdds.filter((a) => addedWhere.get(a.itemId) !== a.into);
+    for (const a of standingAdds) if (pinned.has(a.itemId) || byWindow.has(a.itemId)) pinned.set(a.itemId, a.into);
 
     const posts: NarrativePost[] = used.map(asNarrativePost);
     const formed = groupNarratives({ posts, pairs, calls, previous: new Map(), single, vectors: postVectors, pinned }, p);
@@ -509,10 +726,78 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       space,
     });
     const earlyMs = deps.now() - earlyStarted;
-    const withEarly = narratives.map((x) => ({ ...x, early: early.get(x.id) ?? [] }));
+    const withEarly: NarrativePass['narratives'][number][] = narratives.map((x) => ({ ...x, early: early.get(x.id) ?? [] }));
+
+    /* Step 6b: the starting posts and one story across languages (work/narrative-origin.ts). The
+       window's good posts the regroup placed nowhere (and no pin holds) may join a narrative there. A
+       narrative the owner called (and where it leads now) is never merged away by it, but may still take
+       a newer one in — his merged war keeps growing; one this pass already merged or split is left alone. */
+    const grouped = new Set([...withEarly.flatMap((x) => [...x.members, ...(x.early ?? [])]), ...pinned.keys()]);
+    const ownerCalled = new Set(callRows.flatMap((c) => [c.narrativeId, ...(c.verdict === 'merge' && c.otherId !== null ? [c.otherId] : [])]).flatMap((id) => [id, survivorOf(id, states) ?? id]));
+    const busy = new Set([...merges.flatMap((m) => [m.from, m.into]), ...same.merges.flatMap((m) => [m.from, m.into]), ...splits.pending.flatMap((sp) => [sp.from, sp.into])]);
+    const origin = await traceOrigins({
+      pass: withEarly.map((x) => ({ id: x.id, members: [...new Set([...x.members, ...(storedOf.get(x.id)?.early ?? []), ...(x.early ?? [])])], firstShownAtMs: storedOf.get(x.id)?.firstShownAtMs ?? null })),
+      mergedAway: new Set([...merges.map((m) => m.from), ...same.merges.map((m) => m.from)]),
+      untouchable: new Set([...ownerCalled, ...busy]),
+      receiveOnly: new Set([...ownerCalled].filter((id) => !busy.has(id))),
+      hidden: hideOf,
+      stored: stored?.rows ?? [],
+      loose: used.filter((r) => !grouped.has(r.itemId)),
+      standing: standingOf,
+      asPost: asNarrativePost,
+      calls,
+      nowMs,
+      space,
+    });
+    const placedNow = new Set(withEarly.flatMap((x) => [...(x.added ?? x.members), ...(x.early ?? [])]));
+    const entryOf = new Map(withEarly.map((x, i) => [x.id, i] as const));
+    const merged = new Map<string, string[]>();
+    for (const m of origin.plan.merges) merged.set(m.into, [...(merged.get(m.into) ?? []), m.from]);
+    const joins = origin.plan.joins ?? new Map<string, readonly { readonly itemId: string }[]>();
+    const leads = new Set([...origin.plan.starts.keys(), ...merged.keys(), ...joins.keys()]);
+    for (const id of leads) {
+      const starts = (origin.plan.starts.get(id) ?? []).map((t) => t.itemId).filter((m) => !placedNow.has(m));
+      for (const m of starts) placedNow.add(m);
+      /* The loose posts that join (core `joinLoose`): written as its own posts, not early ones — they came after. */
+      const joined = (joins.get(id) ?? []).map((t) => t.itemId).filter((m) => !placedNow.has(m));
+      for (const m of joined) placedNow.add(m);
+      const newestJoined = Math.max(0, ...joined.map(atOf));
+      const at = entryOf.get(id);
+      const had = at === undefined ? undefined : withEarly[at];
+      if (had !== undefined && at !== undefined) {
+        withEarly[at] = {
+          ...had,
+          members: [...had.members, ...joined],
+          added: [...(had.added ?? had.members), ...joined],
+          early: [...(had.early ?? []), ...starts],
+          newestPostAtMs: Math.max(had.newestPostAtMs ?? 0, newestJoined) || null,
+        };
+        continue;
+      }
+      const s = origin.narratives.get(id);
+      if (s === undefined || !('anchor' in s)) continue;
+      /* A live narrative this pass did not touch: written only for its earlier and joined posts, and listed whole so its title can follow its merges. */
+      const all = [...s.members, ...(merged.get(id) ?? []).flatMap((f) => origin.narratives.get(f)?.members ?? []), ...joined];
+      withEarly.push({ id, members: all, added: joined, early: starts, anchor: s.anchor, newestPostAtMs: Math.max(s.newestPostAtMs ?? 0, newestJoined) || null, shown: s.shown, changed: true });
+    }
+    /* Step 6c: the meme-war posts by the country they name (core group/fight-native.ts). After every
+       other step, so a post any of them placed is theirs; never into a narrative merged away this pass
+       or hidden by the owner, never back into one he removed it from. */
+    const war = await fightStep({
+      entries: withEarly,
+      placed: new Set([...placedNow, ...pinned.keys(), ...grouped]),
+      mergedAway: new Set([...merges.map((m) => m.from), ...same.merges.map((m) => m.from), ...origin.plan.merges.map((m) => m.from)]),
+      removedFrom,
+      hideOf,
+      standing: standingOf,
+      ownerCalled: new Set([...ownerCalled, ...busy, ...origin.plan.merges.flatMap((m) => [m.from, m.into])]),
+      space,
+      nowMs,
+    });
+    const allPosts = new Map([...byId, ...war.rows]);
     return {
-      pass: { narratives: withEarly, retired: [...merges.map((m) => ({ id: m.from, into: m.into, by: 'owner' as const })), ...same.merges.map((m) => ({ id: m.from, into: m.into, by: 'same_subject' as const }))], removed, split: splits.pending },
-      posts: byId,
+      pass: { narratives: withEarly, retired: [...merges.map((m) => ({ id: m.from, into: m.into, by: 'owner' as const })), ...same.merges.map((m) => ({ id: m.from, into: m.into, by: 'same_subject' as const })), ...origin.plan.merges.map((m) => ({ id: m.from, into: m.into, by: 'same_story' as const })), ...war.folds.map((m) => ({ id: m.from, into: m.into, by: 'meme_war' as const }))], removed, split: splits.pending, added, moved: war.moved, fights: war.fights },
+      posts: allPosts,
       reach: readings.latest,
       stored: storedOf,
       result: {
@@ -531,15 +816,27 @@ export function narrativeGrouper(deps: NarrativeDeps) {
         early: [...early.values()].reduce((sum, l) => sum + l.length, 0),
         earlyMatched: matchedNow,
         earlyMs,
+        traced: origin.traced,
+        joinedStory: origin.joined,
+        mergedStory: origin.merged,
+        joinedFight: war.joined,
+        seededFight: war.fights.length,
         left: left as NarrativeResult['left'],
       },
       embedUsd,
+      origin: origin.plan,
     };
   }
 
-  /** The judge's most common name among a narrative's posts: its title until the model writes one. */
+  /**
+   * Step 7: titles, and with each the meme-war answer (Policy.narrative.fight) — the narratives due a
+   * title, then up to `fight.perPass` live ones never asked (titled before the question existed, or
+   * renamed by the owner), whose posts are read from the store; for those only the answer is kept,
+   * never the title. The judge's most common name stands until the model writes a title.
+   */
   async function titles(grouped: GroupedPass): Promise<{ titled: number; usd: number }> {
     const t = deps.policy.narrative.title;
+    const f = deps.policy.narrative.fight;
     const titler = deps.titler;
     if (!t.on || titler === null || deps.mode !== 'live') return { titled: 0, usd: 0 };
     const stored = grouped.stored;
@@ -547,24 +844,52 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       .filter((x) => x.shown && x.members.some((m) => grouped.posts.has(m)))
       .filter((x) => {
         const s = stored.get(x.id);
+        /* ★ A title the owner typed is never asked for again (0130; the store's write refuses it too). */
+        if (s?.titleModel === OWNER_TITLE_MODEL) return false;
         return s === undefined || s.title === null || s.titlePosts === null || x.members.length >= s.titlePosts * (1 + t.retitleGrowth);
       })
       .sort((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id))
       .slice(0, t.perPass);
-    if (due.length === 0) return { titled: 0, usd: 0 };
-    const subjects = due.map((x) => {
-      const members = x.members.map((m) => grouped.posts.get(m)).filter((r): r is NarrativePostRow => r !== undefined);
-      const seen = [...members].sort((a, b) => (grouped.reach.get(b.itemId) ?? -1) - (grouped.reach.get(a.itemId) ?? -1));
-      const names = [...new Set(members.map((m) => m.proposedName).filter((x): x is string => x !== null && x.trim() !== ''))];
-      return { ref: x.id, posts: seen.slice(0, t.postsSent).map((m) => m.body.slice(0, t.maxChars)), names, size: x.members.length };
-    });
+    /* The catch-up: live narratives the meme-war question was never asked of, their posts read from the store. */
+    const dueIds = new Set(due.map((x) => x.id));
+    const unasked = f.on && deps.repo.fightUnasked !== undefined && deps.repo.standingRows !== undefined
+      ? (await deps.repo.fightUnasked(deps.now() - f.activeMs, f.perPass)).filter((x) => !dueIds.has(x.id))
+      : [];
+    /* ★ The meme-war seeds still waiting (policy.v157): titled like a new narrative, and shown once the answer names both countries. */
+    const askedIds = new Set([...dueIds, ...unasked.map((x) => x.id)]);
+    const pending = f.on && f.native.on && deps.repo.fightPending !== undefined && deps.repo.showFight !== undefined
+      ? (await deps.repo.fightPending(deps.now() - f.activeMs, f.native.pendingPerPass, t.retitleGrowth)).filter((x) => !askedIds.has(x.id) && (x.fightModel === FIGHT_SEED_MODEL || x.fightModel === FIGHT_SEED_DECLINED))
+      : [];
+    /* A declined seed's pair was overwritten by the "no": any two countries the titler now names show it. */
+    const pairOf = new Map(pending.map((x) => [x.id, x.fightModel === FIGHT_SEED_DECLINED ? null : (x.fight ?? [])] as const));
+    const rowsOf = new Map(grouped.posts);
+    const missing = [...new Set([...unasked, ...pending].flatMap((x) => x.members))].filter((m) => !rowsOf.has(m));
+    if (missing.length > 0 && deps.repo.standingRows !== undefined) for (const r of await deps.repo.standingRows(missing)) rowsOf.set(r.itemId, r);
+    const all = [...due.map((x) => ({ id: x.id, members: x.members, titling: true })), ...unasked.map((x) => ({ id: x.id, members: x.members, titling: false })), ...pending.map((x) => ({ id: x.id, members: x.members, titling: true }))];
+    if (all.length === 0) return { titled: 0, usd: 0 };
+    const subjects = all.map((x) => {
+      const members = x.members.map((m) => rowsOf.get(m)).filter((r): r is NarrativePostRow => r !== undefined);
+      const seen = [...members].sort((a, b) => (grouped.reach.get(b.itemId) ?? -1) - (grouped.reach.get(a.itemId) ?? -1) || b.atMs - a.atMs);
+      const names = [...new Set(members.map((m) => m.proposedName).filter((n): n is string => n !== null && n.trim() !== ''))];
+      return { ref: x.id, posts: seen.slice(0, t.postsSent).map((m) => m.body.slice(0, t.maxChars)), names, size: x.members.length, titling: x.titling };
+    }).filter((s) => s.posts.length > 0);
+    if (subjects.length === 0) return { titled: 0, usd: 0 };
     try {
       const r = await titler.title(subjects.map(({ ref, posts, names }) => ({ ref, posts, names })), budgetOf(deps.meter, deps.now(), deps.policy.judge.timeoutMs));
       let titled = 0;
       for (const o of r.value) {
         if (o.kind !== 'titled') continue;
-        await deps.repo.setTitle(o.ref, o.title, subjects.find((s) => s.ref === o.ref)?.size ?? 0, titler.model);
-        titled += 1;
+        const s = subjects.find((x) => x.ref === o.ref);
+        if (s?.titling === true) {
+          await deps.repo.setTitle(o.ref, o.title, s.size, titler.model);
+          titled += 1;
+        }
+        const pair = pairOf.get(o.ref);
+        const holds = pair !== undefined && o.fight !== undefined && (pair === null ? o.fight.length >= 2 : answerHoldsPair(o.fight, pair, deps.policy));
+        /* A seed's "no" is written as declined, so it is asked again once it has grown (store `fightPending`). */
+        const model = pair !== undefined && !holds ? FIGHT_SEED_DECLINED : titler.model;
+        if (f.on && o.fight !== undefined && deps.repo.setFight !== undefined) await deps.repo.setFight(o.ref, o.fight, model);
+        if (holds) await deps.repo.showFight?.(o.ref);
       }
       return { titled, usd: r.spend.usd };
     } catch (e) {
@@ -576,7 +901,7 @@ export function narrativeGrouper(deps: NarrativeDeps) {
 
   async function pass(): Promise<NarrativeResult> {
     const started = deps.now();
-    const none = (skipped: string): NarrativeResult => ({ skipped, considered: 0, good: 0, withVectors: 0, pairs: 0, narratives: 0, created: 0, grown: 0, shown: 0, retired: 0, joinedSame: 0, mergedSame: 0, titled: 0, embedded: 0, early: 0, earlyMatched: 0, earlyMs: 0, usd: 0, ms: 0, left: {} as NarrativeResult['left'] });
+    const none = (skipped: string): NarrativeResult => ({ skipped, considered: 0, good: 0, withVectors: 0, pairs: 0, narratives: 0, created: 0, grown: 0, shown: 0, retired: 0, joinedSame: 0, mergedSame: 0, titled: 0, embedded: 0, early: 0, earlyMatched: 0, earlyMs: 0, traced: 0, joinedStory: 0, mergedStory: 0, joinedFight: 0, seededFight: 0, usd: 0, ms: 0, left: {} as NarrativeResult['left'] });
     if (!deps.policy.narrative.on) return none('switched off (Policy.narrative.on)');
     const grouped = await group();
     if (typeof grouped === 'string') return none(grouped);

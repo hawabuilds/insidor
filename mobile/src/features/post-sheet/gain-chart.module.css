@@ -1,6 +1,6 @@
 /* The views-gained chart (GainChart.tsx), in the owner's design values of 2026-10-17: the line
    #B48CFF at 1.8px with a faint glow and a fade to nothing, purple and green dashed markers with
-   pills, three times under it and the interval rail with #241A3A behind the chosen one. */
+   pills, three times under it and the interval rail, its chosen one white on grey. */
 
 .chart {
   margin-top: 14px;
@@ -115,11 +115,12 @@
   padding: 0 10px;
   border-radius: 10px;
   color: #8b8794;
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 600;
 }
 
+/* The chosen interval: white on a lighter grey, no purple wash behind it (the owner, 2026-10-22). */
 .ivOn {
-  background: #241a3a;
-  color: #e4d6ff;
+  background: var(--tag-bg);
+  color: var(--text-1);
 }

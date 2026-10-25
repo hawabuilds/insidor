@@ -5,7 +5,9 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { laneJudgeUsd, laneMayAsk } from './lane-cap.ts';
+import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
+
+import { laneJudgeUsd, laneMayAsk, pacedDailyUsd, rereadAllowanceUsd, searchDayAllowanceUsd, searchDayMayAsk, searchDayStart } from './lane-cap.ts';
 
 const CAP = { dailyUsd: 6, judgeUsdPerPost: 0.002, judgedShare: 0.5 };
 
@@ -24,4 +26,48 @@ test('new posts are charged their judging: count times price times the share the
   assert.equal(laneJudgeUsd(100, CAP), 0.1);
   assert.equal(laneJudgeUsd(0, CAP), 0);
   assert.equal(laneJudgeUsd(-3, CAP), 0);
+});
+
+const DAY = { ...DEFAULT_POLICY, feed: { ...DEFAULT_POLICY.feed, searchDay: { on: true, dailyUsd: 7.2, aheadMs: 3_600_000, countFromMs: null, rereadDailyUsd: 2.4 } } };
+const MIDNIGHT = Date.parse('2026-10-19T00:00:00Z');
+
+test('★ the X search day is paced over the UTC day, an hour ahead, and never more than the day', () => {
+  assert.equal(searchDayAllowanceUsd(MIDNIGHT, DAY), 0.3, 'an hour of the day is there at midnight');
+  assert.equal(searchDayAllowanceUsd(MIDNIGHT + 11 * 3_600_000, DAY), 3.6, 'half the day by 11:00, with the hour ahead');
+  assert.equal(searchDayAllowanceUsd(MIDNIGHT + 23.5 * 3_600_000, DAY), 7.2, 'the last hour is capped at the day');
+  assert.equal(searchDayMayAsk(3.5, 0.1, MIDNIGHT + 11 * 3_600_000, DAY), true);
+  assert.equal(searchDayMayAsk(3.55, 0.1, MIDNIGHT + 11 * 3_600_000, DAY), false, 'spent plus the quote, against the pace');
+  assert.equal(searchDayMayAsk(Number.NaN, 0.1, MIDNIGHT, DAY), false, 'an unreadable day asks nothing');
+});
+
+test("re-reads take their own share of the X day, on the same pace", () => {
+  assert.ok(Math.abs(rereadAllowanceUsd(MIDNIGHT, DAY) - 0.1) < 1e-9, 'an hour of the re-read day at midnight');
+  assert.equal(rereadAllowanceUsd(MIDNIGHT + 23.5 * 3_600_000, DAY), 2.4, 'never more than the day');
+});
+
+test('the X search day off allows every ask', () => {
+  const off = { ...DAY, feed: { ...DAY.feed, searchDay: { ...DAY.feed.searchDay, on: false } } };
+  assert.equal(searchDayMayAsk(1_000, 1, MIDNIGHT, off), true);
+});
+
+test("the day's bill starts at countFrom on its own UTC day, at the normal pace from there, and at 00:00 on any other day", () => {
+  const from = Date.UTC(2026, 9, 19, 12, 30);
+  const P = { ...DAY, feed: { ...DAY.feed, searchDay: { ...DAY.feed.searchDay, aheadMs: 0, countFromMs: from } } };
+  assert.equal(searchDayStart(from + 3_600_000, P), from);
+  assert.equal(searchDayAllowanceUsd(from + 3_600_000, P), 7.2 / 24);
+  assert.equal(searchDayStart(Date.UTC(2026, 9, 20, 6), P), Date.UTC(2026, 9, 20));
+  assert.equal(searchDayStart(Date.UTC(2026, 9, 19, 9), P), Date.UTC(2026, 9, 19));
+});
+
+test('★ a paced search may spend its day only as the UTC day goes, half an hour ahead, never past the day', () => {
+  const day = Date.UTC(2026, 9, 24);
+  const ahead = DEFAULT_POLICY.feed.searchDay.aheadMs;
+  /* 14:40 UTC: where the unpaced band had spent all $1.55 on 23 Oct, a paced one has about 60%. */
+  const at1440 = pacedDailyUsd(1.55, day + (14 * 60 + 40) * 60_000, DEFAULT_POLICY);
+  assert.ok(Math.abs(at1440 - 1.55 * (((14 * 60 + 40) * 60_000 + ahead) / 86_400_000)) < 1e-9);
+  assert.ok(at1440 < 1.0);
+  /* Midnight: the ahead share only, so the first ask of the day is not refused. */
+  assert.ok(pacedDailyUsd(1.55, day, DEFAULT_POLICY) > 0);
+  /* The last minute of the day: the whole day, never more. */
+  assert.equal(pacedDailyUsd(1.55, day + 86_399_000, DEFAULT_POLICY), 1.55);
 });

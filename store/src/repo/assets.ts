@@ -17,7 +17,7 @@
  */
 
 import type { Millis } from '@insidor/contracts';
-import { OBSERVED_ASSET_ORIGINS } from '@insidor/contracts/asset.ts';
+import { OBSERVED_ASSET_ORIGINS, PAIRED_TOKEN_ORIGIN } from '@insidor/contracts/asset.ts';
 import type { Asset, AssetOrigin, MintTime } from '@insidor/contracts/asset.ts';
 import { parseAssetKey } from '@insidor/contracts/ids.ts';
 import type { AssetKey, AssetRef, ChainId, VenueId } from '@insidor/contracts/ids.ts';
@@ -99,8 +99,19 @@ const SELECT_ASSET = `
  */
 const OBSERVED_ORIGINS: readonly string[] = [...OBSERVED_ASSET_ORIGINS];
 
+/** A held row unused this long is dropped (`mintedBetween`'s cache): a story's window stops being asked about once it is decided. */
+const HELD_ASSET_IDLE_MS = 60 * 60_000;
+
 export class PgAssetRepo implements AssetRepo {
   readonly #db: Db;
+  /**
+   * Rows `mintedBetween` has read, by chain and address, with the row version (`xmin`) they were
+   * read at. See `mintedBetween`.
+   */
+  readonly #held = new Map<string, { readonly version: string; readonly asset: Asset; usedAt: number }>();
+  /** Each window `mintedBetween` answered, under the digest of its selection. See there. */
+  readonly #windows = new Map<string, { readonly digest: string; readonly assets: readonly Asset[]; usedAt: number }>();
+  #sweptAt = 0;
 
   constructor(db: Db) {
     this.#db = db;
@@ -164,7 +175,14 @@ export class PgAssetRepo implements AssetRepo {
            minted_at         = case when $16::int > ${EXISTING_RANK} then excluded.minted_at else public.asset.minted_at end,
            minted_at_source  = case when $16::int > ${EXISTING_RANK} then excluded.minted_at_source else public.asset.minted_at_source end,
            minted_at_conf    = case when $16::int > ${EXISTING_RANK} then excluded.minted_at_conf else public.asset.minted_at_conf end,
-           minted_at_bound_s = case when $16::int > ${EXISTING_RANK} then excluded.minted_at_bound_s else public.asset.minted_at_bound_s end`,
+           minted_at_bound_s = case when $16::int > ${EXISTING_RANK} then excluded.minted_at_bound_s else public.asset.minted_at_bound_s end
+         /*
+          * ★ A PAIRED TOKEN IS NEVER TOUCHED BY A LAUNCH (0122). The launch socket named MSTRx
+          * as the coin of every meme launched against it, each frame renaming the row; once the
+          * row is known to be what launches are paired against, no later frame may rename it or
+          * promote it back to observed.
+          */
+         where public.asset.origin <> $19`,
         [
           asset.ref.chain,
           asset.ref.address,
@@ -191,10 +209,165 @@ export class PgAssetRepo implements AssetRepo {
              says where it goes. */
           asset.origin,
           OBSERVED_ORIGINS,
+          PAIRED_TOKEN_ORIGIN,
         ],
       );
     }
     return assets.length;
+  }
+
+  /**
+   * ★ THESE TOKENS ARE WHAT LAUNCHES ARE PAIRED AGAINST, NOT LAUNCHES (0122): a stablecoin, a
+   * tokenised stock, any token with no curve of its own. A row the launch socket filed under a
+   * meme's name becomes the token as its market names it, with every launch fact it carried
+   * cleared (mint time unknown, no creator, link, picture or opening buy — those were the meme's);
+   * a token we did not hold gets that row, so a later frame naming it lands on a row it cannot
+   * change. The name index (0037) keeps a first sighting forever and its trigger only adds, so a
+   * meme's name it holds for one of these is corrected here, and the launch time is cleared: the
+   * token was never launched here.
+   *
+   * @returns the addresses whose row changed (newly held, or turned from a launch).
+   */
+  async markPaired(
+    chain: ChainId,
+    venue: VenueId,
+    tokens: readonly { readonly address: string; readonly symbol: string | null; readonly name: string | null }[],
+    seenAt: Millis,
+  ): Promise<readonly string[]> {
+    if (tokens.length === 0) return [];
+    const rows = await this.#db.query<{ address: string }>(
+      `insert into public.asset (
+         chain, address, asset_key, venue_id, origin,
+         minted_at, minted_at_source, minted_at_conf, minted_at_bound_s,
+         symbol, name, image_uri, decimals, creator, declared_social, first_seen_at
+       )
+       select $1, t.address, $1 || ':' || t.address, $2, $3,
+              null, 'none', 'unknown', null,
+              t.symbol, t.name, null, null, null, '{}'::jsonb, $7
+         from unnest($4::text[], $5::text[], $6::text[]) as t(address, symbol, name)
+       on conflict (chain, address) do update set
+         origin = excluded.origin,
+         symbol = coalesce(excluded.symbol, public.asset.symbol),
+         name = coalesce(excluded.name, public.asset.name),
+         minted_at = null, minted_at_source = 'none', minted_at_conf = 'unknown', minted_at_bound_s = null,
+         image_uri = null, creator = null, declared_social = '{}'::jsonb,
+         creator_buy_tokens = null, creator_buy_sol = null, launch_mcap_sol = null
+       where public.asset.origin <> excluded.origin
+       returning address`,
+      [chain, venue, PAIRED_TOKEN_ORIGIN, tokens.map((t) => t.address), tokens.map((t) => t.symbol), tokens.map((t) => t.name), toTimestamp(seenAt)],
+    );
+    await this.#db.query(
+      `update public.coin_name n set
+         name = coalesce(left(t.name, 64), n.name), ticker = coalesce(left(t.symbol, 32), n.ticker), launched_at = null
+         from unnest($1::text[], $2::text[], $3::text[]) as t(address, symbol, name)
+        where n.address = t.address`,
+      [tokens.map((t) => t.address), tokens.map((t) => t.symbol), tokens.map((t) => t.name)],
+    );
+    return rows.map((r) => r.address);
+  }
+
+  /** Which of these addresses on this chain are already held as paired tokens. */
+  async pairedAddresses(chain: ChainId, addresses: readonly string[]): Promise<ReadonlySet<string>> {
+    if (addresses.length === 0) return new Set();
+    const rows = await this.#db.query<{ address: string }>(
+      'select address from public.asset where chain = $1 and address = any($2::text[]) and origin = $3',
+      [chain, [...addresses], PAIRED_TOKEN_ORIGIN],
+    );
+    return new Set(rows.map((r) => r.address));
+  }
+
+  /**
+   * The creator's opening buy on each coin, as the launch frame stated it (0112). One statement
+   * per page, after `upsert` has made the rows exist.
+   *
+   * ★ FIRST WRITE WINS. A launch is delivered once, but a redelivered frame or a later reader
+   * must not move a recorded buy: what the creator bought at launch is fixed the moment it
+   * happened. And a NULL in the incoming row stays NULL, so a frame that lacked a field never
+   * turns "not recorded" into a number.
+   */
+  async recordOpenings(
+    rows: readonly {
+      readonly ref: AssetRef;
+      readonly creatorBuyTokens: number | null;
+      readonly creatorBuySol: number | null;
+      readonly launchMcapSol: number | null;
+    }[],
+  ): Promise<void> {
+    if (rows.length === 0) return;
+    await this.#db.query(
+      `update public.asset a set
+         creator_buy_tokens = coalesce(a.creator_buy_tokens, r.tokens),
+         creator_buy_sol    = coalesce(a.creator_buy_sol, r.sol),
+         launch_mcap_sol    = coalesce(a.launch_mcap_sol, r.mcap)
+       from unnest($1::text[], $2::text[], $3::numeric[], $4::numeric[], $5::numeric[])
+         as r(chain, address, tokens, sol, mcap)
+       where a.chain = r.chain and a.address = r.address
+         and a.origin <> $6
+         and (a.creator_buy_tokens is null or a.creator_buy_sol is null or a.launch_mcap_sol is null)`,
+      [
+        rows.map((r) => r.ref.chain),
+        rows.map((r) => r.ref.address),
+        rows.map((r) => r.creatorBuyTokens),
+        rows.map((r) => r.creatorBuySol),
+        rows.map((r) => r.launchMcapSol),
+        PAIRED_TOKEN_ORIGIN,
+      ],
+    );
+  }
+
+  /**
+   * Add coins a LISTING found, and leave every coin we already have exactly as it is.
+   *
+   * ★ NOT `upsert`, because upsert's update branch takes the incoming name, symbol, picture and
+   * metadata link. A listing row knows less than the stream's row for the same coin (no creator,
+   * no picture, often no link), so letting it update would erase what the socket told us. A
+   * coin the stream delivered first keeps its row; a coin only the listing saw gets one.
+   *
+   * @returns the addresses that were new.
+   */
+  async addListed(assets: readonly Asset[]): Promise<readonly string[]> {
+    const added: string[] = [];
+    for (const asset of assets) {
+      const rows = await this.#db.query<{ address: string }>(
+        `insert into public.asset (
+           chain, address, asset_key, venue_id, origin,
+           minted_at, minted_at_source, minted_at_conf, minted_at_bound_s,
+           symbol, name, image_uri, decimals, creator, declared_social, first_seen_at
+         ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16)
+         on conflict (chain, address) do nothing
+         returning address`,
+        [
+          asset.ref.chain,
+          asset.ref.address,
+          asset.key,
+          asset.venue,
+          asset.origin,
+          toTimestamp(asset.mintedAt.at),
+          asset.mintedAt.source,
+          asset.mintedAt.confidence,
+          asset.mintedAt.boundS,
+          asset.symbol,
+          asset.name,
+          asset.imageUri,
+          asset.decimals,
+          asset.creator,
+          JSON.stringify(asset.declaredSocial),
+          toTimestamp(asset.firstSeenAt),
+        ],
+      );
+      if (rows.length > 0) added.push(asset.ref.address);
+    }
+    return added;
+  }
+
+  /** Which of these addresses on this chain we already hold a row for. */
+  async knownAddresses(chain: ChainId, addresses: readonly string[]): Promise<ReadonlySet<string>> {
+    if (addresses.length === 0) return new Set();
+    const rows = await this.#db.query<{ address: string }>(
+      'select address from public.asset where chain = $1 and address = any($2::text[])',
+      [chain, [...addresses]],
+    );
+    return new Set(rows.map((r) => r.address));
   }
 
   /** The retrieval the port declares: one storable key, one asset. */
@@ -289,6 +462,15 @@ export class PgAssetRepo implements AssetRepo {
    * The parameter is required rather than defaulted, for the reason 0016 gives the column
    * itself: a caller that has not decided must fail rather than be handed the answer that
    * quietly deletes a story's coins.
+   *
+   * ★ THE SELECTION IS READ EVERY TIME; THE ROWS ONLY WHEN THEY CHANGED. RESOLVE asks this for
+   * every open story every minute and gets the same few hundred coins back, sixteen columns
+   * each — 600k reads in nine days and the third-largest share of the database's egress. So the
+   * statement below now returns each selected coin's address and row version (`xmin`, which
+   * Postgres changes on every update), in the same order and under the same limit, and only the
+   * coins this repo does not hold at that version are read whole. The answer is the one the
+   * single statement gave, a moment later. What breaks if changed carelessly: dropping the
+   * version from the key — a coin whose mint time or name was corrected would be served stale.
    */
   async mintedBetween(
     chain: ChainId,
@@ -297,20 +479,71 @@ export class PgAssetRepo implements AssetRepo {
     limit: number,
     storyOrigin: StoryOrigin,
   ): Promise<readonly Asset[]> {
-    const rows = await this.#db.query<AssetRow>(
-      `${SELECT_ASSET}
+    const SELECTION = `select address, xmin::text as v
+         from public.asset
         where chain = $1
           and minted_at between $2 and $3
           and minted_at_conf <> 'unknown'
           and origin = any($5::text[])
         order by minted_at asc
-        limit $4`,
-      /* Spread into a mutable array because it is about to be a bound parameter and
-         nothing here interpolates a value into SQL — the same rule the constant above
-         is written to obey, applied to a list that is now computed per call. */
-      [chain, toTimestamp(fromMs), toTimestamp(toMs), limit, [...coinOriginsVisibleTo(storyOrigin)]],
+        limit $4`;
+    /* Spread into a mutable array because it is about to be a bound parameter and
+       nothing here interpolates a value into SQL — the same rule the constant above
+       is written to obey, applied to a list that is now computed per call. */
+    const params = [chain, toTimestamp(fromMs), toTimestamp(toMs), limit, [...coinOriginsVisibleTo(storyOrigin)]];
+    const now = Date.now();
+
+    /* ★ AN UNCHANGED WINDOW COSTS ONE ROW. A story's window is asked about every minute and,
+       once it holds `limit` coins, its selection rarely moves. So the selection is first asked
+       for as one digest of its coins and their row versions; equal to the digest this window was
+       last answered under, the held answer is the answer. Any coin added, dropped or updated
+       changes the digest and the window is read as below. */
+    const windowKey = JSON.stringify([chain, fromMs, toMs, limit, params[4]]);
+    const [digest] = await this.#db.query<{ d: string | null; n: number }>(
+      `select md5(string_agg(s.address || ':' || s.v, ',' order by s.address)) as d, count(*)::int as n from (${SELECTION}) s`,
+      params,
     );
-    return rows.map(toAsset);
+    const known = this.#windows.get(windowKey);
+    if (known !== undefined && digest !== undefined && known.digest === `${digest.n}/${digest.d ?? ''}`) {
+      known.usedAt = now;
+      for (const a of known.assets) {
+        const held = this.#held.get(`${chain}\u0000${a.ref.address}`);
+        if (held !== undefined) held.usedAt = now;
+      }
+      return known.assets;
+    }
+
+    const picked = await this.#db.query<{ address: string; v: string }>(SELECTION, params);
+    const keyOf = (address: string): string => `${chain}\u0000${address}`;
+    const stale = picked.filter((p) => this.#held.get(keyOf(p.address))?.version !== p.v).map((p) => p.address);
+    if (stale.length > 0) {
+      const rows = await this.#db.query<AssetRow & { v: string }>(
+        `select chain, address, asset_key, venue_id, origin, minted_at, minted_at_source,
+                minted_at_conf, minted_at_bound_s, symbol, name, image_uri, decimals, creator,
+                declared_social, first_seen_at, xmin::text as v
+           from public.asset
+          where chain = $1 and address = any($2::text[])`,
+        [chain, stale],
+      );
+      for (const row of rows) this.#held.set(keyOf(row.address), { version: row.v, asset: toAsset(row), usedAt: now });
+    }
+    const out: Asset[] = [];
+    for (const p of picked) {
+      const held = this.#held.get(keyOf(p.address));
+      /* Deleted between the two reads: gone, as a read a moment later would say. */
+      if (held === undefined) continue;
+      held.usedAt = now;
+      out.push(held.asset);
+    }
+    /* Held under the digest read first: a change between the two reads is caught next time. */
+    if (digest !== undefined && out.length === picked.length) this.#windows.set(windowKey, { digest: `${digest.n}/${digest.d ?? ''}`, assets: out, usedAt: now });
+    else this.#windows.delete(windowKey);
+    if (now - this.#sweptAt >= HELD_ASSET_IDLE_MS) {
+      this.#sweptAt = now;
+      for (const [k, h] of this.#held) if (now - h.usedAt >= HELD_ASSET_IDLE_MS) this.#held.delete(k);
+      for (const [k, w] of this.#windows) if (now - w.usedAt >= HELD_ASSET_IDLE_MS) this.#windows.delete(k);
+    }
+    return out;
   }
 
   /**

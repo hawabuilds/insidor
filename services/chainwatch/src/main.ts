@@ -43,6 +43,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Millis } from '@insidor/contracts';
+import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
 import { backoffDelayMs, type BackoffOptions } from './backoff.ts';
 import { ConfigError, loadChainwatchConfig, type ChainwatchConfig } from './config.ts';
@@ -50,6 +51,7 @@ import { createCoverage, observedSegments, type Gap } from './coverage.ts';
 import type { MintCursor } from './cursor.ts';
 import { createHeartbeat } from './heartbeat.ts';
 import { createWatchState, startHealthServer } from './health.ts';
+import type { Listing } from './listing.ts';
 import { createLogger, errorText } from './log.ts';
 import type { RunOutcome } from './run-record.ts';
 import { withRuntime, type Runtime } from './wiring.ts';
@@ -151,6 +153,12 @@ async function watch(cfg: ChainwatchConfig, runtime: Runtime): Promise<void> {
   log.info('resumed', { position: cursor.position, readAt: cursor.readAt });
 
   let consecutiveFailures = 0;
+
+  // The launch listing runs beside the socket's cycle on its own clock (listing.ts), and ends
+  // with it: the same abort, awaited before the server closes and the lock is released.
+  const listingDone = runtime.listing === null ? Promise.resolve() : runListing(runtime.listing, ac.signal);
+  // The trade feed likewise: its own clock, the same abort, its socket closed on the way out.
+  const tradesDone = runtime.trades === null ? Promise.resolve() : runTrades(runtime.trades, ac.signal);
 
   /*
    * ★ EVERY HOLE DECLARED SINCE THE LAST WINDOW WE CLOSED, so that the next
@@ -354,10 +362,131 @@ async function watch(cfg: ChainwatchConfig, runtime: Runtime): Promise<void> {
     await sleep(Math.max(MIN_SLEEP_MS, wait - elapsed), ac.signal);
   }
 
+  await listingDone;
+  await tradesDone;
   server.close();
   // The pool and the singleton lock are closed by `withRuntime` on the way out of
   // this function, in a `finally`, including when it leaves by throwing.
   log.info('stopped');
+}
+
+/**
+ * The launch listing's loop. A failed pass waits longer each time (doubling, up to
+ * `LISTING_MAX_WAIT_MS`) and never retries faster than the policy's cadence: the listing is a
+ * rate-limited API, and a refusal is answered by asking less. A pass refused after its first page
+ * keeps what it read but counts as a failure for the wait; a pass held by the day's page budget
+ * is not a failure and waits the ordinary cadence. Logged as a summary every
+ * `LISTING_SUMMARY_PASSES` passes and on every failure streak's first and tenth failure, so a
+ * pass twice a minute does not become a log line twice a minute.
+ */
+const LISTING_MAX_WAIT_MS = 300_000;
+const LISTING_SUMMARY_PASSES = 40;
+
+async function runListing(listing: Listing, signal: AbortSignal): Promise<void> {
+  const everyMs = DEFAULT_POLICY.assets.launchListing.everyMs;
+  let failures = 0;
+  let passes = 0;
+  const totals = { listed: 0, added: 0, withoutDetails: 0, behind: 0, credits: 0, pages: 0, held: 0, refused: 0, pairedMarked: 0 };
+  while (!signal.aborted) {
+    const started = Date.now();
+    try {
+      const r = await listing.pass();
+      // A page refused after the first: what was read is added, and the wait still grows.
+      if (r.refused !== null) {
+        failures += 1;
+        if (failures === 1 || failures % 10 === 0) log.warn('launch listing page refused; the pages before it were kept', { err: r.refused, failures });
+      } else failures = 0;
+      passes += 1;
+      totals.pages += r.pagesRead;
+      totals.held += r.held === null ? 0 : 1;
+      totals.refused += r.refused === null ? 0 : 1;
+      totals.listed += r.listed;
+      totals.added += r.added;
+      totals.withoutDetails += r.withoutDetails;
+      totals.credits += r.credits;
+      totals.behind += r.behind ? 1 : 0;
+      totals.pairedMarked += r.pairedMarked;
+      if (passes % LISTING_SUMMARY_PASSES === 0) {
+        log.info('launch listing', { passes: LISTING_SUMMARY_PASSES, ...totals });
+        totals.listed = 0;
+        totals.added = 0;
+        totals.withoutDetails = 0;
+        totals.credits = 0;
+        totals.behind = 0;
+        totals.pages = 0;
+        totals.held = 0;
+        totals.refused = 0;
+        totals.pairedMarked = 0;
+      }
+    } catch (e) {
+      failures += 1;
+      if (failures === 1 || failures % 10 === 0) log.warn('launch listing pass failed', { err: errorText(e), failures });
+    }
+    const wait = Math.min(LISTING_MAX_WAIT_MS, everyMs * 2 ** Math.min(failures, 5));
+    await sleep(Math.max(MIN_SLEEP_MS, wait - (Date.now() - started)), signal);
+  }
+}
+
+/**
+ * The trade feed's loop (trade-watch.ts): a pass every `flushMs`; a failed pass waits longer each
+ * time, as the listing's does. Every `reportEveryMs` the day's counted cost is logged with the day's
+ * projection at the pace since the last report, so the owner can read the bill off the log.
+ */
+const TRADES_MAX_WAIT_MS = 120_000;
+
+async function runTrades(trades: NonNullable<Runtime['trades']>, signal: AbortSignal): Promise<void> {
+  const tf = DEFAULT_POLICY.oneCoin.tradeFeed;
+  const tradeLog = log.child({ part: 'trade-feed' });
+  try {
+    for (;;) {
+      if (signal.aborted) return;
+      try {
+        await trades.watch.boot();
+        break;
+      } catch (e) {
+        tradeLog.warn('trade feed boot failed; trying again', { err: errorText(e) });
+        await sleep(TRADES_MAX_WAIT_MS, signal);
+      }
+    }
+    let failures = 0;
+    let reportAt = Date.now();
+    let reportCredits = trades.watch.status().credits;
+    const sums = { trades: 0, truncated: 0, failedDropped: 0, undecodable: 0, openings: 0, ended: {} as Record<string, number> };
+    while (!signal.aborted) {
+      const started = Date.now();
+      try {
+        const t = await trades.watch.pass();
+        failures = 0;
+        sums.trades += t.trades;
+        sums.truncated += t.truncated;
+        sums.failedDropped += t.failedDropped;
+        sums.undecodable += t.undecodable;
+        sums.openings += t.openings;
+        for (const [k, v] of Object.entries(t.ended)) sums.ended[k] = (sums.ended[k] ?? 0) + (v ?? 0);
+      } catch (e) {
+        failures += 1;
+        if (failures === 1 || failures % 10 === 0) tradeLog.warn('trade feed pass failed', { err: errorText(e), failures });
+      }
+      const now = Date.now();
+      if (now - reportAt >= tf.reportEveryMs) {
+        const s = trades.watch.status();
+        const pace = s.credits >= reportCredits ? Math.round(((s.credits - reportCredits) * 86_400_000) / (now - reportAt)) : null;
+        tradeLog.info('trade feed: the day so far', { dayMB: Math.round(s.bytes / 1e4) / 100, calls: s.calls, dayCredits: Math.round(s.credits), projectedCreditsPerDay: pace, capCredits: tf.dayCapCredits, measuring: s.measuring, dayCapped: s.dayCapped, ...sums });
+        reportAt = now;
+        reportCredits = s.credits;
+        sums.trades = 0;
+        sums.truncated = 0;
+        sums.failedDropped = 0;
+        sums.undecodable = 0;
+        sums.openings = 0;
+        sums.ended = {};
+      }
+      const wait = Math.min(TRADES_MAX_WAIT_MS, tf.flushMs * 2 ** Math.min(failures, 5));
+      await sleep(Math.max(MIN_SLEEP_MS, wait - (Date.now() - started)), signal);
+    }
+  } finally {
+    trades.stop();
+  }
 }
 
 process.on('uncaughtException', (e) => {

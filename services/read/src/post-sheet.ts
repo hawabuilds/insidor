@@ -38,6 +38,8 @@ import type { CoinQuote } from '@insidor/market-dexscreener';
 import type { Logger } from './log.ts';
 import type { Db, Row } from './queries.ts';
 import { buildStoryPosts, buildStorySheet } from './story-sheet.ts';
+import { fileOf, pictureFiles, withFile } from './post-pics.ts';
+import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { withTranslations } from './translations.ts';
 
 /** The post on whichever feed holds it, For You first. */
@@ -90,6 +92,16 @@ select m.story_id, v.payload ->> 'title' as title, jsonb_array_length(coalesce(v
  order by m.joined_at asc
  limit 1`;
 
+/**
+ * When a narrative's oldest listed post went up, in ms: the app lists only coins launched after it
+ * (mobile shared/coins-made.ts; the owner, 2026-10-24: "a coin not older than the oldest post that
+ * started the narrative"), so a later post of the narrative still offers the coin its first post made.
+ */
+export const SHEET_STORY_FIRST_SQL = `
+select (extract(epoch from min(i.posted_at)) * 1000)::float8 as first
+  from public.story_post p join public.item i on i.item_id = p.item_id
+ where p.story_id = $1`;
+
 /** A narrative's title and post count by id, when the post's coin link names a narrative it is not listed in. */
 export const SHEET_TITLE_SQL = `select payload ->> 'title' as title, coalesce((payload ->> 'postCount')::int, jsonb_array_length(coalesce(payload -> 'evidence', '[]'::jsonb))) as posts from public.story_view where story_id = $1`;
 
@@ -102,6 +114,20 @@ export async function readOr(db: Db, sql: string, legacy: string, params: readon
     throw e;
   }
 }
+
+/**
+ * The media of the post a post quotes (0128): its post row's when that has any, else the copy the
+ * quote's payload carried. Read only for a post with no media of its own, so its sheet shows (and
+ * plays) the quoted post's, as its card leads with the quoted picture.
+ */
+export const SHEET_QUOTED_MEDIA_SQL = `
+select case when jsonb_typeof(i.media) = 'array' and jsonb_array_length(i.media) > 0 then i.media else rp.media end as media
+  from (select $1::text as id) x
+  left join public.item i on i.item_id = x.id
+  left join public.reproduced_post rp on rp.item_id = x.id`;
+
+/** The same before 0128: the post row alone. */
+export const SHEET_QUOTED_MEDIA_LEGACY_SQL = `select media from public.item where item_id = $1`;
 
 /** The coins written beside the post (or its narrative), in the projector's order. */
 export const SHEET_LIST_SQL = `
@@ -268,19 +294,37 @@ export function createPostSheet(deps: PostSheetDeps) {
     if (row === undefined) return json(404, { error: 'not found' });
     /* The post's English when it was written in another language (translations.ts, 0081). */
     /* Sent together: both are read by the post's id alone, and each round trip crosses a sea. */
-    const [translated, storyRows] = await Promise.all([withTranslations(deps.db, [row['payload']]), readOr(deps.db, SHEET_STORY_SQL, SHEET_STORY_LEGACY_SQL, [itemId])]);
-    const payload = rec(translated[0]);
+    /* And our copies of the card's and the media's picture (post-pics.ts, 0119), by the links in hand. */
+    /* ★ A post with no media of its own shows the media of the post it quotes (0128), as its card
+       leads with that picture: the quote's words, then the meme. */
+    const own = sheetMedia(row['media']);
+    const quote = rec(rec(row['payload'])['quote']);
+    const quotedId = own === null ? str(quote['id']) : null;
+    const [translated, storyRows, files, faces, quotedRows] = await Promise.all([
+      withTranslations(deps.db, [row['payload']]),
+      readOr(deps.db, SHEET_STORY_SQL, SHEET_STORY_LEGACY_SQL, [itemId]),
+      pictureFiles(deps.db, [rec(row['payload'])['thumbUrl'], quote['thumbUrl'], own?.posterUrl].filter((l): l is string => typeof l === 'string')),
+      quoteFaces(deps.db, [row['payload']]),
+      quotedId === null ? Promise.resolve([]) : readOr(deps.db, SHEET_QUOTED_MEDIA_SQL, SHEET_QUOTED_MEDIA_LEGACY_SQL, [quotedId]),
+    ]);
+    const media = own ?? sheetMedia(quotedRows[0]?.['media']);
+    const thumbFile = fileOf(files, rec(row['payload'])['thumbUrl']);
+    const payload: Row = withQuoteFace(withFile({ ...rec(translated[0]), ...(thumbFile !== undefined ? { thumbFile } : {}) }, files), faces);
     const storyRow = storyRows[0];
     const storyId = str(payload['storyId']) ?? str(storyRow?.['story_id']);
 
     const link = linkedAddresses(payload['coins']);
-    const listed = (await deps.db.query(SHEET_LIST_SQL, [itemId, storyId ?? ''])).flatMap((r) => str(r['address']) ?? []);
+    const storyThumb = https(storyRow?.['thumb_url']);
+    const [listedRows, storyFiles] = await Promise.all([deps.db.query(SHEET_LIST_SQL, [itemId, storyId ?? '']), storyThumb === null ? new Map<string, string>() : pictureFiles(deps.db, [storyThumb])]);
+    const listed = listedRows.flatMap((r) => str(r['address']) ?? []);
     const addresses = [...new Set([...link.addresses, ...listed])].slice(0, SHEET_COINS_MAX);
     const { coins, marketDown } = await coinsFor(addresses, link.proven, rec(rec(payload['coins'])['coin']));
 
     const followers = row['follower_count'] === null || row['follower_count'] === undefined ? null : Number(row['follower_count']);
     /* The narrative's name and how many posts it lists, for "Part of the … narrative, 12 posts". */
     const titled = storyId === null ? null : str(storyRow?.['story_id']) === storyId ? storyRow : (await deps.db.query(SHEET_TITLE_SQL, [storyId]))[0];
+    /* Read on its own and never fatal: a missing answer is no first post, and the app falls back to the post's own time. */
+    const firstPosted = storyId === null ? null : await deps.db.query(SHEET_STORY_FIRST_SQL, [storyId]).then((r) => num(Number(r[0]?.['first'] ?? NaN)), () => null);
     return json(200, {
       post: payload,
       author: {
@@ -291,12 +335,13 @@ export function createPostSheet(deps: PostSheetDeps) {
         followers: measured(followers, 'not_reported'),
       },
       foundAt: instant(ms(row['first_seen_at']), 'not_reported'),
-      media: sheetMedia(row['media']),
+      /* `posterFile`: our copy of the picture, which the app loads first at the sheet's size. */
+      media: media === null ? null : { ...media, ...(fileOf(files, media.posterUrl) !== undefined ? { posterFile: fileOf(files, media.posterUrl) } : {}) },
       /* `story` on the wire, as coin-about.ts sends it: the app's censor refuses the other word as a key. */
-      story: storyId === null ? null : { storyId, title: str(titled?.['title']), posts: num(Number(titled?.['posts'] ?? NaN)) },
+      story: storyId === null ? null : { storyId, title: str(titled?.['title']), posts: num(Number(titled?.['posts'] ?? NaN)), firstPostedAt: firstPosted },
       /* The "Part of a story" card: only a narrative the board lists now (public.story_post), with its picture. */
       storyCard: storyRow?.['listed'] === true && str(storyRow['story_id']) !== null
-        ? { storyId: str(storyRow['story_id']), title: str(storyRow['title']), posts: num(Number(storyRow['posts'] ?? NaN)), thumbUrl: https(storyRow['thumb_url']) }
+        ? { storyId: str(storyRow['story_id']), title: str(storyRow['title']), posts: num(Number(storyRow['posts'] ?? NaN)), thumbUrl: storyThumb, ...(fileOf(storyFiles, storyThumb) !== undefined ? { thumbFile: fileOf(storyFiles, storyThumb) } : {}) }
         : null,
       coinName: sharedName(coins),
       sourcesMissing: marketDown ? 1 : 0,

@@ -110,7 +110,11 @@ import { HideBar } from '../owner/OwnerPost.tsx';
 import { useIsOwner, useOwnerState, useSavedCalls } from '../owner/hooks.ts';
 import { useSeenOnScreen } from '../owner/useSeen.ts';
 import { withoutHidden } from '../owner/owner-store.ts';
+import { ScreenHeader } from '../../shared/ui/ScreenHeader.tsx';
+import { RunningCoins } from '../../shared/ui/RunningCoins.tsx';
+import { noteTap } from '../../shared/tap-log.ts';
 import styles from './feed.module.css';
+import { Mark } from '../onboarding/Frame.tsx';
 
 /** A card's height before any is measured, and how far beyond the screen cards are kept drawn. */
 const CARD_GUESS_PX = 196;
@@ -154,6 +158,7 @@ export function Feed({
     const take = () => {
       const r = parseRoute(window.location.hash);
       if (r.screen !== 'post') return;
+      noteTap('post-sheet', { post: r.postId });
       history.replaceState(history.state, '', hrefFor({ screen: 'feed' }));
       setTab('fyp');
       setSheet({ id: r.postId, start: 'post' });
@@ -192,11 +197,17 @@ export function Feed({
   useEffect(() => readTabsAhead(), []);
   /* FYP kept current while it is looked at, when the build switches it on; otherwise null and unused. */
   const live = useLiveFeed(LIVE_FEED && tab === 'fyp' && !sortedOn, fyp, reloadFyp, postsOf, true, newestPosted);
+  /* A post the owner hid stays out of the list, live or older, until "Is a meme"; the projection
+     drops it on its next run, minutes later (features/owner/owner-store.ts). */
+  const headPosts = live.rows ?? (fyp.state === 'ready' ? fyp.value.posts : null);
+  const headIds = useMemo(() => (headPosts === null ? null : headPosts.map((p) => p.id)), [headPosts]);
   /* For You's older pages, kept while Watchlist is open. They start under the card the list shows
-     last and join it newest posted first (feed-order.ts). */
+     last and join it newest posted first (feed-order.ts); when the frame moves on past where they
+     start, the posts between are read in (older-feed.ts `needsBridge`). */
   const lastFyp = useRef<string | null>(null);
+  lastFyp.current = headPosts?.[headPosts.length - 1]?.id ?? null;
   const lastFypShown = useCallback(() => lastFyp.current, []);
-  const older = useOlderPosts('fyp', lastFypShown, newestPosted);
+  const older = useOlderPosts('fyp', lastFypShown, newestPosted, headIds);
   /* The narratives starred on this phone (the narrative page's star, shared/watchlist.ts), each read
      by its own id, only while Watchlist is open and something is starred. */
   const starred = useWatchlist();
@@ -264,10 +275,6 @@ export function Feed({
   const onPosts = tab === 'fyp';
   const notice = boardNotice(board.state === 'ready' ? board.value.provenance : null);
   const feed = fyp;
-  /* A post the owner hid stays out of the list, live or older, until "Is a meme"; the projection
-     drops it on its next run, minutes later (features/owner/owner-store.ts). */
-  const headPosts = live.rows ?? (fyp.state === 'ready' ? fyp.value.posts : null);
-  lastFyp.current = headPosts?.[headPosts.length - 1]?.id ?? null;
   const feedPosts = useMemo(() => (headPosts === null ? null : withOlder(headPosts, older.posts, newestPosted)), [headPosts, older.posts]);
   /* The ranked list in place of the feed while Trending or Most viewed is chosen; New is the feed. */
   const ranked = sortedOn ? sortedPages.list : null;
@@ -287,6 +294,7 @@ export function Feed({
       key={p.id}
       post={p}
       now={now}
+      owner={owner}
       cardRef={aheadRef(`post:${p.id}`, () => readPostAhead(p.id), owner && tab === 'fyp' ? seen(p.id) : undefined)}
       extra={
         <>
@@ -314,9 +322,15 @@ export function Feed({
     <>
       <PullIndicator pull={pull} refreshing={refreshing} />
       <section className={styles['screen']} style={pullStyle(pull)}>
-        <header className={styles['header']}>
-          <span className={styles['wordmark']}>INSIDOR</span>
-        </header>
+        <ScreenHeader as="header" gutter>
+          <span className={styles['brand']}>
+            <Mark size={26} />
+            <span className={styles['wordmark']}>INSIDOR</span>
+          </span>
+        </ScreenHeader>
+
+        {/* The coins of the posts we found that are trading now (shared/ui/RunningCoins.tsx). */}
+        <RunningCoins />
 
         <UnderlineTabs tabs={TABS} current={tab} onChange={setTab} label="Feed" />
 

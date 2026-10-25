@@ -52,6 +52,8 @@ export const STORY_FIELDS = [
   'title',
   'summary',
   'thumbUrl',
+  /* Our stored copy of that picture, by file name (services/read post-pics.ts, 0119). */
+  'thumbFile',
   'reach',
   'reachDelta24h',
   'spark',
@@ -81,10 +83,14 @@ export const STORY_FIELDS = [
   /* No post in 48 hours (services/project narrative-frame.ts): out of Trending, still everywhere else. */
   'dead',
   'lastPostAt',
+  /* An online meme war between countries: which countries (services/project narrative-frame.ts). */
+  'countries',
   /* The tab's Trending and Most viewed Today and Week (services/project narrative-frame.ts). */
   'viewsPerMinute',
   'viewsGainedDay',
   'viewsGainedWeek',
+  /* The Narratives card's "See N coins": coins made after its oldest post (services/read coins-made.ts). */
+  'coinsMade',
 ] as const;
 
 /** A single post on the For You or Popular feed. See wire/rising.ts. */
@@ -95,6 +101,7 @@ export const RISING_POST_FIELDS = [
   'permalink',
   'excerpt',
   'thumbUrl',
+  'thumbFile',
   'thumbIsVideo',
   'postedAt',
   'reach',
@@ -108,6 +115,25 @@ export const RISING_POST_FIELDS = [
   'translation',
   /* The real narrative the post is part of (services/read story-tags.ts): For You's narrative tag. */
   'inStory',
+  /* The post this one quotes (services/project rising.ts `quote`), drawn inside the card. */
+  'quote',
+  /* When the post was found deleted from its source (services/project rising.ts `deletedAt`, 0131). */
+  'deletedAt',
+] as const;
+
+/** A quoted post inside a card (`RisingPost.quote`). */
+export const QUOTED_POST_FIELDS = [
+  'id',
+  'authorLabel',
+  'authorName',
+  'authorPictureUrl',
+  'authorPictureFile',
+  'permalink',
+  'excerpt',
+  'thumbUrl',
+  'thumbFile',
+  'thumbIsVideo',
+  'postedAt',
 ] as const;
 
 /** An older coin trading since a post (`RisingPost.runningOlder`): facts, and an address to open. */

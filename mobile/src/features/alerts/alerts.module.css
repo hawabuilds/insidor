@@ -1,7 +1,9 @@
 /*
  * The Feed tab, its Notifications and the Feed settings sheet: Trador's Feed, Notifications and
- * notification settings, measured from its Tailwind classes and written in Insidor's tokens (the
- * same purple, washes and shadows). Kept in one module because the three screens share the
+ * notification settings, measured from its Tailwind classes and written in Insidor's tokens. On
+ * the approved system (tokens.css), with solid purple kept where it says a state: the chosen tab's
+ * rule, an on switch, the unread dot and the bell's count. A chosen segment or chip is white on a
+ * lighter grey, never a purple wash; links, tags, faces and borders are white and grey. Kept in one module because the three screens share the
  * header, the faces and the rows. What breaks if changed carelessly: the sticky header must stay
  * opaque, or rows scroll visibly through the title.
  */
@@ -11,13 +13,17 @@
   padding: 0 var(--gutter) var(--tabbar-space);
 }
 
-/* Trador's StickyPageHeader: the safe area plus 26px, opaque, a soft shadow under it. */
+/* Trador's StickyPageHeader: opaque, a soft shadow under it. It sticks under the status bar
+   (`#root` keeps that room and body::before paints it), not at the very top with the inset as
+   padding: that added the inset twice before scrolling, so the Feed's title sat a whole status
+   bar lower than every other tab's. The title row inside is the shared one
+   (shared/ui/screen-header.module.css). */
 .sticky {
   position: sticky;
-  top: 0;
+  top: var(--safe-top);
   z-index: 20;
   margin: 0 calc(-1 * var(--gutter));
-  padding: calc(26px + var(--safe-top)) var(--gutter) 0;
+  padding: 0 var(--gutter);
   background: var(--bg);
   box-shadow: 0 8px 24px -20px rgb(0 0 0 / 68%);
 }
@@ -37,19 +43,6 @@
 /* Notifications' Back, flush with the page edge like every other Back; the title takes the middle. */
 .backButton {
   margin-left: -10px;
-  color: var(--text-1);
-}
-
-.titleGrow {
-  flex: 1;
-  min-width: 0;
-}
-
-.title {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
   color: var(--text-1);
 }
 
@@ -82,7 +75,7 @@
   border-radius: 9px;
   background: var(--brand);
   color: #fff;
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -149,9 +142,8 @@
 }
 
 .segment .segmentOn {
-  background: var(--input);
+  background: var(--tag-bg);
   color: var(--text-1);
-  box-shadow: var(--shadow-tab-active);
 }
 
 .list {
@@ -160,7 +152,7 @@
   list-style: none;
 }
 
-/* The row's face when it is not a coin or a rank: Trador's brand-wash circle. */
+/* The row's face when it is not a coin or a rank: a grey circle, the monogram's (Avatar.tsx). */
 .face {
   width: 40px;
   height: 40px;
@@ -168,8 +160,8 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: var(--brand-wash);
-  color: var(--brand);
+  background: var(--tag-bg);
+  color: var(--text-1);
   font-size: 15px;
   font-weight: 600;
 }
@@ -318,7 +310,8 @@
   background: var(--card);
 }
 
-/* Trador's Follow back on a follow row: a 36px brand pill, centred on the row, in a 44px tap area. */
+/* Follow back on a follow row: the approved profile mockup's solid purple pill with white 600 text,
+   36px, centred on the row, in a 44px tap area; once followed, Following as the outline pill. */
 .followBack {
   align-self: center;
   flex-shrink: 0;
@@ -335,15 +328,23 @@
   border-radius: 999px;
   background: var(--brand);
   color: #fff;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--type-body);
+  font-weight: 600;
 }
 
 .following {
   align-self: center;
   flex-shrink: 0;
-  font-size: 13px;
-  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--follow-line);
+  color: var(--text-1);
+  font-size: var(--type-body);
+  font-weight: 600;
 }
 
 /* Trador's LoadMore: a soft pill under the last row, 24px above and below. */
@@ -359,7 +360,7 @@
   border-radius: 999px;
   background: var(--overlay-wash);
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
   font-weight: 800;
 }
 
@@ -367,15 +368,13 @@
   color: var(--text-1);
 }
 
-/* Notifications: Trador's group headings and rows. */
+/* Notifications: group headings on the one type scale (section, 17 at 600) and Trador's rows. */
 .section {
   margin: 0;
-  padding: 20px 16px 4px;
-  font-size: 12px;
+  padding: 22px 16px 6px;
+  font-size: var(--type-section);
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-3);
+  color: var(--text-1);
 }
 
 .note {
@@ -417,7 +416,7 @@
 .roundButton {
   border-radius: 999px;
   background: var(--card);
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline);
 }
 
 .noteText {
@@ -498,7 +497,8 @@
   padding: 14px 16px;
   border-radius: var(--r-card);
   background: var(--card);
-  font-size: 14px;
+  border: 1px solid var(--card-line);
+  font-size: var(--type-body);
   line-height: 1.5;
 }
 
@@ -518,6 +518,7 @@
   padding: 4px 16px;
   border-radius: var(--r-card);
   background: var(--card);
+  border: 1px solid var(--card-line);
 }
 
 .setRow {
@@ -525,24 +526,20 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 0;
-}
-
-.setRow + .setRow,
-.set > div + div .setRow {
-  border-top: 1px solid var(--border-subtle);
+  /* Rows apart by space, no rule between them (the approved system). */
+  padding: 14px 0;
 }
 
 .setRow b {
   display: block;
-  font-size: 14.5px;
+  font-size: var(--type-body);
 }
 
 .setRow span {
   display: block;
   margin-top: 2px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.4;
 }
 
@@ -597,8 +594,9 @@
 }
 
 .chipOn {
-  background: rgb(153 69 255 / 20%);
+  background: var(--tag-bg);
   color: var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--tag-line);
 }
 
 .stepper {
@@ -663,9 +661,12 @@
 .link {
   display: block;
   padding: 0 0 12px;
-  color: var(--brand);
-  font-size: 14px;
-  font-weight: 700;
+  color: var(--link);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--text-4);
+  text-underline-offset: 3px;
 }
 
 /* The notifications ask after sign-in (PushAsk.tsx), in the shared sheet: one line of what is sent, then its two buttons full width. */
@@ -694,8 +695,8 @@
 .noteCard {
   display: block;
   padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
+  border: 1px solid var(--card-line);
+  border-radius: var(--r-card);
   background: var(--card);
   color: var(--text-1);
   text-decoration: none;
@@ -733,7 +734,7 @@
 
 .reasonIcon {
   display: inline-flex;
-  color: var(--brand);
+  color: var(--text-2);
 }
 
 .reasonText {
@@ -770,10 +771,19 @@
 
 .cardMeta {
   display: flex;
+  align-items: center;
   gap: 8px;
   margin: 4px 0 0;
   font-size: 13px;
   color: var(--text-3);
+}
+
+/* The poster's picture and @handle, one line. */
+.cardWho {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .cardUp {
@@ -787,7 +797,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  font-size: 11px;
+  font-size: var(--type-caption);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-3);
@@ -804,10 +814,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  /* Apart from the post above by space, as a For You card's coin line is. */
   margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 
 .cardCoinLabel {

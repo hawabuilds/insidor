@@ -54,6 +54,15 @@ export const DEFAULT_CHOICE: Choice = { sort: FOR_YOU_DEFAULT.sort, span: FOR_YO
 /** The pill's words, the card's own. */
 export const NO_COIN_PILL = 'No coin yet';
 
+/**
+ * The card's "See N coins", left of Create: null when none were made after its oldest post or the
+ * server did not count (the button is then not drawn, never "See 0 coins").
+ */
+export function seeCoinsText(n: number | null): string | null {
+  if (n === null || n <= 0) return null;
+  return n === 1 ? 'See 1 coin' : `See ${n} coins`;
+}
+
 /** The server's list for the choice (GET /narratives/:view/all?sort=…). */
 export function listOf(c: Choice): NarrativeListSort {
   if (c.sort === 'new') return 'new';
@@ -90,6 +99,25 @@ export function hourGainText(s: Story): string | null {
   const g = s.inWindow?.get(1)?.viewsGained;
   const amount = g !== undefined ? (g.known ? g.amount : null) : s.viewsGained1h !== null && s.viewsGained1h.known ? s.viewsGained1h.amount : null;
   return amount === null ? null : `${amount >= 0 ? '+' : ''}${compact(amount)}`;
+}
+
+/** The window Trending lists a story by its viral posts in (the server's `narrative.trend.listWindowHours`), said "today". */
+const VIRAL_WINDOW_HOURS = 24;
+
+/**
+ * "Posts over 40K views from 8 accounts today": the accounts whose post went up in the last 24 hours
+ * and has at least the views the server names, added up over `stories` (one card, or every meme war
+ * under the umbrella) — the fact Trending lists them by (policy.v162). Null when no story says, or none.
+ */
+export function viralLine(stories: readonly Story[]): string | null {
+  const said = stories.flatMap((s) => {
+    const w = s.inWindow?.get(VIRAL_WINDOW_HOURS);
+    return w === undefined || w.viralAccounts === null || w.viralMinViews === null ? [] : [{ n: w.viralAccounts, bar: w.viralMinViews }];
+  });
+  const n = said.reduce((sum, x) => sum + x.n, 0);
+  const bar = said[0]?.bar ?? null;
+  if (n <= 0 || bar === null) return null;
+  return `Posts over ${compact(bar)} views from ${n} account${n === 1 ? '' : 's'} today`;
 }
 
 /** The card's line under the title: its post count, its age since we found it, "28m old", and Dead. Facts only. */

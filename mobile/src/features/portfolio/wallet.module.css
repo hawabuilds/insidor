@@ -1,3 +1,10 @@
+/* The wallet's own screens around the Portfolio tab: the signed-out door, the wallet switcher, the
+   linked Wallets list and Import. Separate from portfolio.module.css because these are screens of
+   their own, not the tab's body. Drawn on the approved system (tokens.css): one 56px purple main
+   button per screen (.linkButton) with its second choice as words under it (.quietButton), tags in
+   white and grey, the chosen wallet white on a lighter grey. Making .quietButton a filled shape again puts two
+   buttons side by side and loses which one is the main action. */
+
 .screen {
   display: grid;
   min-height: 70vh;
@@ -8,7 +15,7 @@
 .note {
   max-width: 32ch;
   color: var(--text-3);
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 1.5;
   text-align: center;
 }
@@ -47,13 +54,15 @@
 }
 
 .walletOn {
-  background: rgb(153 69 255 / 20%);
+  background: var(--tag-bg);
   color: var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--tag-line);
 }
 
 /* The Wallets and Import screens. */
+/* No top padding: Back and the title are the shared title row (shared/ui/screen-header.module.css). */
 .page {
-  padding: 12px var(--gutter) var(--tabbar-space);
+  padding: 0 var(--gutter) var(--tabbar-space);
 }
 
 .back {
@@ -65,17 +74,11 @@
   color: var(--text-1);
 }
 
-.title {
-  margin: 6px 0 8px;
-  font-size: 28px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-}
 
 .lead {
   margin: 0 0 14px;
   color: var(--text-2);
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 1.5;
 }
 
@@ -85,7 +88,8 @@
   gap: 2px 8px;
   margin-bottom: 8px;
   padding: 12px 14px;
-  border-radius: 14px;
+  border: 1px solid var(--card-line);
+  border-radius: var(--r-card);
   background: var(--card);
 }
 
@@ -93,13 +97,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 
 .walletCard span {
   color: var(--text-2);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
 }
 
 .walletCard a {
@@ -114,13 +118,14 @@
   padding: 2px 6px;
   border-radius: 999px;
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--type-caption);
   font-weight: 700;
 }
 
+/* A tag, so white on the chosen grey: green is a price going up and nothing else. */
 .active {
-  background: var(--up-wash);
-  color: var(--up) !important;
+  background: var(--tag-bg);
+  color: var(--text-1) !important;
 }
 
 .viewOnly {
@@ -128,23 +133,25 @@
   color: var(--text-3) !important;
 }
 
+/* The screen's main button: the approved 56px, 17px corners, 700 at 17px. */
 .linkButton {
   width: 100%;
-  height: 48px;
+  height: var(--button-h);
   margin-top: 8px;
-  border-radius: 24px;
+  border-radius: var(--r-button);
   background: var(--brand);
   color: #fff;
-  font-size: 15px;
-  font-weight: 800;
+  font-size: var(--button-size);
+  font-weight: 700;
 }
 
+/* Its second choice: words, not a button shape. */
 .quietButton {
-  height: 48px;
+  height: var(--tap);
   padding: 0 18px;
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .steps {
@@ -161,7 +168,7 @@
   border-radius: 14px;
   border: 1px solid rgb(239 69 74 / 35%);
   background: var(--down-wash);
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 
 .warning b {
@@ -184,7 +191,7 @@
   background: var(--input);
   color: var(--text-1);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 
 .keyRow {
@@ -207,6 +214,6 @@
 .signedOut p {
   margin: 8px 0 14px;
   color: var(--text-3);
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 1.5;
 }

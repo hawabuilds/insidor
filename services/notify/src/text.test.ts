@@ -202,6 +202,13 @@ test('the disk alerts say the size against the inferred disk; the bill says its 
   });
 });
 
+test('the judge cost alert says the hour\'s cost a call against the median, from the ledger', () => {
+  assert.deepEqual(alertText('outage', { what: 'judge-cost', perCallUsd: 0.0096, medianUsd: 0.0013, ratio: 7.3, factor: 2, calls: 119, usd: 1.14, windowMinutes: 60, baselineDays: 7 }), {
+    title: 'The judge costs 7.3× its usual per call',
+    body: '$0.0096 a call over the last 60 minutes (119 calls, $1.14), against a median of $0.0013 over the 7 days before. A call that got no reply is booked at its estimate.',
+  });
+});
+
 test('★ the notification design in its own words (2026-10-18)', () => {
   assert.deepEqual(alertText('starred_speed', { title: 'Pancake the cat', newPosts: 6, viewsGained: 2_100_000 }), { title: 'Pancake the cat is taking off', body: '6 new posts, +2.1M views in the last hour' });
   assert.deepEqual(alertText('blowing_up', { what: 'post', author: '@rawsalerts', excerpt: 'Goliath at Six Flags closed', views: 1_200_000, gain: 240_000, gainMinutes: 30, noCoin: true }), { title: 'Rising fast, no coin yet', body: '@rawsalerts: Goliath at Six Flags closed 1.2M views, +240K in 30m' });
@@ -212,4 +219,52 @@ test('★ the notification design in its own words (2026-10-18)', () => {
   assert.equal(alertText('holding_down', { symbol: 'GOL', downPercent: 52.4, positionUsd: 48 }).title, '$GOL is down 52% since you bought');
   assert.deepEqual(alertText('creator_buyers', { symbol: 'PAN', buyers: 1 }), { title: '$PAN has its first buyer', body: 'A wallet bought the coin you made.' });
   assert.equal(alertText('starred_big_account', { author: '@elonmusk', title: 'Pancake', followers: 220_000_000, excerpt: 'lol' }).body, '220M followers: lol');
+});
+
+test('★ a saved post\'s two pushes (2026-10-24): launched from it, then the one running if another', () => {
+  assert.deepEqual(alertText('watched_first_coin', { saved: 'launched', symbol: 'KURIBO', excerpt: 'インスタ最高の瞬間', author: '@AOYAN_xD', mcUsd: null }), { title: '$KURIBO launched from a post you saved', body: '"インスタ最高の瞬間" (@AOYAN_xD).' });
+  assert.deepEqual(alertText('watched_first_coin', { saved: 'running', symbol: 'KURIBO', excerpt: 'インスタ最高の瞬間', author: '@AOYAN_xD', mcUsd: 206_800 }), { title: '$KURIBO is the one running for a post you saved', body: '"インスタ最高の瞬間" (@AOYAN_xD). $206.8K MC.' });
+});
+
+test('★ the one push says the coin, the post and its cap, and nothing of why', () => {
+  assert.deepEqual(alertText('coin_launched', { symbol: 'FALCON', excerpt: 'Falcon 9 lands on the drone ship again tonight, the tenth time', author: '@SpaceX', mcUsd: 48_200 }), {
+    title: '$FALCON launched for a post you may have seen',
+    body: '"Falcon 9 lands on the drone ship again tonight…" (@SpaceX). $48.2K MC.',
+  });
+  assert.deepEqual(alertText('coin_launched', { symbol: '$KIM', author: '@rawsalerts', mcUsd: null }), { title: '$KIM launched for a post you may have seen', body: 'A post by @rawsalerts.' }, 'no words, no cap: left out, never a zero');
+  assert.deepEqual(alertText('coin_launched', {}), { title: '$COIN launched for a post you may have seen', body: 'A post on For You.' });
+});
+
+test('★ the runner hand-over: "A new coin from @X\'s post is running", facts only', () => {
+  assert.deepEqual(alertText('coin_launched', { runner: true, symbol: 'baldcat', excerpt: 'this cat doesnt even know how stupid it looks', author: '@catposter', mcUsd: 45_000 }), {
+    title: "A new coin from @catposter's post is running: $baldcat, $45K cap",
+    body: '"this cat doesnt even know how stupid it looks".',
+  });
+  assert.deepEqual(alertText('coin_launched', { runner: true, symbol: 'RUN', mcUsd: null }), { title: 'A new coin from a post on For You is running: $RUN', body: 'A post on For You.' }, 'no cap: left out, never a zero');
+});
+
+test('★ the early pick: "$TICKER from @X\'s post: $14K cap, 9 min old, 5× the other coins", facts only', () => {
+  const facts = { what: 'early-pick', symbol: 'baldcat', excerpt: 'this cat doesnt even know how stupid it looks', author: '@queasy_f_bby', mcUsd: 14_275, ageMs: 528_000, rivals: 4, multiple: 9.49 };
+  assert.deepEqual(alertText('outage', facts), {
+    title: "$baldcat from @queasy_f_bby's post: $14.3K cap, 9 min old, 9× the other coins",
+    body: '"this cat doesnt even know how stupid it looks".',
+  });
+  assert.deepEqual(alertText('coin_launched', { ...facts, what: undefined, early: true }), alertText('outage', facts), 'widened to everyone, the same words');
+  assert.equal(alertText('outage', { ...facts, multiple: null }).title, "$baldcat from @queasy_f_bby's post: $14.3K cap, 9 min old, the other 4 coins flat");
+  assert.equal(alertText('outage', { ...facts, rivals: 0, multiple: null, author: null, mcUsd: null }).title, '$baldcat from a post on For You: 9 min old, the only coin for it', 'no cap: left out, never a zero');
+});
+
+test('★ a launch from the post that started a narrative says so, in place of the normal first line, with the same body', () => {
+  assert.deepEqual(alertText('coin_launched', { symbol: 'DOGZILLA', started: 'Dogzilla', excerpt: 'Dogzilla is coming for the city', author: '@trpost', mcUsd: 21_000 }), {
+    title: '$DOGZILLA launched from the post that started Dogzilla',
+    body: '"Dogzilla is coming for the city" (@trpost). $21K MC.',
+  });
+  assert.equal(
+    alertText('coin_launched', { symbol: 'VEG', started: 'Vegeta is Algerian and the whole of France is arguing about it tonight' }).title,
+    '$VEG launched from the post that started Vegeta is Algerian and the whole of…',
+    'a long title is cut on a word',
+  );
+  for (const started of [undefined, null, '', '   ', 42]) {
+    assert.equal(alertText('coin_launched', { symbol: 'KIM', started }).title, '$KIM launched for a post you may have seen', `no title (${String(started)}): the normal wording`);
+  }
 });

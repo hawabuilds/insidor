@@ -29,9 +29,11 @@ import { pendingRendered, value } from '../../shared/format/rendered.ts';
 import { hrefFor } from '../../shared/route.ts';
 import { useCoinCap } from '../../shared/useCoinCap.ts';
 import { useToast } from '../../shared/ui/ComingSoon.tsx';
-import { ChevronIcon, CopyIcon, ExternalIcon } from '../../shared/ui/icons.tsx';
+import { CheckIcon, ChevronIcon, CopyIcon, ExternalIcon } from '../../shared/ui/icons.tsx';
+import { useCopied } from '../../shared/useCopied.ts';
 import { Thumb } from '../../shared/ui/Thumb.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
+import { pairChip, type PairRead } from './pair-view.ts';
 import { servedCap, type TokenFacts } from './token-facts.ts';
 import styles from './info.module.css';
 
@@ -59,8 +61,10 @@ export function standing(market: CoinMarket | null, venue: 'curve' | 'pool' | nu
 const dated = (at: number): string =>
   new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export function InfoPanel({ facts, market, about, tradable, now, insidor = null }: {
+export function InfoPanel({ facts, market, about, tradable, now, insidor = null, pair = 'unread' }: {
   facts: TokenFacts;
+  /** The chart's pool (pair-view.ts): what the coin is priced in, and its depth when read. */
+  pair?: PairRead;
   market: CoinMarket | null;
   /** Null while it loads or when it could not be read: its numbers are then dashes. */
   about: CoinAbout | null;
@@ -72,7 +76,9 @@ export function InfoPanel({ facts, market, about, tradable, now, insidor = null 
 }) {
   const toast = useToast();
   const unread: Measured = { known: false, pending: about === null ? 'not_read_yet' : 'not_reported' };
-  const liquidity = facts.liquidityUsd?.known === true ? facts.liquidityUsd : (about?.liquidityUsd ?? unread);
+  const liquidity = pair !== 'unread' && pair !== null && pair.liquidityUsd.known ? pair.liquidityUsd : facts.liquidityUsd?.known === true ? facts.liquidityUsd : (about?.liquidityUsd ?? unread);
+  const chip = pairChip(pair);
+  const pricedIn = chip.kind === 'token' ? chip.ticker : chip.kind === 'sol' ? 'SOL' : null;
   const volume = about?.volume24hUsd ?? unread;
   const served = servedCap(facts, about);
   const cap = useCoinCap(facts.address, served.known || about !== null ? served : unread, false, facts.price);
@@ -82,33 +88,29 @@ export function InfoPanel({ facts, market, about, tradable, now, insidor = null 
   const launched = about?.launchedAt.known === true ? about.launchedAt : facts.launchedAt;
   const ticker = facts.ticker ?? '—';
 
+  const { copied, copy: copyText } = useCopied();
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(facts.address);
-      toast('Address copied');
-    } catch {
-      toast('Could not copy', facts.address);
-    }
+    if (!(await copyText(facts.address))) toast('Could not copy', facts.address);
   };
 
   return (
     <div className={styles['info']}>
       <dl className={styles['stats']}>
-        <Stat label="Liquidity"><Value r={formatUsd(liquidity)} /></Stat>
-        <Stat label="24h volume"><Value r={formatUsd(volume)} /></Stat>
-        <Stat label="Market cap"><Value r={formatUsd(cap)} /></Stat>
-        <Stat label="Price"><Value r={formatPrice(price)} /></Stat>
+        <Stat label="Liquidity"><Value r={formatUsd(liquidity)} num /></Stat>
+        <Stat label="24h volume"><Value r={formatUsd(volume)} num /></Stat>
+        <Stat label="Market cap"><Value r={formatUsd(cap)} num /></Stat>
+        <Stat label="Price"><Value r={formatPrice(price)} num /></Stat>
         <Stat label="Holders"><Value r={formatCount(about?.holders ?? unread)} /></Stat>
-        <Stat label="Priced in">SOL</Stat>
+        <Stat label="Priced in">{pricedIn ?? <Value r={pendingRendered('not_read_yet')} />}</Stat>
         <Stat label="Vol / liq">{turnover === null ? <Value r={pendingRendered('not_reported')} /> : <Value r={turnover} />}</Stat>
         <Stat label="24h change" tone={change.direction}>
           {change.direction === 'up' ? '▲ ' : change.direction === 'down' ? '▼ ' : ''}
-          <Value r={change.text} />
+          <Value r={change.text} num />
         </Stat>
       </dl>
 
       <div className={styles['rows']}>
-        <Row label="Pair"><b>{ticker} / SOL</b></Row>
+        <Row label="Pair">{pricedIn === null ? <Value r={pendingRendered('not_read_yet')} /> : <b>{ticker} / {pricedIn}</b>}</Row>
         <Row label="Launchpad">
           <a className={styles['strong']} href={`https://pump.fun/coin/${facts.address}`} target="_blank" rel="noopener noreferrer">
             {facts.venueLabel} <ExternalIcon size={13} />
@@ -119,9 +121,9 @@ export function InfoPanel({ facts, market, about, tradable, now, insidor = null 
           {tradable === null ? <span className={styles['faint']}>Not measured</span> : tradable ? <b>Yes</b> : <span className={styles['faint']}>Not right now</span>}
         </Row>
         <Row label="Contract">
-          <span className={styles['mint']}>
+          <span className={`${styles['mint']} ${copied ? styles['copied'] : ''}`}>
             <span className={styles['mono']}>{facts.address.slice(0, 6)}…{facts.address.slice(-4)}</span>
-            <button type="button" onClick={() => void copy()} aria-label="Copy contract address"><CopyIcon size={13} /></button>
+            <button type="button" onClick={() => void copy()} aria-label={copied ? 'Address copied' : 'Copy contract address'}>{copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}</button>
             <a href={`https://solscan.io/token/${facts.address}`} target="_blank" rel="noopener noreferrer" aria-label="View on the explorer"><ExternalIcon size={13} /></a>
           </span>
         </Row>

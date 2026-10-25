@@ -123,3 +123,70 @@ test('the profile text is profile_bio.description with its links written out; no
   assert.equal(toAuthor({ id: '1', author: { id: '9', userName: 'a' } }, AT)?.bio, null);
   assert.equal(toAuthor({ id: '1', author: { id: '9', userName: 'a', description: '' } }, AT)?.bio, '');
 });
+
+test("the posts a post's own links name are read from the expanded links; none said is absent, not empty", () => {
+  const item = toItem(
+    {
+      id: '2112602660662878351',
+      text: 'I FOUND THE NEW BRAINROT CHARACTER https://t.co/a https://t.co/b',
+      author: { id: '1' },
+      entities: {
+        urls: [
+          { url: 'https://t.co/a', expanded_url: 'https://tiktok.com/@someone/video/1' },
+          { url: 'https://t.co/b', expanded_url: 'https://x.com/literallymecats/status/2111886889406148793' },
+          { url: 'https://t.co/c', expanded_url: 'https://twitter.com/literallymecats/status/2111886889406148793?s=20' },
+          { url: 'https://t.co/d', expanded_url: 'https://x.com/me/status/2112602660662878351/video/1' },
+        ],
+      },
+    },
+    AT,
+  );
+  assert.deepEqual(item.refersTo, ['x:2111886889406148793']);
+  assert.deepEqual(toItem(PLAIN, AT).refersTo, []);
+  assert.equal(toItem(DEGRADED, AT).refersTo, undefined);
+});
+
+/* The vendor nests the quoted post whole inside a quote post. Shaped on the owner's example
+   (2026-10-24): a quote with no picture of its own, whose quoted post carries the meme. */
+const QUOTE_WITH_POST: unknown = {
+  id: '2113365660697084315',
+  text: 'Turned him into a exotic bengal cat',
+  createdAt: 'Thu Oct 22 20:23:32 +0000 2026',
+  lang: 'en',
+  author: { id: '615938424', userName: 'ApplaudAhhJones' },
+  entities: {},
+  quoted_tweet: {
+    id: '2113297675160613289',
+    text: 'my cat after the groomer https://t.co/abc123',
+    createdAt: 'Thu Oct 22 15:53:21 +0000 2026',
+    lang: 'en',
+    viewCount: 5_000_000,
+    author: { id: '777', userName: '@catowner', name: 'Cat Owner', profilePicture: 'https://pbs.twimg.com/profile_images/1/me_normal.jpg' },
+    extendedEntities: { media: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/media/cat.jpg', sizes: { large: { w: 900, h: 1200 } } }] },
+    quoted_tweet: { id: '1', text: 'a third level', author: { id: '2' } },
+  },
+};
+
+test('★ the quoted post the payload carries is kept with the quote, at no extra read', () => {
+  const q = toItem(QUOTE_WITH_POST, AT);
+  assert.equal(q.reproductionOf, 'x:2113297675160613289');
+  const r = q.reproducedPost;
+  assert.ok(r !== undefined, 'the inline post is read');
+  assert.equal(r.itemId, 'x:2113297675160613289', 'keyed as a search would key it, so the two meet');
+  assert.equal(r.authorKey, 'x:777');
+  assert.equal(r.authorHandle, 'catowner', 'the sigil is stripped once, as for any account');
+  assert.equal(r.authorName, 'Cat Owner');
+  assert.equal(r.authorPictureUri, 'https://pbs.twimg.com/profile_images/1/me_400x400.jpg');
+  assert.equal(r.text, 'my cat after the groomer https://t.co/abc123');
+  assert.deepEqual(r.media.map((m) => m.uri), ['https://pbs.twimg.com/media/cat.jpg']);
+  assert.equal(r.postedAt, Date.parse('2026-10-22T15:53:21Z'));
+  assert.equal(r.readAt, AT);
+  assert.equal('reproducedPost' in r, false, "one level only: the quoted post's own quote is dropped");
+});
+
+test('a quote whose payload names only the id, an empty post or no account carries no quoted post', () => {
+  assert.equal(toItem(QUOTE, AT).reproducedPost, undefined);
+  const base = QUOTE_WITH_POST as Record<string, unknown>;
+  assert.equal(toItem({ ...base, quoted_tweet: { id: '9', text: '', author: { id: '8' } } }, AT).reproducedPost, undefined);
+  assert.equal(toItem({ ...base, quoted_tweet: { id: '9', text: 'words' } }, AT).reproducedPost, undefined);
+});

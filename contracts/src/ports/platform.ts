@@ -69,6 +69,15 @@ export interface Capabilities {
    * rather than sending a filter that would be silently dropped and billed as an unfiltered search.
    */
   readonly narrowedSearch?: { readonly filter: boolean; readonly reproductionsOf: boolean };
+  /**
+   * ★ WHAT AN ID LEFT OUT OF AN ANSWERED RE-READ MEANS, declared because only the adapter knows.
+   * True: the source answered the call and left the post out because it shows that post to nobody
+   * any more — deleted, or its account made private or suspended. Never because a read failed: a
+   * failed read throws and leaves nothing out. Absent or false: a left-out id may also be a read
+   * this source (or its backup route) did not make, so nothing may be concluded from it, and the
+   * runner records nothing (services/runner work/gone-posts.ts).
+   */
+  readonly leftOutIsGone?: boolean;
 }
 
 export interface DiscoveryQuery {
@@ -80,6 +89,13 @@ export interface DiscoveryQuery {
    * one (the short-video source's watch list, `feed.watchWordsPerAsk`). Absent means `term` alone.
    */
   readonly terms?: readonly string[];
+  /**
+   * A keyword ask whose words must ALL be in a post, in any order and not side by side (the meme-war
+   * phrases, policy.v175 `narrative.fight.native.phrases`): the source renders its AND of words, not
+   * the exact phrase a `term` with a space is. `term` carries them joined by a space, for the logs.
+   * Absent: `term` alone. A source that cannot AND words must refuse the ask, never drop words.
+   */
+  readonly allWords?: readonly string[];
   readonly sinceMs: Millis | null;
   /**
    * ★ THE ANTI-CONTAMINATION CUTOFF. Nothing published at or after this instant may
@@ -260,6 +276,14 @@ export interface PlatformAdapter {
    * it, and a pasted link is the one place we hold it before the post is stored.
    */
   parseLink?(url: string): { readonly kind: 'post'; readonly sourceItemId: string; readonly handle?: string } | { readonly kind: 'account' } | null;
+
+  /**
+   * The link a person opens for one post: `parseLink`'s inverse, for a post we know by id and not by
+   * a pasted link (the original a coin's promotion quotes, recorded as the coin's post). `handle` is
+   * the account's, bare, when known. Null when this source cannot address a post without what is
+   * missing. Optional; a source without it is simply never recorded that way.
+   */
+  postLink?(sourceItemId: string, handle: string | null): string | null;
 
   /** When a post was made, from its id alone. Null when this source's ids carry no time. */
   postTimeFromId?(sourceItemId: string): Millis | null;

@@ -10,6 +10,8 @@ export interface PersonRef {
   readonly handle: string | null;
   readonly name: string | null;
   readonly pictureUrl: string | null;
+  /** Their own uploaded picture, a file in the faces folder, tried before `pictureUrl`; absent from an older service. */
+  readonly pictureFile?: string | null;
   readonly rank: RankId;
 }
 
@@ -31,6 +33,12 @@ export interface ProfileCard extends Omit<PersonRef, 'rank'> {
   readonly isMe: boolean;
   /** "Show my trades to followers": theirs to see only, so null on anyone else's profile. */
   readonly tradesPublic?: boolean | null;
+  /** Their uploaded banner, a file in the faces folder; null or absent draws the default pattern. */
+  readonly bannerFile?: string | null;
+  /** Their X account's handle, for the X button; null or absent when there is none. */
+  readonly xHandle?: string | null;
+  /** People you follow who follow them: how many, and up to three. Null on your own profile or signed out; absent from an older service. */
+  readonly mutuals?: { readonly count: number; readonly people: readonly Omit<PersonRef, 'rank'>[] } | null;
 }
 
 export interface Comment {
@@ -73,6 +81,8 @@ export interface Alert {
   readonly season: number | null;
   /** The face for the row: the person's or the poster's picture (https); null or absent when there is none. */
   readonly picture?: string | null;
+  /** A row about a post: our stored copy of its poster's picture, by file name, tried before `picture`. */
+  readonly pictureFile?: string | null;
   /** The coin the alert is about, by address, for its logo; null or absent when it is about no coin. */
   readonly coin?: string | null;
   /** A follow's follower, and whether you already follow them back; null or absent on other rows. */
@@ -89,7 +99,7 @@ export interface Alert {
   readonly story?: { readonly title: string; readonly newPosts: number | null; readonly viewsGained: number | null; readonly starred: boolean } | null;
 }
 
-export type AlertSwitch = 'follows' | 'replies' | 'useful' | 'holdings' | 'watchlist' | 'graduations' | 'rising' | 'narratives' | 'coins' | 'fypCoins' | 'proven' | 'storyCoins' | 'watchedPosts' | 'starredFirstCoin' | 'blowingUp' | 'starredSpeed' | 'bigAccounts' | 'createdCoins';
+export type AlertSwitch = 'follows' | 'replies' | 'useful' | 'holdings' | 'watchlist' | 'graduations' | 'rising' | 'narratives' | 'coins' | 'fypCoins' | 'proven' | 'storyCoins' | 'watchedPosts' | 'starredFirstCoin' | 'blowingUp' | 'starredSpeed' | 'bigAccounts' | 'createdCoins' | 'launches';
 export interface AlertPrefs {
   readonly muted: boolean;
   readonly on: Readonly<Record<AlertSwitch, boolean>>;

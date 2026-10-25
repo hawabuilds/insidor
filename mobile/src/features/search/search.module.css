@@ -1,23 +1,18 @@
+/* No top padding: the title row is the shared one (shared/ui/screen-header.module.css). */
 .screen {
-  padding: 18px 0 var(--tabbar-space);
-}
-
-.title {
-  margin: 8px var(--gutter) 16px;
-  font-size: 28px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  padding: 0 0 var(--tabbar-space);
 }
 
 .input {
   display: block;
   box-sizing: border-box;
   width: calc(100% - 2 * var(--gutter));
-  margin: 0 var(--gutter) 12px;
-  padding: 13px 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-control);
-  background: var(--input);
+  /* 16px under the title's own box, as before the shared row (whose box ends 7px below it). */
+  margin: 9px var(--gutter) 12px;
+  padding: 15px 18px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-button);
+  background: var(--card);
   color: var(--text-1);
   font: inherit;
   font-size: 16px;
@@ -25,13 +20,14 @@
 
 .input:focus {
   outline: none;
-  border-color: var(--brand);
+  /* Focus is the approved input's lighter edge, not purple: purple is the main action only. */
+  border-color: var(--tag-line);
 }
 
 .hint {
   margin: 14px var(--gutter);
   color: var(--text-3);
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 1.5;
 }
 
@@ -50,13 +46,12 @@
   margin-right: var(--gutter);
 }
 
+/* A section heading on the one type scale (tokens.css): 17 at 600, white. */
 .section {
-  margin: 22px var(--gutter) 8px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-3);
+  margin: 24px var(--gutter) 10px;
+  font-size: var(--type-section);
+  font-weight: 600;
+  color: var(--text-1);
 }
 
 .sectionRow .section {
@@ -66,10 +61,11 @@
 .order {
   display: flex;
   gap: 4px;
-  margin-top: 14px;
+  margin-top: 18px;
 }
 
 .order button {
+  min-height: 32px;
   padding: 5px 10px;
   border: 0;
   border-radius: var(--r-pill);
@@ -90,7 +86,8 @@
   align-items: center;
   gap: 12px;
   margin: 0 var(--gutter) 8px;
-  padding: 10px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--card-line);
   border-radius: var(--r-card);
   background: var(--card);
   color: inherit;
@@ -115,7 +112,7 @@
 .excerpt {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 1.4;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -127,17 +124,18 @@
   flex-wrap: wrap;
   gap: 4px 12px;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .meta b {
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
+/* "Live" is a state, not a number going up, so it is white rather than green (tokens.css rule 1). */
 .live {
-  color: var(--up);
-  font-weight: 700;
+  color: var(--text-1);
+  font-weight: 600;
 }
 
 .coinTop {
@@ -156,7 +154,7 @@
 }
 
 .bonded {
-  color: var(--brand-300);
+  color: var(--text-1);
   font-weight: 700;
 }
 
@@ -165,20 +163,22 @@
   margin-top: 2px;
   padding: 3px 8px;
   border-radius: 8px;
-  background: var(--brand-wash);
-  color: var(--brand-200);
-  font-size: 11.5px;
+  background: var(--tag-bg);
+  color: var(--text-2);
+  font-size: var(--type-caption);
   font-weight: 700;
 }
 
 .cap {
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 700;
   white-space: nowrap;
 }
 
 .origin {
-  color: var(--brand-400);
-  font-weight: 700;
-  text-decoration: none;
+  color: var(--link);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--text-4);
+  text-underline-offset: 2px;
 }

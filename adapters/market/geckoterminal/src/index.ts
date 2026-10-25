@@ -25,10 +25,13 @@ import type { CoinSearch, CoinSearchHit } from '@insidor/contracts/ports/coin-se
 
 import { aggregate, primaryPool, readCandles, readPools, readTrades, readVolumeCandles, type Candle, type Pool, type Trade, type VolumeCandle } from './read.ts';
 import { readSearch, SEARCH_PAGE } from './search.ts';
+import { readNewLaunches, type NewLaunch } from './new-pools.ts';
 
-export { aggregate, primaryPool, readCandles, readPools, readTrades, readVolumeCandles } from './read.ts';
+export { aggregate, ownSide, pairedWith, primaryPool, readCandles, readPools, readTrades, readVolumeCandles } from './read.ts';
 export { readSearch, SEARCH_PAGE } from './search.ts';
-export type { Candle, Pool, Trade, VolumeCandle } from './read.ts';
+export { NEW_POOLS_PAGE, readNewLaunches } from './new-pools.ts';
+export type { NewLaunch, PairedToken } from './new-pools.ts';
+export type { Candle, Pool, PoolToken, Trade, VolumeCandle } from './read.ts';
 
 export const VENDOR = 'geckoterminal';
 /** Trador's six views, plus six hours, which the search and the history pilot read a coin's peak from. */
@@ -47,6 +50,11 @@ const CANDLES: Record<Timeframe, { readonly unit: 'minute' | 'hour' | 'day'; rea
   '1D': { unit: 'day', aggregate: 1, mergeMs: null, keepMs: 600_000 },
 };
 const POOL_KEEP_MS = 120_000;
+/**
+ * Asked with every pool list, in the same one request: each pool's two tokens and its dex by name,
+ * so the token page can say what the coin is paired with and where, at no extra call.
+ */
+const POOL_INCLUDE = 'base_token,quote_token,dex';
 const TRADES_KEEP_MS = 12_000;
 /** The vendor's ceiling, as Trador asks: the chart pans left through all of it without another call. */
 const CANDLE_LIMIT = 1_000;
@@ -98,6 +106,13 @@ export interface MarketData extends CoinSearch {
    * bound on the coins trading there, never the count of them.
    */
   launchpadPools(venue: 'curve' | 'pool', page: number): Promise<readonly CoinSearchHit[]>;
+  /**
+   * One page of the chain's newest pools, kept to launches on the launchpad's curve, newest
+   * first, each named from its token, with the token it is paired against when that is not SOL.
+   * Not kept: a listing read for what is new must be new.
+   * Pages run 1..`LISTING_PAGES`; past that the vendor has nothing older to give.
+   */
+  newLaunches(page: number): Promise<readonly NewLaunch[]>;
   /**
    * The coin's candles in its primary pool, with their dollar volume, ending before `untilMs`:
    * at most `limit` buckets of `bucketMinutes`. What the runner measures an older coin's trading
@@ -180,8 +195,13 @@ export function geckoterminal(config: GeckoConfig): MarketData {
       return readSearch(await get(`/networks/solana/dexes/${LISTING_DEX[venue]}/pools?page=${page}&sort=h24_volume_usd_desc`));
     },
 
+    async newLaunches(page) {
+      if (!Number.isInteger(page) || page < 1 || page > LISTING_PAGES) throw new RangeError(`page must be 1..${LISTING_PAGES}`);
+      return readNewLaunches(await get(`/networks/solana/new_pools?page=${page}&include=base_token,quote_token`));
+    },
+
     async history(mint, untilMs, bucketMinutes, limit) {
-      const pool = await cached(`pool:${mint}`, POOL_KEEP_MS, async () => primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1`))));
+      const pool = await cached(`pool:${mint}`, POOL_KEEP_MS, async () => primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1&include=${POOL_INCLUDE}`))));
       if (pool === null) return { pool: null, candles: [] };
       const until = Math.floor(untilMs / 1_000);
       const raw = await get(`/networks/solana/pools/${pool.address}/ohlcv/minute?aggregate=${bucketMinutes}&limit=${Math.min(limit, CANDLE_LIMIT)}&before_timestamp=${until}&token=${mint}&currency=usd`);
@@ -189,7 +209,7 @@ export function geckoterminal(config: GeckoConfig): MarketData {
     },
 
     async coin(mint, timeframe) {
-      const pool = await cached(`pool:${mint}`, POOL_KEEP_MS, async () => primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1`))));
+      const pool = await cached(`pool:${mint}`, POOL_KEEP_MS, async () => primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1&include=${POOL_INCLUDE}`))));
       if (pool === null) return { pool: null, candles: [], trades: [] };
       const spec = CANDLES[timeframe];
       const part = <T>(read: Promise<T>): Promise<T | null> => read.catch(() => null);

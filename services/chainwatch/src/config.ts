@@ -86,6 +86,31 @@ export interface ChainwatchConfig {
 
   readonly backoffBaseMs: number;
   readonly backoffMaxMs: number;
+  /**
+   * The chain RPC the launch listing asks for a listed coin's own name, ticker and metadata link
+   * (one read per pass). OPTIONAL, unlike everything above: null means the trade feed's keyed
+   * endpoint (HELIUS_API_KEY), built in wiring.ts, and with no key either the chain is not read —
+   * never the chain's public endpoint. It is a read that changes no number this service
+   * claims — when it fails, a listed coin is still added, only without its link — and making it
+   * required would stop an already-deployed watcher from booting until someone set it.
+   */
+  readonly listingRpcUrl: string | null;
+  /**
+   * The key for the chain socket and RPC the trade feed uses (trade-watch.ts). OPTIONAL, like
+   * `listingRpcUrl`: null turns the trade feed off and every watched coin stays unmeasured, which
+   * the one-coin rule reads as "judge on market readings". Named HELIUS_API_KEY rather than for what
+   * it is, unlike every other variable here, because it is the same key the owner's tools already
+   * read under that name; wiring.ts is the one place that knows whose it is. Never logged.
+   */
+  readonly tradeFeedKey: string | null;
+  /**
+   * The market data key the launch listing reads its pages with (COINGECKO_API_KEY, its plan from
+   * COINGECKO_API_PLAN: `demo`, otherwise the paid host — the same two variables the runner and
+   * the read service take). OPTIONAL: null reads the keyless listing, which the host's shared
+   * address gets refused on. With a key every page is billed against the plan the other services
+   * share, so the listing's pages are capped by the day in policy. Never logged.
+   */
+  readonly listingMarketKey: { readonly plan: 'pro' | 'demo'; readonly key: string } | null;
 
   readonly heartbeat: HeartbeatConfig;
 }
@@ -100,6 +125,7 @@ export class ConfigError extends Error {
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
+
 
 function reader(env: Env, problems: string[]) {
   return {
@@ -169,6 +195,12 @@ export function loadChainwatchConfig(env: Env): ChainwatchConfig {
 
   const backoffBaseMs = r.int('BACKOFF_BASE_MS', 100, 60_000);
   const backoffMaxMs = r.int('BACKOFF_MAX_MS', 1_000, 3_600_000);
+  const listingRpcUrl = (env['LISTING_RPC_URL'] ?? '').trim() || null;
+  const tradeFeedKey = (env['HELIUS_API_KEY'] ?? '').trim() || null;
+  if (tradeFeedKey !== null && !/^[A-Za-z0-9-]+$/.test(tradeFeedKey)) problems.push('HELIUS_API_KEY must be a bare key (letters, digits, dashes)');
+  if (listingRpcUrl !== null && !/^https:\/\//.test(listingRpcUrl)) problems.push('LISTING_RPC_URL must be an https URL');
+  const marketKey = (env['COINGECKO_API_KEY'] ?? '').trim();
+  const listingMarketKey = marketKey === '' ? null : { plan: (env['COINGECKO_API_PLAN'] ?? '').trim() === 'demo' ? ('demo' as const) : ('pro' as const), key: marketKey };
 
   const mode = r.choice('HEARTBEAT', ['off', 'on'] as const);
   let heartbeat: HeartbeatConfig = { kind: 'off' };
@@ -234,6 +266,9 @@ export function loadChainwatchConfig(env: Env): ChainwatchConfig {
     observationLagS,
     backoffBaseMs,
     backoffMaxMs,
+    listingRpcUrl,
+    tradeFeedKey,
+    listingMarketKey,
     heartbeat,
   };
 }

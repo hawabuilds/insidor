@@ -284,6 +284,8 @@ test("★ 'unrecorded' is written by the backfill and by nothing else in the rep
      those directories is still caught. */
   const allowed = new Set([
     join(repo, 'store', 'migrations', '0013_asset_origin.sql'),
+    /* Re-states the CHECK whole to add 'paired_token'; it writes no row. */
+    join(repo, 'store', 'migrations', '0122_paired_token_origin.sql'),
     join(repo, 'contracts', 'src', 'asset.ts'),
     join(repo, 'store', 'src', 'migrations.test.ts'),
   ]);
@@ -343,7 +345,8 @@ test('the schema and the vocabulary agree on every closed list', () => {
   assert.deepEqual([...checkedValues(read('0010_market.sql'), 'market_cap_basis')].sort(), [
     ...MARKET_CAP_BASES,
   ].sort());
-  assert.deepEqual([...checkedValues(read('0013_asset_origin.sql'), 'origin')].sort(), [
+  /* 0122 replaced 0013's CHECK when 'paired_token' was added, so 0122 holds the list. */
+  assert.deepEqual([...checkedValues(read('0122_paired_token_origin.sql'), 'origin')].sort(), [
     ...ASSET_ORIGINS,
   ].sort());
   /* The story's own origin, which is a SHORTER list than the asset's and must stay one: the
@@ -418,6 +421,12 @@ test('the schema and the vocabulary agree on every closed list', () => {
       `${column} has drifted from MARKET_ABSENCE_REASONS`,
     );
   }
+  /* The fifth, the last hour's (0127), checked against the same list for the same reason. */
+  assert.deepEqual(
+    [...checkedValues(read('0127_market_last_hour.sql'), 'last_hour_absent')].sort(),
+    [...MARKET_ABSENCE_REASONS].sort(),
+    'last_hour_absent has drifted from MARKET_ABSENCE_REASONS',
+  );
 });
 
 test('★ the judgement record is append-only, and the app role is not granted it', () => {
@@ -452,4 +461,16 @@ test('★ a spend row records WHEN THE CALL HAPPENED, never when the row landed'
     false,
     '`at` must have no default: the caller has to say when the call happened',
   );
+});
+
+test('★ the post-vector tables hold any width, the picture tables keep theirs, and nothing is rewritten', () => {
+  /* 0137: the second post space is 1,536 wide. Dropping the width is a catalog edit; a `using`
+     clause or a new width (vector(1536)) would read and rewrite every row under an exclusive lock. */
+  const sql = stripComments(read('0137_post_vector_any_width.sql'));
+  for (const table of ['post_embedding', 'label_embedding', 'name_example_embedding']) {
+    assert.match(sql, new RegExp(`alter table internal\\.${table} alter column embedding type vector;`));
+  }
+  assert.equal(/\busing\b|vector\(\d+\)/.test(sql), false, 'no cast and no new width');
+  assert.equal(/image_embedding|coined_picture/.test(sql), false, 'the picture space does not change');
+  assert.match(sql, /set local lock_timeout/);
 });

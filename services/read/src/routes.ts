@@ -25,15 +25,20 @@
 
 import { coinAbout, type AboutDeps } from './coin-about.ts';
 import { coinMarket, type MarketDeps } from './market.ts';
-import { FEED_PAGE_FEEDS, FEED_PAGE_SIZE, FEED_PAGE_SQL, FOR_YOU_PAGE_SQL, FOR_YOU_START_SQL, feedPage, parseCursor, startCursor } from './feed-page.ts';
+import { FEED_PAGE_FEEDS, FEED_PAGE_SIZE, FEED_PAGE_SQL, FOR_YOU_PAGE_SQL, FOR_YOU_START_SQL, feedPage, forYouKeptFrom, parseCursor, startCursor } from './feed-page.ts';
 import { createNarrativeLists, parseNarrativeList } from './narrative-sorts.ts';
 import { createSorts, parseSort } from './post-sorts.ts';
+import { createRunningCoins } from './running-coins.ts';
+import { pictureFiles, pictureLinks, withFile, withPictureFiles } from './post-pics.ts';
+import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { withStoryTags } from './story-tags.ts';
 import { withTranslations } from './translations.ts';
 import { errorText, type Logger } from './log.ts';
 import type { PostSheet } from './post-sheet.ts';
 import type { Search } from './search.ts';
+import type { TradeCard } from './trade-card.ts';
 import type { WalletRoute } from './wallet.ts';
+import { readWarCoin } from './war-coin.ts';
 import {
   BOARD_ROWS_SQL,
   BOARD_VIEW_SQL,
@@ -45,6 +50,7 @@ import {
   PAIR_VIEW_SQL,
   SOURCE_VIEW_SQL,
   NARRATIVES_SQL,
+  FIGHT_NARRATIVES_SQL,
   PERMANENT_NARRATIVES_SQL,
   STORY_ALIAS_SQL,
   STORY_ALIAS_ID_SQL,
@@ -70,12 +76,16 @@ export interface Deps {
   readonly search?: Search;
   /** The Portfolio tab (wallet.ts). Absent: /wallet/:address is a 404. */
   readonly wallet?: WalletRoute;
+  /** The flex card's facts for one sell (trade-card.ts). Absent: /sell/:signature/card is a 404. */
+  readonly tradeCard?: TradeCard;
   /** The phone's post sheet (post-sheet.ts) and narrative sheet (story-sheet.ts). Absent: /post/:id/sheet and /story/:id/sheet are 404s. */
   readonly postSheet?: PostSheet;
   /** For You's Trending and Most viewed (post-sorts.ts), kept per projector run. Absent: worked out on every request. */
   readonly sorts?: ReturnType<typeof createSorts>;
   /** The Narratives tab's lists (narrative-sorts.ts), ranked once per board tick. Absent: ranked on every request. */
   readonly narrativeLists?: ReturnType<typeof createNarrativeLists>;
+  /** The running coins strip (running-coins.ts), kept `runningCoins.keepMs`. Absent: read on every request. */
+  readonly runningCoins?: ReturnType<typeof createRunningCoins>;
 }
 
 /*
@@ -225,7 +235,8 @@ async function narratives(viewId: string, deps: Deps): Promise<Reply> {
   const [views, rows] = await Promise.all([deps.db.query(BOARD_VIEW_SQL, [viewId]), deps.db.query(NARRATIVES_SQL, [viewId])]);
   const view = views[0];
   if (view === undefined) return NOT_FOUND;
-  return json(200, { tick: tickNumber(view['tick']), stories: rows.map(payloadOf), provenance: columnOf(view, 'provenance') });
+  /* Each narrative's picture and its posts' with our copy named (post-pics.ts, 0119). */
+  return json(200, { tick: tickNumber(view['tick']), stories: await withPictureFiles(deps.db, rows.map(payloadOf)), provenance: columnOf(view, 'provenance') });
 }
 
 /**
@@ -239,12 +250,12 @@ async function narratives(viewId: string, deps: Deps): Promise<Reply> {
 async function story(storyId: string, deps: Deps): Promise<Reply> {
   const found = await deps.db.query(STORY_SQL, [storyId]);
   const row = found[0];
-  if (row !== undefined) return json(200, payloadOf(row));
+  if (row !== undefined) return json(200, (await withPictureFiles(deps.db, [payloadOf(row)]))[0]);
   /* ★ A merged narrative's old link opens the one it was merged into (0106), never a 404. */
   const [ready] = await deps.db.query(PERMANENT_NARRATIVES_SQL, []);
   if (ready?.['ok'] !== true) return NOT_FOUND;
   const alias = (await deps.db.query(STORY_ALIAS_SQL, [storyId]))[0];
-  return alias === undefined ? NOT_FOUND : json(200, payloadOf(alias));
+  return alias === undefined ? NOT_FOUND : json(200, (await withPictureFiles(deps.db, [payloadOf(alias)]))[0]);
 }
 
 /** The id whose page a narrative link opens: its own, or for a merged one the survivor's (0106). */
@@ -273,7 +284,22 @@ async function allNarratives(viewId: string, rawUrl: string, deps: Deps): Promis
   if (ready?.['ok'] !== true) return NOT_FOUND;
   const tick = tickNumber(view['tick']);
   const page = await (deps.narrativeLists ?? createNarrativeLists())(deps.db, tick, ask);
-  return json(200, { tick, stories: page.stories, provenance: columnOf(view, 'provenance'), next: page.next });
+  return json(200, { tick, stories: await withPictureFiles(deps.db, page.stories), provenance: columnOf(view, 'provenance'), next: page.next });
+}
+
+/**
+ * GET /narratives/:viewId/fights
+ *
+ * The narratives that are online meme wars between countries (the projector's `countries`), whole
+ * pages, most viewed first: what the tab's "Twitter World War" opens, one section per pair of
+ * countries drawn by the app. Same envelope and same 404 as /narratives/:viewId, plus `warCoin`: the
+ * one coin the owner chose for the whole war, or null (war-coin.ts).
+ */
+async function fightNarratives(viewId: string, deps: Deps): Promise<Reply> {
+  const [views, rows, warCoin] = await Promise.all([deps.db.query(BOARD_VIEW_SQL, [viewId]), deps.db.query(FIGHT_NARRATIVES_SQL, []), readWarCoin(deps.db, Date.now())]);
+  const view = views[0];
+  if (view === undefined) return NOT_FOUND;
+  return json(200, { tick: tickNumber(view['tick']), stories: await withPictureFiles(deps.db, rows.map(payloadOf)), provenance: columnOf(view, 'provenance'), warCoin });
 }
 
 /**
@@ -307,15 +333,17 @@ async function rising(feedId: string, deps: Deps): Promise<Reply> {
 }
 
 /**
- * A feed's cards with their English (translations.ts) and their narrative (story-tags.ts), the two
- * reads sent at once. Each leaves a card it adds nothing to as the same object, so the two answers
- * are put together card by card.
+ * A feed's cards with their English (translations.ts), their narrative (story-tags.ts), our copy
+ * of their picture (post-pics.ts) and the face of the account a card quotes (quote-faces.ts), the
+ * four reads sent at once. Each leaves a card it adds nothing
+ * to as the same object, so the answers are put together card by card.
  */
 async function withCardAdditions(db: Deps['db'], cards: readonly unknown[]): Promise<readonly unknown[]> {
-  const [translated, tagged] = await Promise.all([withTranslations(db, cards), withStoryTags(db, cards)]);
+  const [translated, tagged, files, faces] = await Promise.all([withTranslations(db, cards), withStoryTags(db, cards), pictureFiles(db, cards.flatMap(pictureLinks)), quoteFaces(db, cards)]);
   return translated.map((card, i) => {
     const tag = tagged[i];
-    return tag === cards[i] || typeof tag !== 'object' || tag === null ? card : { ...(card as Record<string, unknown>), inStory: (tag as Record<string, unknown>)['inStory'] };
+    const out = tag === cards[i] || typeof tag !== 'object' || tag === null ? card : { ...(card as Record<string, unknown>), inStory: (tag as Record<string, unknown>)['inStory'] };
+    return withQuoteFace(withFile(out, files), faces);
   });
 }
 
@@ -344,14 +372,15 @@ async function risingOlder(feedId: string, rawUrl: string, deps: Deps): Promise<
   const before = query.get('before');
   const cursor = parseCursor(before);
   if (cursor === null) return BAD_REQUEST;
+  const nowMs = Date.now();
   try {
     let rows: readonly Row[];
     if (feedId === 'fyp') {
       /* No cursor: the first page, under the phone's last card or else the frame's oldest. */
       const from = before === null || before === '' ? startCursor(await deps.db.query(FOR_YOU_START_SQL, [query.get('after') ?? ''])) : cursor;
-      rows = await deps.db.query(FOR_YOU_PAGE_SQL, [new Date(from.atMs).toISOString(), from.id, FEED_PAGE_SIZE]);
+      rows = await deps.db.query(FOR_YOU_PAGE_SQL, [new Date(from.atMs).toISOString(), from.id, FEED_PAGE_SIZE, forYouKeptFrom(nowMs)]);
     } else rows = await deps.db.query(FEED_PAGE_SQL, [feedId, new Date(cursor.atMs).toISOString(), cursor.id, FEED_PAGE_SIZE]);
-    const page = feedPage(rows, Date.now());
+    const page = feedPage(rows, nowMs);
     return json(200, { ...page, posts: await withCardAdditions(deps.db, page.posts) });
   } catch (e) {
     if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '42P01') return NOT_FOUND;
@@ -491,6 +520,16 @@ async function sources(viewId: string, deps: Deps): Promise<Reply> {
 }
 
 /**
+ * A coin route's reply; when it does not know the coin, the coin is looked up by its address once
+ * (search.ts `open`) and the route asked again. Null: no source lists it either.
+ */
+async function orOpened<T>(assetKey: string, deps: Deps, answer: () => Promise<T | null>): Promise<T | null> {
+  const first = await answer();
+  if (first !== null || deps.search === undefined) return first;
+  return (await deps.search.open(assetKey)) ? answer() : null;
+}
+
+/**
  * The whole router.
  *
  * Every throw below this line — a driver error, a broken projection, a permission
@@ -519,15 +558,23 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
       const tf = new URLSearchParams(rawUrl.split('?')[1] ?? '').get('tf');
       const search = deps.search;
       const recent = search === undefined ? {} : { recent: (address: string) => search.recent(address) !== null };
-      return (await coinMarket(param, tf, { ...deps.market, ...recent, db: deps.db, log: deps.log })) ?? NOT_FOUND;
+      const market = deps.market;
+      return (await orOpened(param, deps, () => coinMarket(param, tf, { ...market, ...recent, db: deps.db, log: deps.log }))) ?? NOT_FOUND;
     }
 
     if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'about' && deps.about !== undefined) {
       const search = deps.search;
       const recent = search === undefined ? {} : { recent: (address: string) => search.recent(address) !== null };
-      return (await coinAbout(param, { ...deps.about, ...recent, db: deps.db, log: deps.log })) ?? NOT_FOUND;
+      const about = deps.about;
+      return (await orOpened(param, deps, () => coinAbout(param, { ...about, ...recent, db: deps.db, log: deps.log }))) ?? NOT_FOUND;
     }
 
+    if (deps.tradeCard !== undefined && segments.length === 3 && head === 'sell' && param !== undefined && segments[2] === 'card') {
+      return await deps.tradeCard.card(param, client);
+    }
+    if (deps.wallet !== undefined && segments.length === 3 && head === 'wallet' && param !== undefined && segments[2] === 'catches') {
+      return await deps.wallet.catches(param, client);
+    }
     if (deps.wallet !== undefined && segments.length === 3 && head === 'wallet' && param !== undefined && segments[2] === 'history') {
       return await deps.wallet.history(param, new URLSearchParams(rawUrl.split('?')[1] ?? '').get('range'), client);
     }
@@ -549,7 +596,10 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
 
     if (deps.search !== undefined) {
       if (segments.length === 1 && head === 'search') return await deps.search.search(new URLSearchParams(rawUrl.split('?')[1] ?? '').get('q'), client);
-      if (segments.length === 2 && head === 'coin' && param !== undefined) return (await deps.search.facts(param)) ?? NOT_FOUND;
+      if (segments.length === 2 && head === 'coin' && param !== undefined) {
+        const search = deps.search;
+        return (await orOpened(param, deps, () => search.facts(param))) ?? NOT_FOUND;
+      }
       if (segments.length === 2 && head === 'ticker' && param !== undefined) return await deps.search.ticker(param, client);
       /* An unsure feed post's same-named coins: what "See 3 coins" opens (same-name.ts). */
       if (segments.length === 3 && head === 'post' && param !== undefined && segments[2] === 'coins') return await deps.search.postCoins(param, client);
@@ -570,6 +620,11 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
 
     /* Every narrative, dead ones included, a page at a time: the tab's All time list. */
     if (segments.length === 3 && head === 'narratives' && param !== undefined && segments[2] === 'all') return await allNarratives(param, rawUrl, deps);
+    /* The online meme wars between countries: the tab's umbrella. */
+    if (segments.length === 3 && head === 'narratives' && param !== undefined && segments[2] === 'fights') return await fightNarratives(param, deps);
+
+    /* The running coins strip on For You and the Narratives tab (running-coins.ts). */
+    if (segments.length === 2 && head === 'running' && param === 'coins') return json(200, await (deps.runningCoins ?? createRunningCoins())(deps.db));
 
     if (segments.length === 2 && param !== undefined) {
       if (head === 'board') return await board(param, deps);

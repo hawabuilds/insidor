@@ -47,14 +47,14 @@ const row = (itemId: string, extra: Partial<NarrativePostRow> = {}): NarrativePo
 
 const unit = (angle: number) => Float32Array.from([Math.cos(angle), Math.sin(angle)]);
 
-function setup(rows: readonly NarrativePostRow[], vectors: Record<string, Float32Array>, mode: 'live' | 'dry' = 'live', calls: readonly NarrativeCallRow[] = [], older: readonly NarrativePostRow[] = [], open: () => readonly StoredNarrative[] = () => [], policy = DEFAULT_POLICY) {
+function setup(rows: readonly NarrativePostRow[], vectors: Record<string, Float32Array>, mode: 'live' | 'dry' = 'live', calls: readonly NarrativeCallRow[] = [], older: readonly NarrativePostRow[] = [], open: () => readonly StoredNarrative[] = () => [], policy = DEFAULT_POLICY, more: Record<string, unknown> = {}) {
   const saved: NarrativePass[] = [];
   const reads: string[][] = [];
   const titles: [string, string][] = [];
   const titler: TitlePort = {
     id: 't', model: 'm',
     async title(subjects) {
-      return { value: subjects.map((s) => ({ kind: 'titled' as const, ref: s.ref, title: 'GTA 6 Trailer Two' })), spend: { vendor: 'v', endpoint: 'narrative-title', unit: 'per-call', units: 1, usd: 0.0001, at: NOW } } as never;
+      return { value: subjects.map((s) => ({ kind: 'titled' as const, ref: s.ref, title: 'GTA 6 Trailer Two', fight: s.ref === 'n-war' ? ['China', 'Turkey'] : [] })), spend: { vendor: 'v', endpoint: 'narrative-title', unit: 'per-call', units: 1, usd: 0.0001, at: NOW } } as never;
     },
   };
   const repo = {
@@ -70,6 +70,7 @@ function setup(rows: readonly NarrativePostRow[], vectors: Record<string, Float3
     byIds: async (ids: readonly string[]) => open().filter((n) => ids.includes(n.id)),
     setTitle: async (id: string, title: string) => void titles.push([id, title]),
     storedGood: async () => older,
+    ...more,
   };
   const grouper = narrativeGrouper({
     repo, save: async (p) => (saved.push(p), true), block: async () => ({ cutoff: null, chosenOn: null }), titler, embed: null, keepVectors: async () => false,
@@ -198,6 +199,39 @@ test('★ only the owner merges: his "Merge with…" moves one narrative into th
   assert.deepEqual(s.saved[0]?.retired, [{ id: 'n-one', into: 'n-two', by: 'owner' }]);
 });
 
+test('★ the owner\'s title stands: a narrative he renamed is never sent to the titler, however much it grows', async () => {
+  const stored: StoredNarrative[] = [
+    { id: 'n-mine', members: ['a'], anchor: 'a', shown: true, firstShownAtMs: NOW, postsChangedAtMs: NOW, title: 'Twitter World War', titlePosts: 1, titleModel: 'owner', newestPostAtMs: NOW, early: [] },
+    { id: 'n-model', members: ['x'], anchor: 'x', shown: true, firstShownAtMs: NOW, postsChangedAtMs: NOW, title: 'Old Title', titlePosts: 1, titleModel: 'm', newestPostAtMs: NOW, early: [] },
+  ];
+  const rename: NarrativeCallRow = { id: 11, atMs: NOW - 1, narrativeId: 'n-mine', verdict: 'rename', otherId: null, coin: null, members: ['a'], otherMembers: [] };
+  const other = { body: 'A new cat cafe opened downtown with twenty rescue cats', proposedName: 'Cat Cafe' };
+  const v = { a: unit(0), b: unit(0), c: unit(0), x: unit(1.5), y: unit(1.5), z: unit(1.5) };
+  const s = setup([row('a'), row('b'), row('c'), row('x', other), row('y', other), row('z', other)], v, 'live', [rename], [], () => stored);
+  await s.grouper.pass();
+  assert.deepEqual(s.saved[0]?.narratives.map((n) => [n.id, [...(n.added ?? [])].sort()]).sort(), [['n-mine', ['b', 'c']], ['n-model', ['y', 'z']]], 'both grew threefold');
+  assert.deepEqual(s.titles.map(([id]) => id), ['n-model'], 'only the model\'s title is asked again');
+});
+
+test('★ the owner\'s "Add a post": the post is moved into his narrative, pinned there for the regroup, and written once', async () => {
+  const war: StoredNarrative = { id: 'n-war', members: ['a', 'b'], anchor: 'a', shown: true, firstShownAtMs: NOW, postsChangedAtMs: NOW, title: 'War', titlePosts: 2, newestPostAtMs: NOW, early: [] };
+  const cat: StoredNarrative = { id: 'n-cat', members: ['x', 'y'], anchor: 'x', shown: true, firstShownAtMs: NOW, postsChangedAtMs: NOW, title: 'Cat', titlePosts: 2, newestPostAtMs: NOW, early: [] };
+  const add: NarrativeCallRow = { id: 12, atMs: NOW - 1, narrativeId: 'n-war', verdict: 'add_post', otherId: 'x', coin: null, members: ['a', 'b'], otherMembers: [] };
+  const other = { body: 'A new cat cafe opened downtown with twenty rescue cats', proposedName: 'Cat Cafe' };
+  const v = { a: unit(0), b: unit(0), x: unit(1.5), y: unit(1.5), z: unit(1.5), far: unit(0) };
+  let stored = [war, cat];
+  const s = setup([row('a'), row('b'), row('x', other), row('y', other), row('z', other)], v, 'live', [add], [], () => stored);
+  await s.grouper.pass();
+  assert.deepEqual(s.saved[0]?.added, [{ itemId: 'x', into: 'n-war' }]);
+  assert.ok(!(s.saved[0]?.narratives ?? []).some((n) => n.added?.includes('x')), 'x is pinned to n-war: no group takes it anywhere else');
+
+  /* As the write left it: x in n-war. Nothing to write again, and a post never in the window (a queued one) waits the same way. */
+  stored = [{ ...war, members: ['a', 'b', 'x'] }, { ...cat, members: ['y'] }];
+  const again = setup([row('a'), row('b'), row('x', other), row('y', other)], v, 'live', [add, { ...add, id: 13, otherId: 'queued' }], [], () => stored);
+  await again.grouper.pass();
+  assert.deepEqual(again.saved[0]?.added, [{ itemId: 'queued', into: 'n-war' }], 'x is there; the queued post is offered until the store has it');
+});
+
 test('★ the owner\'s split: the posts he picked are a new narrative this pass, shown and titled, and it is done once', async () => {
   const before: StoredNarrative[] = [
     { id: 'n-a', members: ['a', 'b', 'c', 'd'], anchor: 'a', shown: true, firstShownAtMs: NOW, postsChangedAtMs: NOW, title: 'All', titlePosts: 4, newestPostAtMs: NOW, early: [] },
@@ -252,4 +286,165 @@ test('switched off, nothing is early', async () => {
   const r = await grouper.pass();
   assert.deepEqual(saved[0]?.narratives[0]?.early, []);
   assert.equal(r.early, 0);
+});
+
+test('★ the meme-war answer rides on the title call, and a live narrative never asked (an owner-renamed one too) is asked for it alone', async () => {
+  const fights: [string, readonly string[]][] = [];
+  const war: StoredNarrative = { id: 'n-war', members: ['w1', 'w2'], anchor: 'w1', shown: true, firstShownAtMs: NOW - DAY, postsChangedAtMs: NOW - DAY, title: 'His Title', titlePosts: 2, titleModel: 'owner', fight: null, newestPostAtMs: NOW - DAY, early: [] };
+  const more = {
+    fightUnasked: async (sinceMs: number, limit: number) => (assert.equal(sinceMs, NOW - DEFAULT_POLICY.narrative.fight.activeMs), assert.equal(limit, DEFAULT_POLICY.narrative.fight.perPass), [war]),
+    standingRows: async (ids: readonly string[]) => ids.map((id) => row(id, { body: 'Chinese and Turkish users roast each other over Patrick Star' })),
+    setFight: async (id: string, countries: readonly string[]) => void fights.push([id, countries]),
+  };
+  const s = setup([row('a'), row('b')], { a: unit(0), b: unit(0) }, 'live', [], [], () => [], DEFAULT_POLICY, more);
+  await s.grouper.pass();
+  const made = s.saved[0]?.narratives[0]?.id ?? '';
+  assert.deepEqual(s.titles, [[made, 'GTA 6 Trailer Two']], 'only the new narrative is titled: his title stands');
+  assert.deepEqual(fights.sort(), [[made, []], ['n-war', ['China', 'Turkey']]], 'both answers are kept: the new one is not a war, his is');
+});
+
+const warPost = (itemId: string, lang: string, body: string, reach: number, authorKey = `a:${itemId}`) => ({ itemId, authorKey, lang, body, atMs: NOW - 3_600_000, reach });
+
+test('★ a post naming the other country in its own language joins the live war, judged no or not; the owner\'s "Not a meme" and an English post do not', async () => {
+  const war: StoredNarrative = { id: 'n-war', members: ['w1', 'w2', 'w3'], anchor: 'w1', shown: true, firstShownAtMs: NOW - DAY, postsChangedAtMs: NOW - DAY, title: 'Turkey and China Meme War', titlePosts: 3, fight: ['China', 'Turkey'], fightModel: 'm', newestPostAtMs: NOW - DAY, early: [] };
+  const more = {
+    fightPosts: async () => [warPost('zh1', 'zh', '我们不吃土耳其人，请不要误会。', 340_862), warPost('tr1', 'tr', 'Binlerce yıllık kadim Çin kültürü', 776_905), warPost('tr-hid', 'tr', 'Çinliler tw kullanıyor', 500_000), warPost('en1', 'en', 'Turkey and China at war', 900_000)],
+    standingRows: async (ids: readonly string[]) => ids.map((id) => row(id, { coinable: false, confidence: 0.9, ownerCall: id === 'tr-hid' ? 'not' : null, body: 'a post' })),
+    fights: async () => [war],
+  };
+  const s = setup([row('a'), row('b')], { a: unit(0), b: unit(0) }, 'live', [], [], () => [], DEFAULT_POLICY, more);
+  const r = await s.grouper.pass();
+  const entry = s.saved[0]?.narratives.find((x) => x.id === 'n-war');
+  assert.deepEqual([...(entry?.added ?? [])].sort(), ['tr1', 'zh1']);
+  assert.equal(entry?.shown, true);
+  assert.equal(r.joinedFight, 2);
+  assert.deepEqual(s.saved[0]?.fights, []);
+});
+
+test('★ the catch-up: an older war post joins as early, an English post alike to the war joins, a narrative of its own folds in; one the owner called on is left alone', async () => {
+  const war: StoredNarrative = { id: 'n-war', members: ['w1', 'w2', 'w3'], anchor: 'w1', shown: true, firstShownAtMs: NOW - DAY, postsChangedAtMs: NOW - DAY, title: 'French and Japanese users trade memes', titlePosts: 3, fight: ['France', 'Japan'], fightModel: 'm', newestPostAtMs: NOW - 3_600_000, early: [] };
+  const solo: StoredNarrative = { id: 'n-solo', members: ['solo'], anchor: 'solo', shown: true, firstShownAtMs: NOW - DAY, postsChangedAtMs: NOW - DAY, title: null, titlePosts: null, fight: null, newestPostAtMs: NOW - DAY, early: [] };
+  const owned: StoredNarrative = { ...solo, id: 'n-owned', members: ['owned'], anchor: 'owned' };
+  const old = { ...warPost('vegeta', 'fr', 'Les japonais quand tu leurs dit que végéta est algérien', 164_530), atMs: NOW - 1.5 * DAY };
+  const caught = [
+    { ...old, narrativeId: null },
+    { ...warPost('beef', 'en', 'this french vs japanese twitter beef is the funniest thing', 155_511), narrativeId: null },
+    { ...warPost('solo', 'fr', 'Le japonais qui plante une graine', 78_872), narrativeId: 'n-solo' },
+    { ...warPost('owned', 'fr', 'Les touristes japonais', 316_567), narrativeId: 'n-owned' },
+  ];
+  const asked: unknown[][] = [];
+  const more = {
+    fightPosts: async () => [],
+    fightWarPosts: async (...args: unknown[]) => (asked.push(args), caught),
+    fightRowsOf: async (ids: readonly string[]) => caught.filter((c) => ids.includes(c.itemId)),
+    ownStarts: async () => new Map([['n-war', NOW - DAY]]),
+    standingRows: async (ids: readonly string[]) => ids.map((id) => row(id, { coinable: false, confidence: 0.9, body: 'a post' })),
+    fights: async () => [war],
+  };
+  const right: NarrativeCallRow = { id: 7, atMs: NOW - 1, narrativeId: 'n-owned', verdict: 'right', otherId: null, coin: null, members: ['owned'], otherMembers: [] };
+  const s = setup([row('a'), row('b')], { a: unit(0), b: unit(0), w1: unit(0), beef: unit(0.1) }, 'live', [right], [], () => [war, solo, owned], DEFAULT_POLICY, more);
+  const r = await s.grouper.pass();
+  const entry = s.saved[0]?.narratives.find((x) => x.id === 'n-war');
+  assert.deepEqual(entry?.added, ['beef']);
+  assert.deepEqual(entry?.early, ['vegeta']);
+  assert.deepEqual(s.saved[0]?.retired.filter((x) => x.by === 'meme_war'), [{ id: 'n-solo', into: 'n-war', by: 'meme_war' }]);
+  assert.equal(r.joinedFight, 3);
+  /* Read back to two days before the war's own first post, with the war's own words. */
+  assert.equal(asked[0]?.[0], NOW - 3 * DAY);
+  /* Not again inside the catch-up's interval. */
+  await s.grouper.pass();
+  assert.equal(asked.length, 1);
+});
+
+test('★ the catch-up: a Japanese quote of a French war post joins it; the owner\'s "Not a meme" and a waiting seed\'s quotes do not', async () => {
+  const war: StoredNarrative = { id: 'n-war', members: ['w1', 'w2', 'w3'], anchor: 'w1', shown: true, firstShownAtMs: NOW - DAY, postsChangedAtMs: NOW - DAY, title: 'French and Japanese users trade memes', titlePosts: 3, fight: ['France', 'Japan'], fightModel: 'm', newestPostAtMs: NOW - 3_600_000, early: [] };
+  const seed: StoredNarrative = { ...war, id: 'n-seed', members: ['s1'], anchor: 's1', shown: false, fight: ['China', 'Japan'], fightModel: 'native-names' };
+  const own = [warPost('w1', 'fr', 'Les japonais ils sont au courant que végéta est algérien ?', 14_880_528), warPost('w2', 'fr', 'Le japonais qui remercie son patron', 288_592), warPost('w3', 'fr', 'Les touristes japonais', 316_567)];
+  const quotes = [
+    { ...warPost('ja1', 'ja', 'ベジータがアルジェリア人ではない最大の証拠がコチラ', 4_946_842), narrativeId: null, refersTo: ['w1'] },
+    { ...warPost('ja-not', 'ja', 'これは草', 120_000), narrativeId: null, refersTo: ['w2'] },
+    { ...warPost('ja-seed', 'ja', 'これは草', 120_000), narrativeId: null, refersTo: ['s1'] },
+  ];
+  const asked: unknown[][] = [];
+  const more = {
+    fightPosts: async () => [],
+    fightWarPosts: async () => [],
+    fightQuotes: async (...args: unknown[]) => (asked.push(args), quotes.filter((q) => (args[1] as readonly string[]).some((t) => q.refersTo.includes(t)))),
+    fightRowsOf: async (ids: readonly string[]) => own.filter((c) => ids.includes(c.itemId)),
+    ownStarts: async () => new Map([['n-war', NOW - DAY]]),
+    standingRows: async (ids: readonly string[]) => ids.map((id) => row(id, { coinable: false, confidence: 0.9, ownerCall: id === 'ja-not' ? 'not' : null, body: 'a post' })),
+    fights: async () => [war, seed],
+  };
+  const s = setup([row('a'), row('b')], { a: unit(0), b: unit(0) }, 'live', [], [], () => [war, seed], DEFAULT_POLICY, more);
+  const r = await s.grouper.pass();
+  const entry = s.saved[0]?.narratives.find((x) => x.id === 'n-war');
+  assert.deepEqual(entry?.added, ['ja1']);
+  assert.equal(r.joinedFight, 1);
+  assert.deepEqual(asked[0]?.[1], ['w1', 'w2', 'w3'], 'only a named war\'s posts are quoted targets, never a seed\'s');
+  assert.deepEqual(asked[0]?.[2], Object.keys(DEFAULT_POLICY.narrative.fight.native.home));
+});
+
+test('★ a pair no war holds seeds a narrative off the board; the titler naming both countries shows it', async () => {
+  const shownNow: string[] = [];
+  const seed: StoredNarrative = { id: 'n-war', members: ['w1', 'w2', 'w3'], anchor: 'w1', shown: false, firstShownAtMs: null, postsChangedAtMs: NOW - DAY, title: null, titlePosts: null, fight: ['China', 'Turkey'], fightModel: 'native-names', newestPostAtMs: NOW - DAY, early: [] };
+  const more = {
+    fightPosts: async () => [warPost('fr1', 'fr', 'Les japonais quand tu leurs dit que végéta est algérien', 164_530), warPost('fr2', 'fr', 'Le japonais qui remercie son patron', 288_592), warPost('fr3', 'fr', 'Moi, vais bientôt m’installer au Japon', 127_991)],
+    standingRows: async (ids: readonly string[]) => ids.map((id) => row(id, { coinable: false, confidence: 0.9, body: 'a post' })),
+    fights: async () => [],
+    fightPending: async () => [seed],
+    showFight: async (id: string) => void shownNow.push(id),
+    setFight: async () => undefined,
+  };
+  const s = setup([row('a'), row('b')], { a: unit(0), b: unit(0) }, 'live', [], [], () => [], DEFAULT_POLICY, more);
+  const r = await s.grouper.pass();
+  assert.equal(r.seededFight, 1);
+  const made = s.saved[0]?.narratives.find((x) => x.id === 'n-fr1');
+  assert.deepEqual(made?.members, ['fr1', 'fr2', 'fr3']);
+  assert.equal(made?.shown, false, 'off the board until the titler says it is the war');
+  assert.deepEqual(s.saved[0]?.fights, [{ id: 'n-fr1', countries: ['France', 'Japan'], named: false }]);
+  assert.deepEqual(shownNow, ['n-war'], 'the waiting seed the titler named China and Turkey for is shown');
+  assert.ok(s.titles.some(([id]) => id === 'n-war'), 'and titled');
+});
+
+test('★ a seed of a war the owner named is shown at once, written as his answer; the stored-post read asks each views bar apart', async () => {
+  const reads: [readonly string[], number][] = [];
+  const more = {
+    fightPosts: async (_since: number, langs: readonly string[], minReach: number) => {
+      reads.push([langs, minReach]);
+      return langs.includes('ar') ? ['s1', 's2', 's3'].map((id) => warPost(id, 'ar', 'جمهور الأرجنتين', 200_000)) : [];
+    },
+    standingRows: async (ids: readonly string[]) => ids.map((id) => row(id, { coinable: false, confidence: 0.9, body: 'a post' })),
+    fights: async () => [],
+    setFight: async () => undefined,
+  };
+  const s = setup([row('a'), row('b')], { a: unit(0), b: unit(0) }, 'live', [], [], () => [], DEFAULT_POLICY, more);
+  const r = await s.grouper.pass();
+  assert.equal(r.seededFight, 1);
+  const made = s.saved[0]?.narratives.find((x) => x.id === 'n-s1');
+  assert.equal(made?.shown, true, 'the owner named Saudi Arabia vs Argentina: no wait for the titler');
+  assert.deepEqual(s.saved[0]?.fights, [{ id: 'n-s1', countries: ['Argentina', 'Saudi Arabia'], named: true }]);
+  assert.deepEqual(reads.map(([, bar]) => bar), [5_000, 40_000], 'Japanese at its own bar, the rest at minReach');
+  assert.deepEqual(reads[0]?.[0], ['ja']);
+});
+
+test('★ a seed the titler declined is asked again once grown, shown when it now names two countries; a seed declined now is marked declined', async () => {
+  const shownNow: string[] = [];
+  const fights: [string, readonly string[], string][] = [];
+  /* Declined at 3 posts, grown to 5: asked again, and the titler (above) names China and Turkey for n-war. */
+  const declined: StoredNarrative = { id: 'n-war', members: ['w1', 'w2', 'w3', 'w4', 'w5'], anchor: 'w1', shown: false, firstShownAtMs: null, postsChangedAtMs: NOW - DAY, title: 'Users Joke', titlePosts: 3, fight: [], fightModel: 'native-names:declined', newestPostAtMs: NOW - DAY, early: [] };
+  /* A fresh seed the titler answers with no countries: written as declined, not shown. */
+  const fresh: StoredNarrative = { id: 'n-other', members: ['o1', 'o2', 'o3'], anchor: 'o1', shown: false, firstShownAtMs: null, postsChangedAtMs: NOW - DAY, title: null, titlePosts: null, fight: ['France', 'Japan'], fightModel: 'native-names', newestPostAtMs: NOW - DAY, early: [] };
+  const more = {
+    fightPosts: async () => [],
+    standingRows: async (ids: readonly string[]) => ids.map((id) => row(id, { body: 'a post' })),
+    fights: async () => [],
+    fightPending: async () => [declined, fresh],
+    showFight: async (id: string) => void shownNow.push(id),
+    setFight: async (id: string, countries: readonly string[], model: string) => void fights.push([id, countries, model]),
+  };
+  const s = setup([row('a'), row('b')], { a: unit(0), b: unit(0) }, 'live', [], [], () => [], DEFAULT_POLICY, more);
+  await s.grouper.pass();
+  assert.deepEqual(shownNow, ['n-war']);
+  assert.deepEqual(fights.find(([id]) => id === 'n-other'), ['n-other', [], 'native-names:declined']);
+  assert.equal(fights.find(([id]) => id === 'n-war')?.[2], 'm', 'a yes is written as the titler\'s own answer');
 });

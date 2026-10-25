@@ -25,17 +25,21 @@ import { dexscreenerProfiles, dexscreenerQuotes, dexscreenerSearch, type CoinPro
 import { unclaimedCreatorFees } from '@insidor/venue-solana-pumpfun/curve-trade.ts';
 import { geckoterminal } from '@insidor/market-geckoterminal';
 import { geckoterminalHolders, keyHeaders } from '@insidor/market-geckoterminal/holders.ts';
+import { geckoterminalTokenPrices } from '@insidor/market-geckoterminal/prices.ts';
 import { chainClient, curveProgressOf } from '@insidor/venue-solana-pumpfun';
 
 import { loadReadConfig } from './config.ts';
 import { BOARD_CHANNEL, createNotifier, type ListenSocket } from './listen.ts';
+import { SOL } from './holding-prices.ts';
 import { createLogger, errorText } from './log.ts';
 import { createPostSheet } from './post-sheet.ts';
 import { createPrepared, type PreparedAnswers } from './prepared.ts';
 import { handle } from './routes.ts';
 import { createNarrativeLists } from './narrative-sorts.ts';
 import { createSorts } from './post-sorts.ts';
-import { createSearch } from './search.ts';
+import { createRunningCoins } from './running-coins.ts';
+import { coinHitFromQuote, createSearch } from './search.ts';
+import { createTradeCard } from './trade-card.ts';
 import { createWallet } from './wallet.ts';
 import { createReadServer } from './server.ts';
 import { createBoardStream } from './stream.ts';
@@ -217,17 +221,30 @@ async function main(): Promise<void> {
           },
   };
 
+  const lookupQuotes = dexscreenerQuotes({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS });
   /* The Search tab: our own rows plus two market data sources, searched live (search.ts). */
   const search = createSearch({
     ...deps,
     policy: DEFAULT_POLICY.search,
     sources: [
-      { name: 'dexscreener', source: dexscreenerSearch({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }) },
+      /* `launchpadToo`: a second question so a common word's other-chain pairs do not crowd the
+         launchpad's coins out of the vendor's 30 (adapters/market/dexscreener search.ts). */
+      { name: 'dexscreener', source: dexscreenerSearch({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS, launchpadToo: true }) },
       { name: 'geckoterminal', source: marketData },
     ],
     curveProgress: market.curveProgress,
     images: chain === null ? null : (mints) => chain.imageUris(mints),
     market: marketData,
+    /* A held coin we never indexed, opened by its address (search.ts `open`): the keyless pair
+       source says whether anything lists it and where it trades; its picture is its own, from
+       the chain (the header's rule), or none. */
+    lookup: async (address) => {
+      const [quotes, pictures] = await Promise.all([
+        lookupQuotes.quotes([address]),
+        chain === null ? Promise.resolve(new Map<string, string>()) : chain.imageUris([address]).catch(() => new Map<string, string>()),
+      ]);
+      return coinHitFromQuote(address, quotes.get(address), pictures.get(address) ?? null);
+    },
     now: Date.now,
   });
 
@@ -238,8 +255,20 @@ async function main(): Promise<void> {
     policy: DEFAULT_POLICY.wallet,
     reader: rpcUrl === null ? null : portfolioReader({ rpcUrl, parseUrl: cfg.parseUrl, fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }),
     quotes: dexscreenerQuotes({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }),
+    /* What the pair source cannot price — a coin paired only with another coin — priced from
+       every pool it trades in, on its own small budget (holding-prices.ts). */
+    tokenPrices: geckoterminalTokenPrices({
+      plan: cfg.marketData.plan,
+      baseUrl: cfg.marketData.baseUrl,
+      headers: keyHeaders(cfg.marketData.plan, cfg.marketData.apiKey),
+      fetch: globalThis.fetch,
+      timeoutMs: MARKET_TIMEOUT_MS,
+      now: Date.now,
+    }),
     images: chain === null ? null : (mints) => chain.imageUris(mints),
     creatorFees: rpcUrl === null ? null : (creator) => unclaimedCreatorFees(rpcUrl, creator),
+    /* The profile's best catch and hit rate (catches.ts): the token page's own candles, kept by the adapter. */
+    candles: async (mint, timeframe) => (await marketData.coin(mint, timeframe)).candles,
     now: Date.now,
   });
 
@@ -276,7 +305,15 @@ async function main(): Promise<void> {
     now: Date.now,
   });
 
-  const routeDeps = { ...deps, market, search, wallet, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists() };
+  /* The flex card after a sell (trade-card.ts): our own trade record, priced in dollars by SOL's
+     one-minute candles at each trade's landing from the token page's market data source. */
+  const tradeCard = createTradeCard({
+    db: deps.db,
+    log: deps.log,
+    now: Date.now,
+    solCandles: async (untilMs, minutes) => (await marketData.history(SOL, untilMs, 1, minutes)).candles,
+  });
+  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins() };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */
