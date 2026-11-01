@@ -28,6 +28,7 @@ import { loadLaunchFacts, nextLaunchTick, writeLaunches } from './db.ts';
 import { projectStoryFrame } from './frame.ts';
 import { projectNarrativeFrame } from './narrative-frame.ts';
 import { loadAnswerPolicies } from './judge-cutoff.ts';
+import { holdLogoHoursIn } from './post-match.ts';
 import { projectRisingFeeds } from './rising.ts';
 import { keepFeedHistory } from './feed-history.ts';
 import { announceBoard } from './notify.ts';
@@ -105,8 +106,16 @@ async function main(): Promise<void> {
      transaction — so DATABASE_URL may be the transaction-mode pooler (6543), and is on
      Railway. A session advisory lock added here later must open its pool with
      `session: true`; withAdvisoryLock refuses a transaction-mode pool either way. */
+  /* The picture search's logo hours outlive this frame's process (post-match.ts holdLogoHoursIn). */
+  holdLogoHoursIn(connectionUrl(process.env));
   const pool = createPool(DB_ROLE.service, {
     applicationName: 'insidor-project',
+    /* Two minutes a statement (2026-10-28): the full frame's reads over a day of posts and readings
+       outgrew the service role's 30 s on a busy database, and every frame failed from 10:12 UTC.
+       Four minutes from 2026-10-29: the late route's four hours (policy.v203) took about four times the
+       late posts into the frame, and both frames after it failed on a statement over two minutes — For
+       You froze for over an hour. Under the role's own five-minute ceiling (0149). */
+    statementTimeoutMs: 240_000,
     env: { DATABASE_URL_SERVICE: connectionUrl(process.env) },
   });
 

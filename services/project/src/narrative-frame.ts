@@ -71,8 +71,8 @@
 
 import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
-import { barWindowMs, coinCallFor, foldNarrativeCalls, linkReach, standsOnViralPost, withReproductions, gainedSeries, hiddenByOwner, isShillText, narrativeCoin, narrativeDead, narrativeReach, narrativeShown, narrativeSpeeds, reachGained, narrativeStanding, survivorOf, type NarrativeCoin, type NarrativeMemberCoin } from '@insidor/core';
-import { PgNarrativeRepo, type Db, type NarrativePostRow, type StoredNarrative } from '@insidor/store';
+import { barWindowMs, coinCallFor, foldNarrativeCalls, totalReachSeries, linkReach, standsOnViralPost, withReproductions, gainedSeries, hiddenByOwner, isShillText, narrativeCoin, narrativeDead, narrativeReach, narrativeShown, narrativeSpeeds, reachGained, narrativeStanding, survivorOf, type NarrativeCoin, type NarrativeMemberCoin } from '@insidor/core';
+import { PgCoinPostCheckRepo, PgNarrativeRepo, type Db, type NarrativePostRow, type StoredNarrative } from '@insidor/store';
 
 import { loadCoinFactsByAddress, loadReach, nextTick, pictureOf, previousBoardStoryIds, sourceLabel, writeBoard, writeStories } from './db.ts';
 import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.ts';
@@ -83,7 +83,7 @@ import { checkedCoinOf, loadTrendCoins, trendWindows, type TrendSubject } from '
 import { permalinkFor } from './permalinks.ts';
 import { projectBoard, projectCoin, projectStory, type CoinCandidate, type MemberFacts, type ProjectOptions, type ReachReading, type StoryFacts } from './project.ts';
 import { storySameNameLists, writeSameNameCoins } from './same-name.ts';
-import { instant, measured, WireLeakError, assertNoInternalVocabulary, type WireStory } from './wire.ts';
+import { FORBIDDEN_SUBSTRINGS, instant, measured, WireLeakError, assertNoInternalVocabulary, type WireStory } from './wire.ts';
 
 /** At most this many narratives on the board, as the old board's limit. */
 const BOARD_LIMIT = 200;
@@ -287,11 +287,15 @@ async function cardCoins(db: Db, itemIds: readonly string[], nowMs: number): Pro
   /* One after the other: this runs on the projector's one transaction. */
   const searched = await loadPostLookups(db, waiting, nowMs);
   const calls = await loadCoinCalls(db, waiting);
+  /* ★ And the coins the judge, shown both sides' words and pictures, called about something else (Policy.oneCoin.postCheck). */
+  const refused = DEFAULT_POLICY.oneCoin.postCheck.on
+    ? await new PgCoinPostCheckRepo(db).refused([...searched].flatMap(([itemId, l]) => ('coins' in l ? l.coins.map((address) => ({ itemId, address })) : [])))
+    : new Set<string>();
   for (const id of waiting) {
     const call = calls.get(id);
     const lookup = searched.get(id);
     const own = call?.own ?? null;
-    const list = call?.none === true ? [] : lookup !== undefined && 'coins' in lookup ? lookup.coins.filter((a) => call?.wrong.has(a) !== true) : null;
+    const list = call?.none === true ? [] : lookup !== undefined && 'coins' in lookup ? lookup.coins.filter((a) => call?.wrong.has(a) !== true && !refused.has(`${id}|${a}`)) : null;
     if (own === null && list === null) continue;
     out.set(id, { itemId: id, confirmed: call?.none === true ? null : own, proven: null, listed: list });
   }
@@ -428,6 +432,11 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
       const r = rowOf.get(m);
       const link = r === undefined ? null : permalinkFor(r.source, r.handle, r.source_item_id);
       if (r === undefined || link === null || !link.startsWith('https://')) return [];
+      /* ★ A post whose words name a vendor the wire never carries (wire.ts FORBIDDEN_SUBSTRINGS, e.g. AI news
+         naming "Anthropic") is left out of its narrative's cited posts, not the narrative with it (2026-10-28:
+         five narratives were dropped on every pass for one such post each). The guard below stays as strict. */
+      const words = `${r.body ?? ''} ${authorLabelOf(r) ?? ''}`.toLowerCase();
+      if (FORBIDDEN_SUBSTRINGS.some((bad) => words.includes(bad))) return [];
       return [{
         itemId: m,
         sourceLabel: sourceLabel(r.source),
@@ -492,6 +501,10 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
     /* "All": from its first reading to now in coarser slots, at most the window's length (an older story's line is its last two days). */
     const r = policy.narrative.reach;
     const all = gainedSeries(memberReach, Math.max(options.nowMs - policy.narrative.windowMs, foundAtMs ?? options.nowMs), options.nowMs, r.allStepMs, Math.ceil(policy.narrative.windowMs / r.allStepMs));
+    /* ★ Total views over time (core `totalReachSeries`): the day in five-minute slots and the window in
+       "All"'s, each post's views brought in over the time it was up before we read it. */
+    const totals = totalReachSeries(memberReach, options.nowMs - r.spanMs, options.nowMs, r.stepMs, Math.floor(r.spanMs / r.stepMs));
+    const totalsAll = totalReachSeries(memberReach, options.nowMs - policy.narrative.windowMs, options.nowMs, r.allStepMs, Math.ceil(policy.narrative.windowMs / r.allStepMs));
     extras.set(n.id, {
       postIds: members.map((m) => m.itemId),
       postCount: members.length,
@@ -501,9 +514,11 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
       viewsGained1hPosts: views.lastHour.counted,
       viewsGained: views.gained,
       viewsGainedAll: all,
+      viewsTotals: totals,
+      viewsTotalsAll: totalsAll,
       viewsPerMinute: speeds === null ? null : { now: perMin(speeds.now), before: perMin(speeds.before), posts: speeds.posts, nowBySource: Object.fromEntries(Object.entries(speeds.nowBySource).map(([k, v]) => [k, perMin(v)])) },
-      viewsGainedDay: measured(reachGained(memberReach, options.nowMs - spans.today, options.nowMs).value, 'not_read_yet'),
-      viewsGainedWeek: measured(reachGained(memberReach, options.nowMs - spans.week, options.nowMs).value, 'not_read_yet'),
+      viewsGainedDay: measured(reachGained(memberReach, options.nowMs - spans.today, options.nowMs, { fromPost: true }).value, 'not_read_yet'),
+      viewsGainedWeek: measured(reachGained(memberReach, options.nowMs - spans.week, options.nowMs, { fromPost: true }).value, 'not_read_yet'),
       postViews: members.map((m, i) => ({ postId: m.itemId, views: views.posts[i]?.total ?? null, gainedLastHour: views.posts[i]?.lastHour ?? null, foundAt: foundOf(m) })),
       foundAt: instant(foundAtMs, 'not_reported'),
       dead,

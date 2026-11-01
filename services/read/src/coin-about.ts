@@ -16,7 +16,8 @@
  *                  list holds it (public.same_name_coin, 0058), each with its narrative when it is
  *                  on one, and its views as its card last read them (the token page's viral
  *                  post is the most-viewed). Facts only: links this post, same picture,
- *                  launched this long after.
+ *                  launched this long after. A post whose PvP this coin is in (its card's
+ *                  `racingCoins`) is listed too, carrying that race, for the page's "PvP" line.
  *   storyId        the narrative on the board whose coin this is (its settled coin first, else its
  *                  top coin, which the page then calls not checked), for the token page's narrative
  *                  card; null when no narrative on the board names it. Read from public.story_view,
@@ -66,10 +67,16 @@ with named as (
     from public.same_name_coin c
     join public.rising_row r on r.item_id = c.subject_id
    where c.subject_kind = 'post' and c.address = $1
+  union all
+  select distinct on (r.item_id) r.item_id, r.payload, false, null::boolean, null::boolean, null::bigint
+    from public.rising_row r
+   where r.payload #> '{coins,evidence,racingCoins}' @> jsonb_build_array(jsonb_build_object('address', $1::text))
 )
 select distinct on (n.item_id) n.item_id, n.payload, n.own, n.links_post, n.same_picture, n.launched_after_ms,
-       s.payload ->> 'title' as story_title
+       s.payload ->> 'title' as story_title,
+       (extract(epoch from i.first_seen_at) * 1000)::float8 as found_ms
   from named n
+  left join public.item i on i.item_id = n.item_id
   left join public.story_view s on s.story_id = n.payload ->> 'storyId'
  order by n.item_id, n.own desc
  limit ${POSTS_SHOWN}`;
@@ -84,6 +91,18 @@ select story_id
  where (payload #>> '{coins,kind}' = 'one' and payload #>> '{coins,coin,address}' = $1)
     or payload #>> '{topCoin,address}' = $1
  order by (payload #>> '{coins,kind}' = 'one' and payload #>> '{coins,coin,address}' = $1) desc, story_id
+ limit 1`;
+
+/**
+ * ★ THE NARRATIVE ITS POSTS ARE IN (the owner, 2026-10-27: "if a narrative has formed show the narrative
+ * below the chart"): when no narrative names this coin as its own, the board narrative that holds any of
+ * the coin's posts, the most viewed. `$1` the posts' ids. None: the page shows the post.
+ */
+export const POSTS_STORY_SQL = `
+select story_id
+  from public.story_view
+ where payload -> 'postIds' ?| $1::text[]
+ order by (payload #>> '{viewsTotal,v}')::float8 desc nulls last, story_id
  limit 1`;
 
 /** The kinds of link the page has a button for, in the page's order. */
@@ -187,6 +206,14 @@ const views = (v: unknown) => {
   return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? { v: n } : { v: null, why: 'not_reported' };
 };
 
+/** The card's race (`coins.evidence.racingCoins`), passed on as it is when it is a list of two or more. */
+function racingCoinsOf(payload: Record<string, unknown>): { readonly racingCoins?: readonly unknown[] } {
+  const coins = payload['coins'];
+  const evidence = typeof coins === 'object' && coins !== null ? (coins as Record<string, unknown>)['evidence'] : null;
+  const list = typeof evidence === 'object' && evidence !== null ? (evidence as Record<string, unknown>)['racingCoins'] : null;
+  return Array.isArray(list) && list.length >= 2 ? { racingCoins: list } : {};
+}
+
 /** The post's own facts, read from its feed payload: only the fields the card already shows. */
 function postOf(r: Row): Record<string, unknown> | null {
   const p = typeof r['payload'] === 'object' && r['payload'] !== null ? (r['payload'] as Record<string, unknown>) : null;
@@ -204,13 +231,30 @@ function postOf(r: Row): Record<string, unknown> | null {
     excerpt: text(p['excerpt']) ?? '',
     thumbUrl: text(p['thumbUrl']),
     postedAt: p['postedAt'] ?? null,
+    /* When we first saved the post (public.item): the token chart's "caught it" mark. */
+    foundAt: typeof r['found_ms'] === 'number' && Number.isFinite(r['found_ms']) ? { at: r['found_ms'] } : null,
     /* The post's views as its feed card last read them ({ v } or { v: null, why }): the token
        page leads with the most-viewed post, so a missing count must stay missing, not zero. */
     views: views(p['reach']),
     story: storyId !== null && title !== null ? { storyId, title } : null,
-    evidence: { linksPost: fact(r['links_post']), samePicture: fact(r['same_picture']), launchedAfterMs: after !== null && Number.isFinite(after) ? after : null },
+    evidence: {
+      linksPost: fact(r['links_post']),
+      samePicture: fact(r['same_picture']),
+      launchedAfterMs: after !== null && Number.isFinite(after) ? after : null,
+      /* ★ The post's PvP, as its card carries it (services/project one-coin-cards.ts): the token page
+         says when another coin for the same post is ahead of this one. Market facts only. */
+      ...racingCoinsOf(p),
+    },
   };
 }
+
+/**
+ * When the app first showed this coin as a post's matched coin, and the market cap the card showed
+ * (0145 public.coin_notified; 0143 read the coin pushes, which not every phone gets): the token
+ * chart's bubble. Before 0143 the view is missing and the answer is
+ * none, never an error: the page draws its chart without it.
+ */
+export const NOTIFIED_SQL = `select (extract(epoch from notified_at) * 1000)::float8 as at, mc_usd from public.coin_notified where address = $1`;
 
 export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ readonly status: number; readonly body: string } | null> {
   const held = (await deps.db.query(ASSET_SQL, [assetKey]))[0];
@@ -218,7 +262,7 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
   if ((held === undefined || held['chain'] !== 'solana' || typeof held['address'] !== 'string') && !searched) return null;
   const address = typeof held?.['address'] === 'string' ? held['address'] : assetKey.slice('solana:'.length);
 
-  const [rows, posts, story, profile, holders] = await Promise.all([
+  const [rows, posts, story, profile, holders, notified] = await Promise.all([
     deps.db.query(ABOUT_SQL, [assetKey]),
     deps.db.query(POSTS_SQL, [address]),
     deps.db.query(COIN_STORY_SQL, [address]),
@@ -235,7 +279,14 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
           (n) => ({ ok: true as const, n }),
           () => ({ ok: false as const, n: null }),
         ),
+    deps.db.query(NOTIFIED_SQL, [address]).catch(() => []),
   ]);
+  /* No narrative names the coin: the one its posts are in, if one has formed. */
+  const postIds = posts.flatMap((r) => (typeof r['item_id'] === 'string' ? [r['item_id']] : []));
+  const postsStory = text(story[0]?.['story_id']) !== null || postIds.length === 0 ? null : text((await deps.db.query(POSTS_STORY_SQL, [postIds]).catch(() => []))[0]?.['story_id']);
+  const told = notified[0];
+  const toldAt = typeof told?.['at'] === 'number' && Number.isFinite(told['at']) ? told['at'] : null;
+  const toldCap = typeof told?.['mc_usd'] === 'number' && Number.isFinite(told['mc_usd']) && told['mc_usd'] > 0 ? told['mc_usd'] : null;
   const row = rows[0];
   const minted = row?.['minted_at'] instanceof Date ? row['minted_at'].getTime() : typeof row?.['minted_at'] === 'string' ? Date.parse(row['minted_at']) : null;
   const marketWhy = profile.ok ? 'not_reported' : 'unreadable';
@@ -253,7 +304,9 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
         const p = postOf(r);
         return p === null ? [] : [p];
       }),
-      storyId: text(story[0]?.['story_id']),
+      storyId: text(story[0]?.['story_id']) ?? postsStory,
+      /* When we first pushed it to phones and at what market cap; null when we never did. */
+      notified: toldAt === null ? null : { at: toldAt, marketCapUsd: toldCap },
     }),
   };
 }

@@ -11,7 +11,7 @@
  * the service reads, so a health check always lands on a server that answers it.
  *
  * ★ THE PROJECTOR IS A SCHEDULE, NOT A PROCESS. `project` runs the one-shot jobs (`db.mjs
- * project` every minute; coin logos every two; `market`, `pairs` and the source indicator every five; `label`, the post slimming and the coin vector archive hourly; the
+ * project` every minute; coin logos every two; `market` and the source indicator every five (`pairs` off since 2026-10-27); `label`, the post slimming and the coin vector archive hourly; the
  * daily recall check and the twice-daily judge re-tune, both detached; the namer's watch every ten
  * minutes; and, when a judge's answer has landed, the quick For You frame) in four lanes — the full
  * frame, the quick frame, the light market pass every minute, everything else — each one job at a time, and answers /health on PORT: 200 while the board was rebuilt in the last five minutes, 503
@@ -73,16 +73,22 @@ if (service in MAIN) {
   const FRAME = { name: 'project', everyMs: 60_000, args: ['tools/db.mjs', 'project'] };
   const JOBS = [
     { name: 'market', everyMs: 300_000, args: ['tools/db.mjs', 'market'] },
-    { name: 'pairs', everyMs: 300_000, args: ['tools/db.mjs', 'pairs'] },
+    /* `pairs` is off (the owner, 2026-10-27, "turn off pairs"): no screen of the app reads
+       public.pair_view, and its count walked every market reading on each run — it timed out on
+       every run that evening while the database was disk-bound. `tools/db.mjs pairs` still runs it by hand. */
     { name: 'sources', everyMs: 300_000, args: ['services/project/src/sources-main.ts'] },
     /* Copies the logos of coins on screen into our storage (services/project/src/logos-main.ts).
        Needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on this service; without them it says so and exits. */
     { name: 'logos', everyMs: 120_000, args: ['services/project/src/logos-main.ts'] },
-    { name: 'label', everyMs: 3_600_000, args: ['tools/db.mjs', 'label'] },
+    /* `offUntil` 01:00 UTC 2 Nov (the owner, 2026-11-01: "i want the app working and fixes made same time"):
+       the label job and the archive each read the 13 GB backlog of the decision log, and on 1 Nov every
+       restart started both at once while For You's full frame was being cut off by the slow disk. They
+       wait for the night; then the archive clears the backlog one day an hour and both run hourly again. */
+    { name: 'label', everyMs: 3_600_000, offUntil: Date.parse('2026-11-02T01:00:00Z'), args: ['tools/db.mjs', 'label'] },
     /* The decision log's days older than one move to the private decision-archive bucket, checked
        row for row before each day's partition is dropped (tools/archive-decisions.ts). Hourly so a
        day is moved soon after it is due; a pass with nothing due is one catalogue query. */
-    { name: 'archive', everyMs: 3_600_000, args: ['tools/archive-decisions.ts'] },
+    { name: 'archive', everyMs: 3_600_000, offUntil: Date.parse('2026-11-02T01:00:00Z'), args: ['tools/archive-decisions.ts'] },
     /* Coin picture vectors: an untraded coin's deleted once nothing can read it, and days older than
        30 to the private vector-archive bucket, read back and counted before they are deleted
        (tools/archive-coin-vectors.ts, Policy.coinVectors). Hourly; seconds when nothing is due. */
@@ -93,7 +99,11 @@ if (service in MAIN) {
     /* The judge learns from the owner at 00:00 London (Policy.learning): asked every ten
        minutes whether the latest slot has run; the run itself is detached, like the recall check,
        because a batch of a hundred-odd posts outlasts the board's health bar. */
-    { name: 'retune', everyMs: 600_000, args: ['tools/retune.ts', 'due', '--yes', '--detach'] },
+    /* `offUntil` (the owner, 2026-10-28: "cancel all retunes for rest of week"): the nights to 1 Nov are
+       skipped in internal.judge_retune, but the ten-minute check still refitted a model and spent about a
+       minute of database time each run on a disk-bound database. Asked again from 22:00 UTC on 1 Nov, an hour
+       before the 2 Nov slot. */
+    { name: 'retune', everyMs: 600_000, offUntil: Date.parse('2026-11-01T22:00:00Z'), args: ['tools/retune.ts', 'due', '--yes', '--detach'] },
     /* The namer's first day, watched (tools/name-watch.ts): coins it adds to feed cards, the owner's
        Wrong coin / No coin calls on them, and its veto if wrong coins go up. Free; database only. */
     { name: 'name-watch', everyMs: 600_000, args: ['tools/name-watch.ts', 'run'] },
@@ -101,6 +111,14 @@ if (service in MAIN) {
        (tools/onecoin-refit.ts, Policy.oneCoin.refit), asked every ten minutes whether a week has passed;
        a proposal is applied only when it beats the bars in force on the same replay. Free; database only. */
     { name: 'onecoin-refit', everyMs: 600_000, args: ['tools/onecoin-refit.ts', 'due'] },
+    /* The smart wallet list (tools/smart-wallets.ts, Policy.launchSignals.smart, 0154): asked every ten
+       minutes whether tonight (UTC) has been judged; one run a day of two statements over our own tables.
+       Recorded only — nothing decides on it yet. Free; database only.
+       ★ OFF (31 Oct): its statement hit the database's timeout every run (~70 s), so no run row was
+       written and `due` tried again every ten minutes: a heavy read six times an hour on a database
+       already short of disk, for a list nothing reads yet. Back on once it is made light enough to
+       finish. */
+    // { name: 'smart-wallets', everyMs: 600_000, args: ['tools/smart-wallets.ts', 'due'] },
     /* Posts that never made For You, slimmed a week after we found them (tools/post-slim.ts,
        Policy.slim): a minute or so a run, one short transaction per 500 posts. Says "off" and exits
        while Policy.slim.on is false. */
@@ -111,7 +129,7 @@ if (service in MAIN) {
   const QUICK_KILL_AFTER_MS = 120_000;
   const last = new Map();
   const started = new Map();
-  const due = (job, now) => now - (started.get(job.name) ?? 0) >= job.everyMs;
+  const due = (job, now) => (job.offUntil === undefined || now >= job.offUntil) && now - (started.get(job.name) ?? 0) >= job.everyMs;
   const once = (job, killAfterMs = null) =>
     new Promise((resolve) => {
       const child = run(job.args);

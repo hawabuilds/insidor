@@ -29,6 +29,15 @@
  * Buy opens the existing ticket unchanged (BuyOpen.tsx); there is no quick buy here — that is on
  * Choose coin only. Tapping the coin row anywhere else opens that coin's token page.
  *
+ * ★ A PVP POST'S DOCK (the owner's clean PvP, 2026-10-31): "PvP" and "N coins" over one card that
+ * lists every coin of the race as identical rows (logo, ticker, cap and 24h move, a Buy of one size),
+ * the leader (highest cap) on top with the purple Buy and the others grey (sheet-view.ts `pvpDock`).
+ * Each Buy opens that coin's own ticket, with the PvP warning naming the biggest other coin; a row
+ * opens its coin's page. A post without a PvP keeps its dock exactly as it was.
+ *
+ * ★ EVERY TIE IS SAID HERE (the owner, 2026-10-31): the For You card is one row with no tie line, so
+ * under the post's coin the dock says the facts after the first (the first is green in its header).
+ *
  * `start: 'coins'` opens straight on Choose coin (a For You card's "See N coins"); its back arrow
  * still leads to the post.
  *
@@ -38,15 +47,16 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { ReadError, fetchPostSheet, type PostSheetData, type SheetCoin } from '../../shared/api/index.ts';
+import { ReadError, fetchPostSheet, type PostCoinLink, type PostSheetData, type SheetCoin } from '../../shared/api/index.ts';
 import { askForReading } from '../../shared/api/people.ts';
 import { evidenceFacts } from '../../shared/coin-status.ts';
 import { formatAge } from '../../shared/format/duration.ts';
 import { compact, formatCount } from '../../shared/format/number.ts';
+import { formatUsd } from '../../shared/format/number.ts';
 import { tickerText } from '../../shared/format/ticker.ts';
 import { Thumb } from '../../shared/ui/Thumb.tsx';
 import { QuoteInset } from '../../shared/ui/QuoteInset.tsx';
-import { quotePictureLeads } from '../../shared/api/wire/rising.ts';
+import { quotePictureLeads, sharedByLabel, type SharedBy } from '../../shared/api/wire/rising.ts';
 import { Button } from '../../shared/ui/Button.tsx';
 import { useLoad, useNow } from '../../shared/hooks.ts';
 import { deletedLine, platformOf } from '../../shared/platform.ts';
@@ -70,7 +80,7 @@ import { CoinLine } from './CoinLine.tsx';
 import { PostMedia } from './PostMedia.tsx';
 import { tiktokVideoId } from './tiktok-player.ts';
 import { OpenIcon } from './sheet-icons.tsx';
-import { followersText, listIsOwners, provenWhy } from './sheet-view.ts';
+import { followersText, listIsOwners, provenWhy, pvpCountText, pvpDock, type PvpDockRow } from './sheet-view.ts';
 import { useIsOwner } from '../owner/hooks.ts';
 import { GainChart, type ChartMarker } from './GainChart.tsx';
 import { firstWords, hm, lastGain, launchTime, plus, postSlots } from './gain-chart.ts';
@@ -79,7 +89,7 @@ import { useMcChange } from './useMcChange.ts';
 import { useOpenedPost } from '../owner/useSeen.ts';
 import styles from './post-sheet.module.css';
 import { Num } from '../../shared/ui/Num.tsx';
-import { coinsMadeAfter } from '../../shared/coins-made.ts';
+import { topCoinsMade, tradingCoinsListed } from '../../shared/coins-made.ts';
 import { sharePage } from '../../shared/share-link.ts';
 
 export interface PostSheetProps {
@@ -123,6 +133,12 @@ function mediaHeight(width: number | null, height: number | null): number {
   return Math.round(Math.min(inner * shape, MEDIA_TALLEST));
 }
 
+/** The post's newest views reading: the total views chart ends on it. */
+function latestViews(readings: readonly { readonly atMs: number; readonly value: number | null }[]): number | null {
+  const read = readings.filter((r) => r.value !== null).sort((a, b) => a.atMs - b.atMs);
+  return read[read.length - 1]?.value ?? null;
+}
+
 export function PostSheet({ postId, onClose, start = 'post' }: PostSheetProps) {
   const [loaded, reload] = useLoad(`post-sheet:${postId}`, (signal) => fetchPostSheet(postId, signal), 'phone');
   usePreloadCreate(postId); /* Create coin then opens on this post's own names, with nothing filling in. */
@@ -137,19 +153,30 @@ export function PostSheet({ postId, onClose, start = 'post' }: PostSheetProps) {
   const [note, setNote] = useState<SheetNote | null>(null);
   const clearNote = useCallback(() => setNote(null), []);
 
-  /* Only the coins made after the post (shared/coins-made.ts): older same-name coins are not its. */
+  /* Only the coins made after the post, its top three by market cap (shared/coins-made.ts): older same-name coins are not its. */
   const data = useMemo(() => {
     if (loaded.state !== 'ready') return null;
     const v = loaded.value;
     /* A post in a narrative: from the narrative's oldest post, so a coin its first post made still shows. */
     const own = v.post.postedAt.known ? v.post.postedAt.at : null;
     const first = v.narrative?.firstPostedAt ?? null;
-    return { ...v, coins: coinsMadeAfter(v.coins, own === null ? first : first === null ? own : Math.min(own, first)) };
+    /* The post's trading coins, when the card names them: exactly those (tradingCoinsListed). */
+    const trading = v.post.coins.kind === 'matched' ? v.post.coins.evidence.tradingCoins ?? null : null;
+    if (trading !== null) return { ...v, coins: tradingCoinsListed(v.coins, trading) };
+    return { ...v, coins: topCoinsMade(v.coins, own === null ? first : first === null ? own : Math.min(own, first)) };
   }, [loaded]);
   /* Leaving for another screen: the sheet stays open on the page it was opened over, which stays
      drawn behind (App.tsx, shared/ui/dismiss.ts), so Back from that screen finds this sheet as it
      was, on the same view (the owner, 2026-10-21: Back must not reset the page it returns to). */
+  /* ★ Already there (the owner, 2026-10-28: "when i press part of the story nothing happens"): the sheet
+     opened over its own narrative's page, so the address would not change and the tap did nothing.
+     The sheet closes onto that page instead. */
   const go = (href: string) => {
+    const here = (h: string) => decodeURIComponent(h.replace(/^#/, ''));
+    if (here(window.location.hash) === here(href)) {
+      onClose();
+      return;
+    }
     window.location.hash = href;
   };
   /* A coin's page, always (coin-opening.ts): the post's proven coin with its narrative around it,
@@ -194,7 +221,7 @@ export function PostSheet({ postId, onClose, start = 'post' }: PostSheetProps) {
         )}
       </Sheet>
       {buying !== null ? (
-        <BuyOpen mint={buying.address} ticker={buying.ticker ?? buying.name ?? ''} onClose={() => setBuying(null)} onNote={setNote} />
+        <BuyOpen mint={buying.address} ticker={buying.ticker ?? buying.name ?? ''} warning={pvpWarning(data, buying, () => { setBuying(null); setView('coins'); })} onClose={() => setBuying(null)} onNote={setNote} />
       ) : null}
       {creating && data !== null ? (
         <CreateCoin
@@ -272,6 +299,8 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
   const age = formatAge(post.postedAt, now);
 
   const proven = data.coins.find((c) => c.proven) ?? null;
+  /* The race's coins as one list (sheet-view.ts `pvpDock`); null keeps the dock as it was. */
+  const pvp = pvpDock(post.coins, data.coins);
   /* ★ One post, one coin: the coins that only share the name are the owner's list (listIsOwners). */
   const owner = useIsOwner();
   const listShown = owner || !listIsOwners(post.coins);
@@ -328,6 +357,8 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
 
       <SheetBody>
         <div ref={middle} className={styles['scroll']}>
+          {/* ★ A huge account just shared this post (RisingPost.sharedBy): who, with their face, and when; a link to the share. */}
+          {post.sharedBy !== undefined ? <SharedLine share={post.sharedBy} now={now} /> : null}
           {post.excerpt !== '' || media !== null || quote !== null ? (
             <section className={styles['postCard']}>
               {post.excerpt !== '' ? (
@@ -369,7 +400,7 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
           </section>
 
           {slots !== null && slots.values.some((v) => v !== null) ? (
-            <GainChart slots={slots} firstAt={post.postedAt.known ? post.postedAt.at : null} firstWord="posted" now={minute} interval="5m" onInterval={() => undefined} markers={markers} height={chartHeight} rail={false} />
+            <GainChart slots={slots} total={latestViews(data.views)} firstAt={post.postedAt.known ? post.postedAt.at : null} firstWord="posted" now={minute} interval="5m" onInterval={() => undefined} markers={markers} height={chartHeight} rail={false} />
           ) : null}
 
           {data.storyCard !== null ? <StoryCard card={data.storyCard} onOpen={onNarrative} /> : null}
@@ -379,6 +410,7 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
       </SheetBody>
 
       <SheetFoot>
+        {pvp !== null ? <PvpDock rows={pvp} onBuy={onBuy} onOpenCoin={onOpenCoin} /> : (
         <section className={styles['coinArea']}>
           {main !== null ? (
             <>
@@ -401,6 +433,9 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
                   onBuy(main);
                 }}>Buy</button>
               } />
+              {/* ★ The rest of why it is the post's coin ("Same picture, Launched 15m after"): the For You
+                  card no longer says them (cards-clean.html), so the pop-up says every one. */}
+              {why !== null && why.split(', ').length > 1 ? <p className={styles['coinFacts']}>{why.split(', ').slice(1).join(', ')}</p> : null}
             </>
           ) : (
             <div className={styles['coinHead']}><span>{listShown ? 'No coin with this name yet' : 'No coin for this post yet'}</span></div>
@@ -424,8 +459,42 @@ function PostView({ data, onBuy, onOpenCoin, onCreate, onAll, onNarrative }: {
             </div>
           ) : null}
         </section>
+        )}
       </SheetFoot>
     </>
+  );
+}
+
+/**
+ * The PvP dock (the owner's clean PvP, middle panel): a small header, then one card of identical rows.
+ * The leader's Buy is purple, the others' grey, all one size; every Buy opens its own coin's ticket.
+ */
+function PvpDock({ rows, onBuy, onOpenCoin }: { rows: readonly PvpDockRow[]; onBuy: (c: SheetCoin) => void; onOpenCoin: (c: SheetCoin) => void }) {
+  return (
+    <section className={styles['coinArea']}>
+      <div className={styles['pvpHead']}>
+        <span>PvP</span>
+        <span>{pvpCountText(rows.length)}</span>
+      </div>
+      <div className={styles['pvpList']}>
+        {rows.map(({ coin, leader }) => (
+          <div key={coin.address} className={styles['pvpRow']} role="button" tabIndex={0} onClick={() => onOpenCoin(coin)} onKeyDown={(e) => {
+            if (e.key === 'Enter') onOpenCoin(coin);
+          }}>
+            <CoinLogo small address={coin.address} ticker={coin.ticker ?? coin.name} imageUrl={coin.imageUrl} size={36} />
+            <b className={styles['pvpTicker']}>{tickerText(coin.ticker ?? coin.name ?? coin.address.slice(0, 4))}</b>
+            <span className={styles['pvpNums']}>
+              <Value r={formatUsd(coin.marketCapUsd)} num />
+              {coin.changePct24h.known ? <Num className={coin.changePct24h.amount >= 0 ? styles['up'] : styles['down']}>{pctText(coin.changePct24h.amount)}</Num> : null}
+            </span>
+            <button type="button" className={leader ? styles['pvpBuy'] : `${styles['pvpBuy']} ${styles['pvpBuyQuiet']}`} aria-label={`Buy ${tickerText(coin.ticker ?? coin.name ?? '')}`} onClick={(e) => {
+              e.stopPropagation();
+              onBuy(coin);
+            }}>Buy</button>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -470,9 +539,36 @@ function topLine(main: SheetCoin, shared: string | null): string {
   return shared !== null && (same(main.name) || same(main.ticker)) ? `Top ${shared} coin by MC` : 'Top coin by MC';
 }
 
+/** "Quoted by @elonmusk · 2h", with that account's face; the line opens the share when we hold its link. */
+function SharedLine({ share, now }: { share: SharedBy; now: number }) {
+  const { src, tryKey, onError } = usePosterPic(share.authorPictureFile, share.authorPictureUrl);
+  const age = formatAge(share.at, now);
+  const face = src !== null
+    ? <img key={tryKey} className={styles['sharedImg']} src={src} alt="" onError={onError} />
+    : <span className={styles['sharedLetter']} aria-hidden="true">{(share.authorLabel.replace(/^@/, '').trim()[0] ?? '?').toUpperCase()}</span>;
+  const words = <><span className={styles['sharedWho']}>{sharedByLabel(share)}</span>{age.kind === 'value' ? <span className={styles['sharedAge']}>{age.text}</span> : null}</>;
+  return share.permalink !== null
+    ? <a className={styles['shared']} href={share.permalink} target="_blank" rel="noopener noreferrer">{face}{words}</a>
+    : <div className={styles['shared']}>{face}{words}</div>;
+}
+
 /** The poster's picture (our copy, else the source's link), or the first letter of their name when there is none or none will load. */
 function Avatar({ file, url, letter }: { file: string | null; url: string | null; letter: string }) {
   const { src, tryKey, onError } = usePosterPic(file, url);
   if (src !== null) return <img key={tryKey} className={styles['avatarImg']} src={src} alt="" onError={onError} />;
   return <span className={styles['avatarLetter']} aria-hidden="true">{(letter.trim()[0] ?? '?').toUpperCase()}</span>;
 }
+
+/**
+ * ★ PVP ABOVE A BUY (the owner, 2026-10-26, $Marvin): when the post's card says coins made for it are
+ * being bought together (`evidence.racing`), the ticket names the biggest other one before anyone
+ * buys, and offers them all. Null when there is no PvP or no other coin to name.
+ */
+function pvpWarning(data: { readonly post: { readonly coins: PostCoinLink }; readonly coins: readonly SheetCoin[] } | null, buying: SheetCoin, seeAll: () => void): { line: string; action: string; onAction: () => void } | null {
+  if (data === null || data.post.coins.kind !== 'matched' || data.post.coins.evidence.racing === undefined) return null;
+  const other = data.coins.filter((c) => c.address !== buying.address && c.marketCapUsd.known).sort((a, b) => (b.marketCapUsd.known ? b.marketCapUsd.amount : 0) - (a.marketCapUsd.known ? a.marketCapUsd.amount : 0))[0];
+  if (other === undefined || !other.marketCapUsd.known) return null;
+  const cap = formatUsd(other.marketCapUsd);
+  return { line: `PvP: another coin for this post, ${tickerText(other.ticker ?? other.name ?? '')}, is at ${cap.kind === 'value' ? cap.text : 'a cap we have not read'}.`, action: 'See all', onAction: seeAll };
+}
+

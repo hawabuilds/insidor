@@ -92,7 +92,7 @@ export const lateOn = (policy: Policy = DEFAULT_POLICY): boolean => policy.lateN
  */
 export function lateHolds(r: LateRecord, nowMs: number, policy: Policy = DEFAULT_POLICY): boolean {
   if (nowMs - r.postedAtMs > policy.lateNoCoin.maxPostAgeMs) return false;
-  if (r.foundAtMs - r.postedAtMs <= policy.rising.fypMaxAgeMs) return false;
+  if (r.foundAtMs - r.postedAtMs <= policy.lateNoCoin.foundAfterMs) return false;
   return r.coinAtMs === null || r.coinAtMs > nowMs;
 }
 
@@ -152,7 +152,7 @@ export const LATE_SQL = `with yes as (
 export async function loadLate(db: Db, postedSinceMs: number, policy: Policy = DEFAULT_POLICY, only: readonly string[] | null = null): Promise<readonly LateRecord[]> {
   const rows = await db.query<{ item_id: string; posted_at: Date | string; first_seen_at: Date | string; coin_at: Date | string | null; coin_address: string | null }>(
     LATE_SQL,
-    [new Date(postedSinceMs).toISOString(), policy.rising.fypMaxAgeMs, only === null ? null : [...only], policy.oneCoin.minCapUsd, [...COIN_ORIGIN_TIES]],
+    [new Date(postedSinceMs).toISOString(), policy.lateNoCoin.foundAfterMs, only === null ? null : [...only], policy.oneCoin.minCapUsd, [...COIN_ORIGIN_TIES]],
   );
   const ms = (v: Date | string): number => (v instanceof Date ? v.getTime() : Date.parse(v));
   return rows.map((r) => ({
@@ -180,13 +180,16 @@ export interface LatePost {
   readonly byViews: boolean;
   /** The one-coin rule's pick for the post on its card (live mode), if any. */
   readonly picked: boolean;
-  /** The owner named a coin as the post's own. */
-  readonly ownerCoin: boolean;
 }
 
-/** Whether the late route lets this post onto For You now. */
+/**
+ * Whether the late route lets this post onto For You now.
+ * ★ THE OWNER'S COIN CALL NEVER BLOCKS IT (the owner, 2026-10-30: "if i give a post a coin it will remove
+ * it from for you?" — "change it"). Naming a post's coin is information to show on its card, not a sign the
+ * post was already coined and running; only the one-coin rule's own pick (a coin trading for it) does.
+ */
 export function lateLets(p: LatePost, late: ReadonlyMap<string, LateRecord>): boolean {
-  return late.has(p.itemId) && p.judgedYes && p.byViews && !p.picked && !p.ownerCoin;
+  return late.has(p.itemId) && p.judgedYes && p.byViews && !p.picked;
 }
 
 /**

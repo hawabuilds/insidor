@@ -158,6 +158,14 @@ const toPost = (r: PostRow): NarrativePostRow => ({
   ownTalk: r.own_talk === true,
 });
 
+/** `fightPosts`' words by post, under the digest they were read at (held across repos); dropped after an hour unused. */
+const HELD_FIGHT_BODIES = new Map<string, { readonly v: string; readonly body: string; usedAt: number }>();
+const HELD_BODY_IDLE_MS = 60 * 60_000;
+let heldFightSweptAt = 0;
+
+/** The owner's narrative calls as last read, for `calls` (held across repos: one is made per frame). */
+const HELD_NARRATIVE_CALLS: { calls: readonly NarrativeCallRecord[] | null; maxId: number } = { calls: null, maxId: 0 };
+
 /** An open narrative as the last pass wrote it. */
 export interface StoredNarrative {
   readonly id: string;
@@ -559,8 +567,8 @@ export class PgNarrativeRepo {
   async fightPosts(sinceMs: number, langs: readonly string[], minReach: number, limit: number): Promise<readonly FightPostRow[]> {
     if (langs.length === 0 || limit <= 0 || !(await this.migrated())) return [];
     const since = new Date(sinceMs).toISOString();
-    const rows = await orEmpty(() => this.#db.query<{ item_id: string; author_key: string | null; lang: string | null; body: string; at: Date | string; reach: number | string | null }>(
-      `select i.item_id, i.author_key, i.lang, i.body, coalesce(i.posted_at, i.first_seen_at) as at,
+    const bare = await orEmpty(() => this.#db.query<{ item_id: string; author_key: string | null; lang: string | null; bv: string; at: Date | string; reach: number | string | null }>(
+      `select i.item_id, i.author_key, i.lang, md5(coalesce(i.body, '')) as bv, coalesce(i.posted_at, i.first_seen_at) as at,
               (i.counters->'reach'->>'value')::double precision as reach
          from public.item i
         where i.first_seen_at >= $1 and coalesce(i.posted_at, i.first_seen_at) >= $1
@@ -571,7 +579,28 @@ export class PgNarrativeRepo {
         limit $4`,
       [since, [...langs], minReach, limit],
     ), []);
-    return rows.map((r) => ({ itemId: r.item_id, authorKey: r.author_key, lang: r.lang, body: r.body, atMs: toMs(r.at) ?? 0, reach: r.reach === null ? null : Number(r.reach) }));
+    /* ★ The words cross only when not held at their digest (`HELD_FIGHT_BODIES`): the same posts rank
+       every pass, and their words were nearly all of each row (~0.9 GB a day of database egress). */
+    const now = Date.now();
+    const stale = bare.filter((r) => HELD_FIGHT_BODIES.get(r.item_id)?.v !== r.bv).map((r) => r.item_id);
+    if (stale.length > 0) {
+      const read = await this.#db.query<{ item_id: string; v: string; body: string | null }>(
+        `select item_id, md5(coalesce(body, '')) as v, body from public.item where item_id = any($1::text[])`,
+        [stale],
+      );
+      for (const r of read) HELD_FIGHT_BODIES.set(r.item_id, { v: r.v, body: r.body as string, usedAt: now });
+    }
+    const rows = bare.flatMap((r) => {
+      const held = HELD_FIGHT_BODIES.get(r.item_id);
+      if (held === undefined) return [];
+      held.usedAt = now;
+      return [{ itemId: r.item_id, authorKey: r.author_key, lang: r.lang, body: held.body, atMs: toMs(r.at) ?? 0, reach: r.reach === null ? null : Number(r.reach) }];
+    });
+    if (now - heldFightSweptAt >= HELD_BODY_IDLE_MS) {
+      heldFightSweptAt = now;
+      for (const [k, h] of HELD_FIGHT_BODIES) if (now - h.usedAt >= HELD_BODY_IDLE_MS) HELD_FIGHT_BODIES.delete(k);
+    }
+    return rows;
   }
 
   /**
@@ -784,15 +813,23 @@ export class PgNarrativeRepo {
     return rows.map((r) => ({ id: r.narrative_id, state: r.state, mergedInto: r.merged_into }));
   }
 
-  /** Every call the owner made on a narrative, oldest first. Empty before 0093. */
+  /**
+   * Every call the owner made on a narrative, oldest first. Empty before 0093.
+   *
+   * ★ HELD, CAUGHT UP BY ID. The frames and the grouping pass ask for every call about every 36
+   * seconds and the answer is the same nearly every time (~0.8 GB a day of database egress,
+   * 2026-10-29). owner_feedback is append-only, so the calls are held in the process (a repo is made
+   * per frame) and each read first asks for the count and the newest id: the same, the held calls are
+   * the answer; otherwise only the rows past the newest held id are read, and a whole read is made
+   * when the count still differs (a lower id that committed late). What breaks if changed carelessly:
+   * an update or delete on these rows would be missed — the table is written only by insert.
+   */
   async calls(): Promise<readonly NarrativeCallRecord[]> {
     if (!(await this.migrated())) return [];
     type Row = { id: string | number; at: Date | string; item_id: string; verdict: NarrativeCallRecord['verdict']; other_id: string | null; coin_address: string | null; members: string[] | null; other_members: string[] | null };
-    const rows = await orEmpty(() => this.#db.query<Row>(
-      `select id, created_at as at, item_id, verdict, other_id, coin_address, members, other_members
-         from internal.owner_feedback where subject_kind = 'narrative' order by created_at, id`,
-    ), []);
-    return rows.map((r) => ({
+    const COLUMNS = `select id, created_at as at, item_id, verdict, other_id, coin_address, members, other_members
+         from internal.owner_feedback where subject_kind = 'narrative'`;
+    const toCall = (r: Row): NarrativeCallRecord => ({
       id: Number(r.id),
       atMs: toMs(r.at) ?? 0,
       narrativeId: r.item_id,
@@ -801,7 +838,26 @@ export class PgNarrativeRepo {
       coin: r.coin_address,
       members: r.members ?? [],
       otherMembers: r.other_members ?? [],
-    }));
+    });
+    const [head] = await orEmpty(() => this.#db.query<{ n: number; m: string | null }>(
+      `select count(*)::int as n, max(id)::text as m from internal.owner_feedback where subject_kind = 'narrative'`,
+    ), []);
+    const n = head === undefined ? null : Number(head.n);
+    const m = head?.m === null || head?.m === undefined ? 0 : Number(head.m);
+    const held = HELD_NARRATIVE_CALLS.calls;
+    if (held !== null && n !== null && held.length === n && HELD_NARRATIVE_CALLS.maxId === m) return held;
+    let calls: NarrativeCallRecord[] | null = null;
+    if (held !== null && n !== null) {
+      const newer = await orEmpty(() => this.#db.query<Row>(`${COLUMNS} and id > $1 order by created_at, id`, [HELD_NARRATIVE_CALLS.maxId]), []);
+      const merged = [...held, ...newer.map(toCall)];
+      if (merged.length === n) calls = merged.sort((a, b) => a.atMs - b.atMs || a.id - b.id);
+    }
+    if (calls === null) calls = (await orEmpty(() => this.#db.query<Row>(`${COLUMNS} order by created_at, id`), [])).map(toCall);
+    if (n !== null && calls.length === n) {
+      HELD_NARRATIVE_CALLS.calls = calls;
+      HELD_NARRATIVE_CALLS.maxId = calls.reduce((x, c) => Math.max(x, c.id), 0);
+    } else HELD_NARRATIVE_CALLS.calls = null;
+    return calls;
   }
 
   /**

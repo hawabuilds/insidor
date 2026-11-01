@@ -61,8 +61,8 @@
 
 import type { Millis } from '@insidor/contracts';
 import type { Policy } from '@insidor/contracts/policy.ts';
-import { biggestOfName, launchMatches, oneCoinBars, pickOneCoin, priorCoins, statedInText, statesName, type Contender, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinOutcome } from '@insidor/core';
-import type { CandidateRow, PgOneCoinRepo, PickWrite, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
+import { biggestOfName, launchMatches, oneCoinBars, pickOneCoin, priorCoins, racingCoins, statedInText, statesName, type Contender, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinOutcome } from '@insidor/core';
+import type { CandidateRow, CandleCap, PgOneCoinRepo, PickWrite, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import { errorText, type Logger } from '../log.ts';
 import { HASH_VERSION } from './picture-hash.ts';
@@ -88,7 +88,7 @@ const wordsOf = (text: string | null): string[] =>
   text === null ? [] : [...new Set(text.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2))].slice(0, WORDS_READ);
 
 export interface OneCoinDeps {
-  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'>;
+  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'> & Partial<Pick<PgOneCoinRepo, 'heldPostPicks' | 'waitingPostPicks' | 'lastHours' | 'launchesLinking'>>;
   /**
    * The coin-first route's launches (store `coinFirstLaunches`): coins tying a post the route recorded,
    * looked at for the whole watch rather than `rematchMs`, since such a post is judged only once its
@@ -110,6 +110,16 @@ export interface OneCoinDeps {
    * pick is made, as before policy.v163 — an early pick already held is still kept by its discipline.
    */
   readonly early?: EarlyPickDeps;
+  /**
+   * Of these post-and-coin pairs, the ones the judge said are about different subjects (store 0151,
+   * work/coin-post-check.ts), as `item|address`. Only a name-only candidate is dropped on it. Absent: none.
+   */
+  readonly refused?: (pairs: readonly { readonly itemId: string; readonly address: string }[]) => Promise<ReadonlySet<string>>;
+  /**
+   * Our own candles' caps for these launchpad coins (store `PgCandleCapRepo`, Policy.oneCoin.candles):
+   * read once every `readEveryMs`, and laid over the readings the rule judges on. Absent: readings alone.
+   */
+  readonly candleCaps?: (addresses: readonly string[], sinceMs: number) => Promise<ReadonlyMap<string, CandleCap>>;
   /** The paid picture path (work/coin-match.ts `embedCoinPictures`); absent: pictures are compared by hash only. */
   readonly embed?: (coins: readonly { readonly assetKey: string; readonly uri: string }[]) => Promise<number>;
   readonly policy: Policy;
@@ -125,9 +135,40 @@ export interface OneCoinState {
   watchMissingSaid: boolean;
   /** When the runner hand-over step last ran: it runs every Policy.runnerLink.handover.everyMs, not every pass. */
   handoverAt: number;
+  /** When every post of the window last met the coins linking it (`LINK_RECHECK_MS`). */
+  linkingAt: number;
+  /** Our candles' caps, and when they were read (Policy.oneCoin.candles.readEveryMs). */
+  candleCaps: { readonly atMs: number; readonly caps: ReadonlyMap<string, CandleCap> } | null;
 }
 
-export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0 });
+export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, linkingAt: 0, candleCaps: null });
+
+/**
+ * How often every post of the window meets the coins linking it (a post new to the pass meets them at
+ * once). Five minutes: a coin we start charting is a candidate within that, and the read returns the
+ * same few coins each time, about 20 over six hours of posts.
+ */
+const LINK_RECHECK_MS = 5 * 60_000;
+
+/** A launchpad coin's address ends so (services/read trade-card.ts): only its supply is known, and so only its candle is a cap. */
+const LAUNCHPAD_SUFFIX = 'pump';
+const MINUTE_MS = 60_000;
+
+/**
+ * ★ OUR CANDLES OVER THE READINGS (Policy.oneCoin.candles). Each coin with a candle closed at most
+ * `freshMs` ago is judged on its close and its highest close, with no pool figure (a launchpad coin's
+ * cap is known, not quoted); every other coin keeps its reading.
+ */
+export function withCandleCaps(market: ReadonlyMap<string, MarketFacts & { readonly readAtMs: number; readonly liquidityUsd: number | null }>, caps: ReadonlyMap<string, CandleCap>, nowMs: number, freshMs: number): ReadonlyMap<string, MarketFacts & { readonly readAtMs: number; readonly liquidityUsd: number | null }> {
+  if (caps.size === 0) return market;
+  const out = new Map(market);
+  for (const [a, k] of caps) {
+    const closedAt = k.atMs + MINUTE_MS;
+    if (nowMs - closedAt > freshMs || k.capUsd <= 0) continue;
+    out.set(a, { capUsd: k.capUsd, peakCapUsd: Math.max(k.peakCapUsd, k.capUsd), readAtMs: Math.min(closedAt, nowMs), liquidityUsd: null });
+  }
+  return out;
+}
 
 export interface OneCoinResult {
   readonly launches: number;
@@ -177,6 +218,138 @@ export function contendersOf(rows: readonly CandidateRow[], trades: ReadonlyMap<
   });
 }
 
+/** How far back the rug sweep looks for held picks, and how many it reads a pass. */
+const RUG_SWEEP_MS = 2 * 86_400_000;
+const RUG_SWEEP_LIMIT = 200;
+
+/**
+ * ★ THE RUG SWEEP (the owner, 2026-10-26, $DOUPI: "now showing the one that rugged at 2k"). A post is
+ * judged only while its candidates are inside `oneCoin.watchMs` of being found, so a pick made at
+ * minute 18 stood frozen on its coin once the hour passed, whatever the coin did next: $DOUPI (BEc9…)
+ * fell from 941 SOL to 20 in a minute and the card kept it. Every pass, the held picks of the last
+ * two days that the open posts above did not judge are looked at, and the ones whose coin has
+ * crashed on the live trades (under `rugShareOfPeak` of its peak) are judged again by the same rule
+ * on all their candidates: the floor drops a rug, the crash switch hands a coin made for the post
+ * worth twice it the pick. A held coin that has not crashed is left as it is. Returns how many changed.
+ */
+export async function rugSweep(
+  repo: OneCoinDeps['repo'],
+  judgedNow: ReadonlySet<string>,
+  judge: (rs: readonly CandidateRow[], prev: StoredPick | undefined, facts?: { trades: ReadonlyMap<string, TradeRollup> | null; watched: ReadonlySet<string>; market: ReadonlyMap<string, MarketFacts> }) => OneCoinOutcome,
+  now: number,
+  P: OneCoinDeps['policy']['oneCoin'],
+  /** The pass's SOL price over every open coin (solPriceOf): a sweep's few coins are too few to set one. */
+  solUsd: number | null = null,
+): Promise<number> {
+  if (repo.heldPostPicks === undefined) return 0;
+  const held = (await repo.heldPostPicks(now - RUG_SWEEP_MS, RUG_SWEEP_LIMIT)).filter((p) => !judgedNow.has(p.subjectId) && p.address !== null);
+  if (held.length === 0) return 0;
+  const heldTrades = await repo.tradeFacts(held.map((p) => p.address as string));
+  if (heldTrades === null) return 0;
+  const crashed = held.filter((p) => {
+    const t = heldTrades.get(p.address as string);
+    return t !== undefined && t.cap !== null && t.peakCap !== null && t.peakCap > 0 && t.cap < P.rugShareOfPeak * t.peakCap;
+  });
+  if (crashed.length === 0) return 0;
+  const rows = await repo.candidatesOf(crashed.map((p) => p.subjectId));
+  const addresses = [...new Set(rows.map((r) => r.address))];
+  const [trades, watched, market] = await Promise.all([repo.tradeFacts(addresses), repo.watched(addresses, now), repo.marketFacts(addresses, now - RUG_SWEEP_MS)]);
+  const facts = { trades: trades === null ? null : withDollarCaps(trades, market, solUsd ?? solPriceOf(trades, market)), watched, market };
+  const byItem = new Map<string, CandidateRow[]>();
+  for (const r of rows) byItem.set(r.itemId, [...(byItem.get(r.itemId) ?? []), r]);
+  const prev = new Map(crashed.map((p) => [p.subjectId, p] as const));
+  const writes = crashed.flatMap((p) => {
+    const rs = byItem.get(p.subjectId);
+    return rs === undefined || rs.length === 0 ? [] : [pickWrite(p.subjectId, judge(rs, p, facts), p, now, P.mode)];
+  });
+  return writes.length === 0 ? 0 : repo.writePicks('post', writes, prev, P.mode, now);
+}
+
+/** How far back the waiting sweep looks, how many posts it judges a pass, and the trade peak (in the quote token) a candidate needs. */
+const WAITING_SWEEP_MS = 2 * 86_400_000;
+const WAITING_SWEEP_LIMIT = 1_000;
+export const WAITING_SWEEP_MIN_PEAK_QUOTE = 100;
+/* Only readings this fresh count: a coin read hours ago at its peak ($DX1MhZ… read $41k at 03:10 and
+   was at $2.7k by 10:40) must never be picked on that number. Ninety minutes: the market service reads
+   each of these coins about once an hour (services/market db.ts `waitingCoins`). */
+const WAITING_FRESH_MS = 90 * 60_000;
+
+/**
+ * ★ THE WAITING SWEEP (the owner, 2026-10-27, "paws at you": about thirty coins in ten minutes, the pick
+ * "waiting, under the bars" at 01:58, and $paws Fp4Jkq… bonding at 04:13 and running to $44k with the
+ * card still showing nothing). A post is judged only while its candidates are inside
+ * `oneCoin.watchMs` of being found, so a post left waiting at the hour's end was never judged again,
+ * whatever its coins did next. Every pass, the waiting posts of the last two days that the open posts
+ * above did not judge, and that have a candidate whose trades peaked at
+ * `WAITING_SWEEP_MIN_PEAK_QUOTE` or more, are judged again by the same rule on all their candidates,
+ * on the market readings the market service keeps fresh for exactly these coins (services/market
+ * db.ts `pickedCoins`). Only a pick is written: a post still waiting is left as it was, so its
+ * decided time does not move. Returns how many changed.
+ */
+export async function waitingSweep(
+  repo: OneCoinDeps['repo'],
+  judgedNow: ReadonlySet<string>,
+  judge: (rs: readonly CandidateRow[], prev: StoredPick | undefined, facts?: { trades: ReadonlyMap<string, TradeRollup> | null; watched: ReadonlySet<string>; market: ReadonlyMap<string, MarketFacts> }) => OneCoinOutcome,
+  now: number,
+  P: OneCoinDeps['policy']['oneCoin'],
+): Promise<number> {
+  if (repo.waitingPostPicks === undefined) return 0;
+  const waiting = (await repo.waitingPostPicks(now - WAITING_SWEEP_MS, WAITING_SWEEP_LIMIT, WAITING_SWEEP_MIN_PEAK_QUOTE)).filter((p) => !judgedNow.has(p.subjectId));
+  if (waiting.length === 0) return 0;
+  const rows = await repo.candidatesOf(waiting.map((p) => p.subjectId));
+  const addresses = [...new Set(rows.map((r) => r.address))];
+  /* ★ ON FRESH READINGS ALONE. The coin watcher follows a coin's trades only while it is watched, so
+     hours later its trade state is the state it had then (Fp4Jkq…'s last trade on file is 02:25, two
+     hours before it bonded): judged on that, a coin that ran later would look like it never did. */
+  const [watched, fresh, hours] = await Promise.all([
+    repo.watched(addresses, now),
+    repo.marketFacts(addresses, now - WAITING_FRESH_MS),
+    repo.lastHours === undefined ? Promise.resolve(null) : repo.lastHours(addresses, now - WAITING_FRESH_MS),
+  ]);
+  /* ★ ONLY A COIN THAT TRADED IN ITS LAST HOUR. A market source can keep answering a curve that
+     stopped trading at its old price: $DX1MhZ… read $41,261 with $0 traded for nine hours while its
+     trades had fallen to about $2k. Without a last hour that traded, a reading is not a price. */
+  const market = hours === null ? fresh : new Map([...fresh].filter(([a]) => (hours.get(a)?.volume1hUsd ?? 0) > 0));
+  const facts = { trades: null, watched, market };
+  const byItem = new Map<string, CandidateRow[]>();
+  for (const r of rows) byItem.set(r.itemId, [...(byItem.get(r.itemId) ?? []), r]);
+  const prev = new Map(waiting.map((p) => [p.subjectId, p] as const));
+  const writes = waiting.flatMap((p) => {
+    const rs = byItem.get(p.subjectId);
+    if (rs === undefined || rs.length === 0) return [];
+    const o = judge(rs, p, facts);
+    return o.kind === 'picked' ? [pickWrite(p.subjectId, o, p, now, P.mode)] : [];
+  });
+  return writes.length === 0 ? 0 : repo.writePicks('post', writes, prev, P.mode, now);
+}
+
+/** Pairs needed before the trades' caps are given a dollar value: fewer, and one odd reading would set it. */
+const MIN_PRICE_PAIRS = 5;
+
+/**
+ * ★ THE TRADES' CAPS IN DOLLARS (the owner, 2026-10-26, $DOUPI: "now showing the one that rugged at
+ * 2k"). The trade feed knows each coin's cap in SOL, live, and never in dollars, so every dollar bar
+ * of the rule — the $10k floor that ends a held coin's grace, the keep bar, the crash switch, PvP —
+ * fell back to the coin's market reading, which for a coin on its curve can stand still for an hour
+ * after the curve is emptied: $DOUPI (BEc9…) read $41,293 six times while its trades said 20 SOL,
+ * about $2k, and the card kept it. The SOL price is the median, over the coins read both ways, of the
+ * reading's dollars over the trades' SOL — a median, so a frozen reading is outvoted — and every
+ * trade rollup without a dollar cap gets its SOL cap times that. Too few pairs: unchanged.
+ */
+export function withDollarCaps(trades: ReadonlyMap<string, TradeRollup>, market: ReadonlyMap<string, MarketFacts>, solUsd: number | null = solPriceOf(trades, market)): ReadonlyMap<string, TradeRollup> {
+  if (solUsd === null) return trades;
+  return new Map([...trades].map(([a, t]) => [a, t.capUsd === null && t.cap !== null ? { ...t, capUsd: t.cap * solUsd } : t] as const));
+}
+
+/** The SOL price the coins read both ways agree on (the median); null with too few of them. */
+export function solPriceOf(trades: ReadonlyMap<string, TradeRollup>, market: ReadonlyMap<string, MarketFacts>): number | null {
+  const ratios = [...trades].flatMap(([a, t]) => {
+    const m = market.get(a);
+    return t.cap !== null && t.cap > 0 && m !== undefined && m.capUsd > 0 ? [m.capUsd / t.cap] : [];
+  }).sort((x, y) => x - y);
+  return ratios.length < MIN_PRICE_PAIRS ? null : ratios[Math.floor(ratios.length / 2)]!;
+}
+
 /** The pick row for an outcome: the coin and since when, or no coin; the standings as the evidence. */
 export function pickWrite(subjectId: string, o: OneCoinOutcome, prev: StoredPick | undefined, nowMs: number, mode: 'shadow' | 'live'): PickWrite {
   if (o.kind === 'none') return { subjectId, address: null, outcome: 'none', decidedAtMs: prev?.outcome === 'none' ? prev.decidedAtMs : nowMs, evidence: { mode, reason: 'no_candidates' }, basis: null };
@@ -185,7 +358,9 @@ export function pickWrite(subjectId: string, o: OneCoinOutcome, prev: StoredPick
   if (o.kind === 'waiting') {
     return { subjectId, address: null, outcome: 'waiting', decidedAtMs: prev?.outcome === 'waiting' ? prev.decidedAtMs : nowMs, evidence: { mode, basis: o.basis, reason: o.reason, droppedHolder: o.droppedHolder, note, standings }, basis: o.basis };
   }
-  return { subjectId, address: o.address, outcome: 'picked', decidedAtMs: o.sinceMs, evidence: { mode, basis: o.basis, confirmed: o.confirmed, handedOverFrom: o.handedOverFrom, underShareSinceMs: o.underShareSinceMs, note, standings }, basis: o.basis };
+  /* ★ The crash switch's coin is pushed like a runner hand-over (notify launch.ts): the mark stays while the pick does. */
+  const crash = o.crash === true || (prev?.address === o.address && prev.evidence['crash_handover'] === true);
+  return { subjectId, address: o.address, outcome: 'picked', decidedAtMs: o.sinceMs, evidence: { mode, basis: o.basis, confirmed: o.confirmed, handedOverFrom: o.handedOverFrom, underShareSinceMs: o.underShareSinceMs, note, standings, ...(crash ? { crash_handover: true } : {}) }, basis: o.basis };
 }
 
 /**
@@ -198,10 +373,50 @@ export function holderOf(prev: StoredPick | undefined): Holder | null {
   return { address: prev.address, sinceMs: prev.decidedAtMs, underShareSinceMs: typeof under === 'number' && Number.isFinite(under) ? under : null };
 }
 
+/** The ties that prove more than a name: a candidate holding one is never dropped on the judge's "no". */
+const PROVING_TIES: ReadonlySet<string> = new Set(['link', 'picture', 'missed_runner']);
+
+/**
+ * ★ A NAME-ONLY CANDIDATE THE JUDGE SAID IS ABOUT SOMETHING ELSE IS OUT (Policy.oneCoin.postCheck): the
+ * "vanilla" coins of @AFP's video on a post about a dog called Vanilla. Only "no" drops it — unsure, not
+ * asked or no answer keeps it — and never a candidate tied by a link, a picture or a missed runner.
+ */
+export async function withoutRefused(deps: Pick<OneCoinDeps, 'refused' | 'log'>, rows: readonly CandidateRow[]): Promise<readonly CandidateRow[]> {
+  if (deps.refused === undefined || rows.length === 0) return rows;
+  const nameOnly = (r: CandidateRow): boolean => {
+    const ties = r.evidence['ties'];
+    return Array.isArray(ties) && !ties.some((t) => typeof t === 'string' && PROVING_TIES.has(t));
+  };
+  let refused: ReadonlySet<string>;
+  try {
+    refused = await deps.refused(rows.filter(nameOnly).map((r) => ({ itemId: r.itemId, address: r.address })));
+  } catch (e) {
+    deps.log.error('one coin: the judge\'s coin-post answers not read; every candidate is judged', { err: errorText(e) });
+    return rows;
+  }
+  return refused.size === 0 ? rows : rows.filter((r) => !(nameOnly(r) && refused.has(`${r.itemId}|${r.address}`)));
+}
+
+/** The pass's repo with its two candidate reads filtered by the judge's "no"; every other read as it is. */
+function refusing(deps: OneCoinDeps): OneCoinDeps['repo'] {
+  const base = deps.repo;
+  if (deps.refused === undefined) return base;
+  return new Proxy(base, {
+    get(target, key) {
+      if (key === 'openCandidates') return async (...a: Parameters<typeof target.openCandidates>) => withoutRefused(deps, await target.openCandidates(...a));
+      if (key === 'candidatesOf') return async (ids: readonly string[]) => withoutRefused(deps, await target.candidatesOf(ids));
+      const v: unknown = Reflect.get(target, key);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+}
+
 export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promise<OneCoinResult> {
   const P = deps.policy.oneCoin;
   const now = deps.now();
-  const { repo } = deps;
+  /* ★ Every read of the candidates this pass makes — the decision, the narratives, both sweeps and the
+     hand-over — goes through the judge's "no" (withoutRefused), so no path re-picks a refused coin. */
+  const repo = refusing(deps);
   if (now - state.postsReadAt >= POSTS_REFRESH_MS) {
     state.posts = await repo.recentPosts(now - P.postWindowMs, POSTS_READ, HASH_VERSION);
     state.postsReadAt = now;
@@ -282,6 +497,33 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
       }
     }
   }
+  /* ★ THE COINS THAT LINK A POST (store `launchesLinking`). A coin launched within a minute of its post
+     was matched only while the judge had not yet answered for the post, and never again: 28-29 Oct,
+     $DMnMwU linked a post the judge called coinable 41 minutes after we saw the coin and ran to $285k
+     sixteen hours later, never the post's candidate. Each post new to this pass, and every
+     `LINK_RECHECK_MS` every post of the window (a coin we start charting later), meets the coins whose
+     own link names it, by the launch path's own rule (`launchMatches`); a pair already a candidate is
+     left as it is, its ties and its watch untouched. 22-29 Oct: about 105 pairs a week, 6 of them
+     coins that ran past $25k. */
+  if (repo.launchesLinking !== undefined) {
+    const recheck = now - state.linkingAt >= LINK_RECHECK_MS;
+    const these = recheck ? posts : fresh;
+    if (recheck) state.linkingAt = now;
+    if (these.length > 0) {
+      const linking = await repo.launchesLinking(these.map((p) => p.itemId), P.perPass.launches, HASH_VERSION);
+      if (linking.length > 0) {
+        const had = new Set([...rows, ...(await repo.candidatesOf(these.map((p) => p.itemId)))].map((r) => `${r.itemId}|${r.address}`));
+        for (const c of linking) {
+          for (const m of launchMatches(sideOf(c, noSimilarity), these, bars)) {
+            if (!m.evidence.includes('link') || had.has(`${m.itemId}|${c.address}`)) continue;
+            had.add(`${m.itemId}|${c.address}`);
+            rows.push({ itemId: m.itemId, address: c.address, path: 'launch', evidence: evidenceOf(m), launchedAtMs: c.launchedAtMs, foundAtMs: now });
+            watch.push({ address: c.address, untilMs: now + P.watchMs });
+          }
+        }
+      }
+    }
+  }
   /* A post that left the window is forgotten, so the set stays the window's size. */
   const inWindow = new Set(posts.map((p) => p.itemId));
   for (const id of state.existingDone) if (!inWindow.has(id)) state.existingDone.delete(id);
@@ -322,9 +564,24 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
     repo.appliedFit(),
   ]);
   const running = trades !== null && feedAt !== null && now - feedAt <= P.tradeFeedFreshMs;
+  /* ★ Our candles over the readings (withCandleCaps), read at most once a `readEveryMs`; a failed read keeps the readings. */
+  if (P.candles.on && deps.candleCaps !== undefined && (state.candleCaps === null || now - state.candleCaps.atMs >= P.candles.readEveryMs)) {
+    try {
+      state.candleCaps = { atMs: now, caps: await deps.candleCaps(addresses.filter((a) => a.endsWith(LAUNCHPAD_SUFFIX)), now - P.postWindowMs - P.watchMs) };
+    } catch (e) {
+      state.candleCaps = { atMs: now, caps: new Map() };
+      deps.log.error('one coin: our candles were not read; the pick is judged on readings this minute', { err: errorText(e) });
+    }
+  }
+  const ruled = P.candles.on && state.candleCaps !== null ? withCandleCaps(market, state.candleCaps.caps, now, P.candles.freshMs) : market;
+  /* ★ The trades' caps in dollars (withDollarCaps): never a stale reading's when the trades are live. */
+  const solUsd = trades === null ? null : solPriceOf(trades, market);
+  const tradesUsd = trades === null ? null : withDollarCaps(trades, market, solUsd);
   const ruleBars = oneCoinBars(P, fit);
-  const judge = (rs: readonly CandidateRow[], prev: StoredPick | undefined): OneCoinOutcome =>
-    pickOneCoin(contendersOf(rs, running ? trades : null, watched, market), holderOf(prev), now, running, ruleBars);
+  const judge = (rs: readonly CandidateRow[], prev: StoredPick | undefined, facts?: { trades: ReadonlyMap<string, TradeRollup> | null; watched: ReadonlySet<string>; market: ReadonlyMap<string, MarketFacts> }): OneCoinOutcome =>
+    facts === undefined
+      ? pickOneCoin(contendersOf(rs, running ? tradesUsd : null, watched, ruled), holderOf(prev), now, running, ruleBars)
+      : pickOneCoin(contendersOf(rs, running ? facts.trades : null, facts.watched, facts.market), holderOf(prev), now, running, ruleBars);
   /* ★ The owner's coin call stands: his posts are judged without the stated-name tie. */
   const called = deps.ownerCalled === undefined || byPost.size === 0 ? new Set<string>() : await deps.ownerCalled([...byPost.keys()]);
   const withoutStated = (rs: readonly CandidateRow[]): CandidateRow[] => rs.map((r) => (Array.isArray(r.evidence['ties']) && r.evidence['ties'].includes('name_stated') ? { ...r, evidence: { ...r.evidence, ties: r.evidence['ties'].filter((t: unknown) => t !== 'name_stated') } } : r));
@@ -343,9 +600,19 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
   }
   const earlyIds = new Set(early.map((d) => d.itemId));
   /* ★ An early pick is held against this rule's "waiting", and its record kept on every later write (early-pick.ts `holdEarly`). */
+  /* ★ The race (core match/coin-race.ts): the coins made for the post that broke away together, kept
+     on the pick's evidence so the card can offer them all ("See 2 coins"); off, nothing is written. */
+  const raceBars = { ...P.race, rugShareOfPeak: P.rugShareOfPeak, creatorDumpShareOfPeak: P.creatorDumpShareOfPeak };
+  const byId = new Map(open1);
+  const withRace = (w: PickWrite): PickWrite => {
+    const rs = byId.get(w.subjectId);
+    if (!P.race.on || rs === undefined) return w;
+    const racing = racingCoins(contendersOf(rs, running ? tradesUsd : null, watched, ruled), now, raceBars);
+    return racing.length === 0 ? w : { ...w, evidence: { ...w.evidence, racing } };
+  };
   const judged = open1.filter(([id]) => !earlyIds.has(id)).map(([id, rs]) => pickWrite(id, judge(called.has(id) ? withoutStated(rs) : rs, prevPosts.get(id)), prevPosts.get(id), now, P.mode));
   const launchedOf = new Map(open.filter((r) => r.launchedAtMs !== null).map((r) => [r.address, r.launchedAtMs] as const));
-  const postPicks = [...holdEarly(judged, prevPosts, launchedOf, deps.policy.oneCoin.early.rivalWithinMs), ...early.map((d) => d.write)];
+  const postPicks = [...holdEarly(judged, prevPosts, launchedOf, deps.policy.oneCoin.early.rivalWithinMs), ...early.map((d) => d.write)].map(withRace);
   const changedPosts = await repo.writePicks('post', postPicks, prevPosts, P.mode, now);
   if (early.length > 0 && deps.early !== undefined) {
     for (const d of early) deps.log.info('early pick', { itemId: d.itemId, address: d.pick.address, capUsd: d.pick.capUsd, ageMs: d.pick.ageMs, riseUsd: d.pick.riseUsd, rivalRiseUsd: d.pick.rivalRiseUsd, rivals: d.pick.rivals, rivalsUnread: d.pick.rivalsUnread, told: (d.write.evidence['earlyPick'] as EarlyRecord).told });
@@ -360,6 +627,13 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
     return pickWrite(id, judge(rs, prevNarratives.get(id)), prevNarratives.get(id), now, P.mode);
   });
   const changedNarratives = await repo.writePicks('narrative', narrativePicks, prevNarratives, P.mode, now);
+
+  /* ── the rug sweep: a held pick past its hour whose coin crashed ── */
+  const swept = await rugSweep(repo, new Set(byPost.keys()), judge, now, P, solUsd);
+  if (swept > 0) deps.log.info('one coin: the rug sweep moved held picks whose coin crashed', { changed: swept });
+  /* ── the waiting sweep: a post left waiting at its hour's end whose coin ran later ── */
+  const unstuck = await waitingSweep(repo, new Set(byPost.keys()), judge, now, P);
+  if (unstuck > 0) deps.log.info('one coin: the waiting sweep picked a coin for posts left waiting', { changed: unstuck });
 
   /* ── hand over: a later coin made for a held post, running now ──── */
   let handovers: readonly Handover[] = [];

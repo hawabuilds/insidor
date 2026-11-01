@@ -26,7 +26,9 @@ export const PROMPT_NAMES = ['system', 'coinability-core', 'subject-vs-story'] a
 export const POST_PROMPT_NAMES = ['post-system', 'post-coinability'] as const;
 /** The feed's second question: which kind of post this is, so marketing, sport, fandom and showbiz are held back. */
 export const VETO_PROMPT_NAMES = ['post-veto-system', 'post-veto'] as const;
-export type PromptName = (typeof PROMPT_NAMES)[number] | (typeof POST_PROMPT_NAMES)[number] | (typeof VETO_PROMPT_NAMES)[number];
+/** The viral-moment question, asked only of a huge, fast post the first answer turned down (Policy.judge.viral). */
+export const VIRAL_PROMPT_NAMES = ['post-viral-system', 'post-viral'] as const;
+export type PromptName = (typeof PROMPT_NAMES)[number] | (typeof POST_PROMPT_NAMES)[number] | (typeof VETO_PROMPT_NAMES)[number] | (typeof VIRAL_PROMPT_NAMES)[number];
 
 export interface Prompt {
   readonly name: PromptName;
@@ -50,6 +52,8 @@ export const PROMPTS: Readonly<Record<PromptName, Prompt>> = Object.freeze({
   'post-coinability': load('post-coinability'),
   'post-veto-system': load('post-veto-system'),
   'post-veto': load('post-veto'),
+  'post-viral-system': load('post-viral-system'),
+  'post-viral': load('post-viral'),
 });
 
 /**
@@ -79,6 +83,12 @@ export const VETO_PROMPT_SET_SHA: string = createHash('sha256')
   .digest('hex')
   .slice(0, 8);
 
+/** The viral-moment question's own hash, apart from the post and kind questions' for the same reason. */
+export const VIRAL_PROMPT_SET_SHA: string = createHash('sha256')
+  .update(VIRAL_PROMPT_NAMES.map((n) => PROMPTS[n].sha).join('|'))
+  .digest('hex')
+  .slice(0, 8);
+
 /**
  * The same-subject question GROUP asks about a borderline pair of pictures. Kept OUT of the
  * prompt set above, on purpose: the set's hash is in the id of every coinability judgement,
@@ -92,6 +102,20 @@ export const SAME_SUBJECT_PROMPT = Object.freeze({
 });
 
 /**
+ * Whether a coin tied to a post by its name alone is about that post: the coin's words and picture
+ * beside the post's (the open model's `openCoinPostCheck`, store 0151). A TEMPLATE, apart from the
+ * picture-only question above on purpose: shown only two pictures, the model turned down every
+ * cartoon of the post's subject (29 Oct: every Mbappe coin); with the coin's name, description and
+ * linked post it kept them and still rejected the common-word coins. Its hash is over the template
+ * and goes on every stored answer, so a row says which wording it answered.
+ */
+const coinPostText = readFileSync(join(PROMPT_DIR, 'coin-post-subject.txt'), 'utf8');
+export const COIN_POST_PROMPT = Object.freeze({
+  text: coinPostText,
+  sha: createHash('sha256').update(coinPostText).digest('hex').slice(0, 8),
+});
+
+/**
  * The words that introduce the owner's labelled posts when they ride along with the post question
  * as precedent (client.ts `buildRequestBody`). Kept out of the post prompt set, like the
  * same-subject prompt: its hash is folded into the post question's id only when precedents are on
@@ -102,4 +126,18 @@ const precedentsText = readFileSync(join(PROMPT_DIR, 'post-precedents.txt'), 'ut
 export const PRECEDENTS_PROMPT = Object.freeze({
   text: precedentsText,
   sha: createHash('sha256').update(precedentsText).digest('hex').slice(0, 8),
+});
+
+/**
+ * The words for a post a huge account has just shared (JudgeSubject.sharedBy, Policy.judge.resurface),
+ * filled in per post by client.ts `sharedLine` and sent inside that post's story only. Kept out of
+ * the post prompt set, like the precedents' words, so that every other post's answer keeps its id;
+ * the answers given with it are filed under the post question's own ids, and this hash is recorded
+ * with each ask (internal.resurfacing, 0139) — editing these words is visible there, not in the
+ * prompt id.
+ */
+const sharedText = readFileSync(join(PROMPT_DIR, 'post-shared.txt'), 'utf8').trim();
+export const SHARED_PROMPT = Object.freeze({
+  text: sharedText,
+  sha: createHash('sha256').update(sharedText).digest('hex').slice(0, 8),
 });

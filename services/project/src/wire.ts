@@ -213,6 +213,29 @@ export interface WireCoinEvidence {
   /** One post, one coin (Policy.oneCoin.mode 'live'): this is the coin picked for the post by who is
       buying it — the card says "Coin for this post". The facts above still say only what holds. */
   readonly picked?: true;
+  /** THE RACE (core match/coin-race.ts): this many coins made for the post broke away together and
+      are all being bought — the card offers "See N coins" beside this one. Absent when there is no
+      race; never under 2. A fact about the market, not a judgement of which coin is right. */
+  readonly racing?: number;
+  /** THE RACE'S COINS, beside `racing` (the owner, 2026-10-31, the PvP card): each coin in the race as
+      the card and the post's dock draw it, highest market cap first, a cap not read after every read
+      one. Only when two or more of the racers could be projected; absent otherwise, so an old app that
+      never reads it draws "See N coins" as before. Market facts only, never why a coin leads. */
+  readonly racingCoins?: readonly [WireRacingCoin, WireRacingCoin, ...WireRacingCoin[]];
+  /** THE POST'S TRADING COINS, when an older coin its own coins name is one of them (older-trading.ts):
+      their addresses, highest market cap first, this coin first. The card offers "See N coins" beside
+      this one and the sheet lists exactly these, whatever their age. Absent otherwise; never under 2. */
+  readonly tradingCoins?: readonly [string, string, ...string[]];
+}
+
+/** One coin of a PvP as the card lists it: who it is and what the market says, nothing else. */
+export interface WireRacingCoin {
+  readonly coinId: string;
+  readonly address: string;
+  readonly ticker: string;
+  readonly imageUrl: string | null;
+  readonly marketCapUsd: WireMeasured;
+  readonly priceChange24h: WireMeasured;
 }
 
 export interface WireBoardRow {
@@ -768,6 +791,10 @@ export interface WireStory {
    * narrative.reach.allStepMs): the page's "All" line for a story older than `viewsGained` spans.
    */
   readonly viewsGainedAll?: { readonly fromMs: number; readonly stepMs: number; readonly values: readonly (number | null)[] };
+  /** Every post's views at each slot's end, added up: the day in five-minute slots (core `totalReachSeries`). The chart's total line. */
+  readonly viewsTotals?: { readonly fromMs: number; readonly stepMs: number; readonly values: readonly (number | null)[] };
+  /** The same over the window in "All"'s coarser slots. */
+  readonly viewsTotalsAll?: { readonly fromMs: number; readonly stepMs: number; readonly values: readonly (number | null)[] };
   /**
    * Each listed post's newest views, its own last-hour gain (null where it has no reading) and when
    * we first saved it (the page's "First post we caught": the earliest of these among its posts now).

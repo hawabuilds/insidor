@@ -2,8 +2,9 @@
  * ONE POST, ONE COIN ON THE CARDS (Policy.oneCoin.mode 'live'): each For You card and each
  * narrative page shows the single coin the runner picked for it by who is buying it
  * (internal.post_coin_pick, narrative_coin_pick, 0113), with Buy — or, when no coin is picked,
- * Create. Never a list of coins that merely share the name: that list stays for the owner's
- * screens only (`ownerList` on the wire), so he can still check what the rule passed over.
+ * Create beside "See N coins": the coins made after the post, its top three by market cap, shown to
+ * every reader since 2026-10-26 (the owner, after Dandy). Never the coins that merely share the name
+ * from before the post.
  *
  * Its own file because it is a switch over what rising.ts and narrative-frame.ts already decide:
  * in 'shadow' none of this is read and every card is exactly what it was; in 'live' the pick
@@ -15,8 +16,8 @@
  *   picked                   `matched`, the coin, `picked: true` ("Coin for this post"), and the
  *                            facts that hold of it as evidence (links this post, same picture,
  *                            launched N minutes after) — a link is evidence, the pick is the coin.
- *   waiting / none           Create: `none` when no coin uses the name, else `unsure` with
- *                            `ownerList` — the count is the owner's, everyone else sees Create.
+ *   waiting / none           Create: `none` when no coin was made after the post, else `unsure`
+ *                            with up to three, "See N coins", for everyone.
  *   no pick row yet          the card as the name search left it while the search is still
  *                            pending or failed (a dash, "Couldn't check"); otherwise Create.
  *
@@ -31,7 +32,7 @@
 import type { Db } from '@insidor/store';
 import { missingTable } from '@insidor/store';
 
-import type { WireCoin, WireCoinEvidence, WirePostCoinLink } from './wire.ts';
+import type { WireCoin, WireCoinEvidence, WirePostCoinLink, WireRacingCoin } from './wire.ts';
 
 /** A post's pick as the card needs it: the coin, or none, and the ties that found it. */
 export interface CardPick {
@@ -39,14 +40,16 @@ export interface CardPick {
   readonly outcome: 'picked' | 'waiting' | 'none';
   readonly ties: readonly string[];
   readonly launchedAfterMs: number | null;
+  /** The racing coins kept on the pick (the race, core match/coin-race.ts); empty when none. */
+  readonly racing?: readonly string[];
 }
 
 /** Each post's pick (0113), with the ties its candidate row recorded. Empty before 0113. */
 export async function loadPostPicks(db: Db, itemIds: readonly string[]): Promise<ReadonlyMap<string, CardPick>> {
   if (itemIds.length === 0) return new Map();
   try {
-    const rows = await db.query<{ item_id: string; address: string | null; outcome: CardPick['outcome']; ties: unknown; after: number | string | null }>(
-      `select p.item_id, p.address, p.outcome, c.evidence -> 'ties' as ties, (c.evidence ->> 'launchedAfterMs') as after
+    const rows = await db.query<{ item_id: string; address: string | null; outcome: CardPick['outcome']; ties: unknown; after: number | string | null; racing: unknown }>(
+      `select p.item_id, p.address, p.outcome, c.evidence -> 'ties' as ties, (c.evidence ->> 'launchedAfterMs') as after, p.evidence -> 'racing' as racing
          from internal.post_coin_pick p
          left join internal.one_coin_candidate c on c.item_id = p.item_id and c.address = p.address
         where p.item_id = any($1::text[])`,
@@ -57,6 +60,7 @@ export async function loadPostPicks(db: Db, itemIds: readonly string[]): Promise
       outcome: r.outcome,
       ties: Array.isArray(r.ties) ? r.ties.filter((t): t is string => typeof t === 'string') : [],
       launchedAfterMs: r.after === null || r.after === undefined || !Number.isFinite(Number(r.after)) ? null : Number(r.after),
+      racing: Array.isArray(r.racing) ? r.racing.filter((a): a is string => typeof a === 'string') : [],
     }] as const));
   } catch (e) {
     if (missingTable(e)) return new Map();
@@ -79,20 +83,48 @@ export async function loadNarrativePicks(db: Db, narrativeIds: readonly string[]
   }
 }
 
-/** The facts that hold of the picked coin against the post, as the card says them; unknown stays null. */
-export function pickedEvidence(pick: CardPick, launchedAfterMs: number | null): WireCoinEvidence {
+/**
+ * The facts that hold of the picked coin against the post, as the card says them; unknown stays null.
+ * `racers`: the race's coins as projected (any order, any extra ignored); the card lists them (PvP).
+ */
+export function pickedEvidence(pick: CardPick, launchedAfterMs: number | null, racers: readonly WireCoin[] = []): WireCoinEvidence {
+  const racing = pick.address !== null && (pick.racing ?? []).length >= 2 && (pick.racing ?? []).includes(pick.address);
+  const listed = racing ? racingCoinsOf(pick.racing ?? [], racers) : null;
   return {
     linksPost: pick.ties.includes('link') ? true : null,
     samePicture: pick.ties.includes('picture') ? true : null,
     launchedAfterMs: pick.launchedAfterMs ?? launchedAfterMs,
     picked: true,
+    /* The race is said only when the picked coin is one of the racers: "See N coins" beside it. */
+    ...(racing ? { racing: (pick.racing ?? []).length } : {}),
+    ...(listed !== null ? { racingCoins: listed } : {}),
   };
+}
+
+/**
+ * The race's coins the card lists, highest market cap first and an unread cap last (never ranked as
+ * $0). Null under two: a "PvP" of one coin on screen would be a race nobody can see.
+ */
+export function racingCoinsOf(addresses: readonly string[], racers: readonly WireCoin[]): readonly [WireRacingCoin, WireRacingCoin, ...WireRacingCoin[]] | null {
+  const wanted = new Set(addresses);
+  const seen = new Set<string>();
+  const out: WireRacingCoin[] = [];
+  for (const c of racers) {
+    if (!wanted.has(c.address) || seen.has(c.address)) continue;
+    seen.add(c.address);
+    out.push({ coinId: c.coinId, address: c.address, ticker: c.ticker, imageUrl: c.imageUrl, marketCapUsd: c.marketCapUsd, priceChange24h: c.priceChange24h });
+  }
+  const cap = (c: WireRacingCoin) => (c.marketCapUsd.v === null ? -1 : c.marketCapUsd.v);
+  out.sort((a, b) => cap(b) - cap(a));
+  const [a, b, ...rest] = out;
+  return a === undefined || b === undefined ? null : [a, b, ...rest];
 }
 
 /**
  * The card's coin line in live mode, from what the old rule would have shown (`before`), the pick,
  * and the picked coin's projection (null when we cannot project it: it waits, as any coin does).
  * `listed`: how many coins share the name (the owner's list). `wrong`: the coins the owner called wrong.
+ * `racers`: the race's coins as projected, for the PvP card's list; a coin called wrong is never listed.
  */
 export function liveCoinLine(
   before: WirePostCoinLink,
@@ -100,13 +132,17 @@ export function liveCoinLine(
   coin: WireCoin | null,
   listed: { readonly count: number; readonly more: boolean },
   wrong: ReadonlySet<string>,
+  racers: readonly WireCoin[] = [],
 ): WirePostCoinLink {
   if (pick?.outcome === 'picked' && pick.address !== null && coin !== null && !wrong.has(pick.address)) {
     const posted = before.kind === 'matched' ? before.evidence.launchedAfterMs : null;
-    return { kind: 'matched', coin, evidence: pickedEvidence(pick, posted) };
+    return { kind: 'matched', coin, evidence: pickedEvidence(pick, posted, racers.filter((r) => !wrong.has(r.address))) };
   }
   /* Not judged yet: a search still pending or failed says so, as before; never a guessed Create. */
   if (pick === undefined && (before.kind === 'pending' || before.kind === 'unchecked')) return before;
   if (listed.count === 0) return { kind: 'none' };
-  return listed.more ? { kind: 'unsure', claimCount: listed.count, more: true, ownerList: true } : { kind: 'unsure', claimCount: listed.count, ownerList: true };
+  /* ★ EVERYONE SEES THE TOP THREE (the owner, 2026-10-26, Dandy): `listed` is the coins made after
+     the post, at most three (rising.ts POST_COINS_SHOWN), so "See 3 coins" is shown to every reader,
+     not the owner alone; the sheet lists the same three, highest market cap first. */
+  return listed.more ? { kind: 'unsure', claimCount: listed.count, more: true } : { kind: 'unsure', claimCount: listed.count };
 }

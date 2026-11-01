@@ -47,6 +47,20 @@ interface FingerprintRow {
   key: string;
 }
 
+/** A stored post a huge account has just shared (`sharedOriginals`), with the share's facts. */
+export interface SharedOriginal {
+  readonly item: Item;
+  readonly byItemId: string;
+  readonly byAuthorKey: string;
+  /** The sharing account's handle; null when we hold none. */
+  readonly handle: string | null;
+  readonly followers: number | null;
+  /** The sharing post's own text, as stored. */
+  readonly words: string;
+  readonly how: 'quoted' | 'samePicture' | 'reposted';
+  readonly sharedAtMs: number;
+}
+
 /** The judge's newest answer about one post, as much of it as the per-post rule reads. */
 export interface TrackingJudgement {
   readonly coinable: boolean;
@@ -65,12 +79,29 @@ export interface TrackingFacts {
    */
   readonly onForYou: ReadonlySet<string>;
   readonly catchAll: ReadonlySet<string>;
+  /**
+   * Credited by the judge's own lane alone (`judged`, 0142): no search found it. TRACK reads such a
+   * yes beside the climbers rather than first (work/track-gate.ts `rereadTier`). Absent: none known.
+   */
+  readonly judgedOnly?: ReadonlySet<string>;
   /** The promoted, unmerged stories each post is in. A post in none is absent. */
   readonly storiesOf: ReadonlyMap<string, readonly string[]>;
   /** Every member of those stories. */
   readonly membersOf: ReadonlyMap<string, readonly string[]>;
-  /** The newest judgement per post and per member. A post never judged is absent, never a "no". */
+  /**
+   * The newest answer to the post question per post and per member — never a kind answer, whose
+   * yes/no is not the judge's verdict on the post (the projector reads it the same way). A post
+   * never judged is absent, never a "no".
+   */
   readonly judged: ReadonlyMap<string, TrackingJudgement>;
+  /**
+   * The kind label, only when a post's newest answer of all is a kind answer (`post-kind…`: a held
+   * kind, the shill rule's AD, the close-match NOT_MEME_MATCH). Whether it holds is policy's
+   * (`judge.heldKinds`, core `heldKind`). Absent when the newest answer is the post question's.
+   */
+  readonly kindOf: ReadonlyMap<string, string>;
+  /** The owner's newest call on a post (0054), which outranks the judge either way. Absent: none. */
+  readonly ownerCall: ReadonlyMap<string, 'meme' | 'not'>;
 }
 
 const SELECT_ITEM_COLUMNS = `
@@ -268,6 +299,40 @@ export class PgItemRepo implements ItemRepo {
    * Note which catch-all lane found these posts (0025). The first lane to find a post
    * keeps it: a post the media lane found again later was still found by the first one.
    */
+  /**
+   * ★ The posts the judge called a meme while they were under `maxAgeMs` old, judged since
+   * `judgedSince`, that no lane has credited: credited to 'judged' (0142) so TRACK re-reads their views
+   * and For You may show them (services/runner work/credit-judged.ts). Observed posts only, at most
+   * `limit`, newest judged first. Returns the ids credited.
+   */
+  async creditJudged(judgedSince: Millis, maxAgeMs: number, limit: number, at: Millis): Promise<readonly string[]> {
+    if (limit <= 0) return [];
+    const rows = await this.#db.query<{ item_id: string }>(
+      `with latest as (
+         select distinct on (j.item_id) j.item_id, j.coinable, j.judged_at
+           from internal.post_judgement j
+          where j.judged_at >= $1 and j.prompt_id not like 'post-kind%'
+          order by j.item_id, j.judged_at desc
+       ), due as (
+         select l.item_id
+           from latest l
+           join public.item i on i.item_id = l.item_id
+          where l.coinable
+            and i.origin = 'observed'
+            and coalesce(i.posted_at, i.first_seen_at) >= $4::timestamptz - make_interval(secs => $2::double precision / 1000)
+            and not exists (select 1 from internal.item_found_by f where f.item_id = l.item_id)
+          order by l.judged_at desc
+          limit $3
+       )
+       insert into internal.item_found_by (item_id, lane, found_at)
+       select item_id, 'judged', $4 from due
+       on conflict (item_id) do nothing
+       returning item_id`,
+      [toTimestamp(judgedSince), maxAgeMs, limit, toTimestamp(at)],
+    );
+    return rows.map((r) => r.item_id);
+  }
+
   async markFoundBy(itemIds: readonly ItemId[], lane: string, at: Millis): Promise<void> {
     if (itemIds.length === 0) return;
     await this.#db.query(
@@ -385,6 +450,76 @@ export class PgItemRepo implements ItemRepo {
     );
     const fingerprints = await this.#fingerprintsFor(rows.map((row) => row.item_id));
     return rows.map((row) => ({ item: this.#toItem(row, fingerprints), by: row.by_item }));
+  }
+
+  /**
+   * Stored posts a huge account has just shared (Policy.judge.resurface), whatever their age and
+   * whatever answer they have: the posts that the posts first seen since `sharedSince`, by an account
+   * with at least `minFollowers` followers as last read, quote (`reproduction_of`) or carry the same
+   * first picture or video address of (an earlier post, as `reproducedOriginals` reads it). Only
+   * observed originals by another account, and only shares not yet asked about (internal.resurfacing,
+   * 0139). One share a post — its newest — newest share first, at most `limit`; each with the
+   * sharing post's id, account, followers, words, how it shared, and its time (its post time, else
+   * its first sight).
+   */
+  async sharedOriginals(args: { readonly sharedSince: Millis; readonly minFollowers: number; readonly limit: number; readonly keyHandles?: readonly string[] }): Promise<readonly SharedOriginal[]> {
+    if (args.limit <= 0) return [];
+    const rows = await this.#db.query<ItemRow & { by_item: string; by_author: string; by_handle: string | null; by_followers: string | number | null; by_words: string; how: 'quoted' | 'samePicture' | 'reposted'; shared_at: Date | string }>(
+      `with q as (
+         select i.item_id, i.author_key, i.posted_at, i.first_seen_at, i.reproduction_of, i.rebroadcast_of, i.media->0->>'uri' as m, i.body,
+                a.handle, a.follower_count
+           from public.item i
+           join public.author a on a.author_key = i.author_key
+          where i.first_seen_at >= $1
+            and i.origin = 'observed'
+            and (a.follower_count >= $2 or lower(a.handle) = any($4::text[]))
+       ), pairs as (
+         select q.reproduction_of as oid, q.item_id as by_item, q.author_key as by_author, q.handle as by_handle,
+                q.follower_count as by_followers, q.body as by_words, 'quoted' as how,
+                coalesce(q.posted_at, q.first_seen_at) as shared_at
+           from q where q.reproduction_of is not null and q.rebroadcast_of is null
+         union all
+         /* ★ A plain repost (0140): the account put the post itself in front of its followers. */
+         select q.rebroadcast_of, q.item_id, q.author_key, q.handle, q.follower_count, q.body, 'reposted',
+                coalesce(q.posted_at, q.first_seen_at)
+           from q where q.rebroadcast_of is not null
+         union all
+         select o.item_id, q.item_id, q.author_key, q.handle, q.follower_count, q.body, 'samePicture',
+                coalesce(q.posted_at, q.first_seen_at)
+           from q
+           join public.item o on o.media->0->>'uri' = q.m
+                             and o.posted_at < q.posted_at
+          where q.m is not null and q.rebroadcast_of is null
+       ), picked as (
+         select distinct on (p.oid) p.*
+           from pairs p
+           join public.item o on o.item_id = p.oid
+          where o.origin = 'observed'
+            and o.author_key <> p.by_author
+            and not exists (select 1 from internal.resurfacing r where r.item_id = p.oid and r.by_item_id = p.by_item)
+          order by p.oid, p.shared_at desc, (p.how = 'reposted') desc, (p.how = 'quoted') desc
+       )
+       select i.item_id, i.source, i.source_item_id, i.origin, i.author_key, i.posted_at, i.first_seen_at,
+              i.lang, i.body, i.media, i.counters, i.rebroadcast_of, i.reproduction_of,
+              i.format_ids, i.raw_ref,
+              picked.by_item, picked.by_author, picked.by_handle, picked.by_followers, picked.by_words, picked.how, picked.shared_at
+         from picked
+         join public.item i on i.item_id = picked.oid
+        order by picked.shared_at desc
+        limit $3`,
+      [toTimestamp(args.sharedSince), args.minFollowers, args.limit, (args.keyHandles ?? []).map((h) => h.toLowerCase())],
+    );
+    const fingerprints = await this.#fingerprintsFor(rows.map((row) => row.item_id));
+    return rows.map((row) => ({
+      item: this.#toItem(row, fingerprints),
+      byItemId: row.by_item,
+      byAuthorKey: row.by_author,
+      handle: row.by_handle,
+      followers: row.by_followers === null ? null : Number(row.by_followers),
+      words: row.by_words,
+      how: row.how,
+      sharedAtMs: new Date(row.shared_at).getTime(),
+    }));
   }
 
   /**
@@ -580,12 +715,20 @@ export class PgItemRepo implements ItemRepo {
     const rows = await this.#db.query<ItemRow>(
       `with recent as (
          select i.item_id, i.source, i.posted_at, i.first_seen_at,
+                /* ★ ANY JUDGED YES, HOWEVER IT CAME (2026-10-28): a post held without a lane's credit (a coin's link
+                   read it, a quote pulled it in) and judged yes was never re-read, so its views stayed at the
+                   first count and it could never clear For You's bar however big it grew (@Theveripost's new
+                   marsupial: 5,136 views at its one reading, a yes, never read again). */
                 (i.posted_at >= $11
-                 and exists (select 1 from internal.item_found_by f where f.item_id = i.item_id)
                  and coalesce((select j.coinable from internal.post_judgement j
                                 where j.item_id = i.item_id and j.prompt_id not like 'post-kind%'
                                 order by j.judged_at desc, j.id desc limit 1), false)
                  and not exists (select 1 from public.rising_row r where r.item_id = i.item_id and r.feed_id = 'fyp')) as yes,
+                /* ★ ON A FEED'S LIVE FRAME, KEPT FIRST (2026-10-28): the pick below is cut at its limit, and every
+                   promoted narrative's members are kept too — thousands a day, newest first — so Popular's posts
+                   (the new marsupial among them, three hours unread at 998k) fell past the cut and TRACK never
+                   saw them. The 120 posts on screen are always in the pick. */
+                exists (select 1 from public.rising_row r where r.item_id = i.item_id) as live,
                 (exists (select 1 from public.story_member m
                            join public.story s on s.story_id = m.story_id
                           where m.item_id = i.item_id and s.state = 'promoted' and s.merged_into is null)
@@ -600,7 +743,7 @@ export class PgItemRepo implements ItemRepo {
            from public.item i
           where i.first_seen_at >= $1
        ), picked as (
-         select r.item_id, r.yes, r.kept or r.yes as kept, r.first_seen_at from recent r
+         select r.item_id, r.yes, r.live, r.kept or r.yes as kept, r.first_seen_at from recent r
           where r.kept or r.yes
              or (r.posted_at >= (case when r.source = $8 then $9::timestamptz else $3::timestamptz end)
                  and exists (select 1 from internal.item_found_by f where f.item_id = r.item_id)
@@ -609,7 +752,7 @@ export class PgItemRepo implements ItemRepo {
                        where o.item_id = r.item_id and o.kind = 'reach' and o.value is not null
                        order by o.captured_at desc limit 1)
                      >= (case when r.source = $8 then $10::float8 else $4::float8 end) * greatest(extract(epoch from ($5::timestamptz - r.posted_at)) / 60, 1))
-          order by r.yes desc, (r.kept or r.yes) desc, r.first_seen_at desc
+          order by r.live desc, r.yes desc, (r.kept or r.yes) desc, r.first_seen_at desc
           limit $2
        )
        select item.item_id, item.source, item.source_item_id, item.origin, item.author_key,
@@ -617,7 +760,7 @@ export class PgItemRepo implements ItemRepo {
               item.rebroadcast_of, item.reproduction_of, item.format_ids, item.raw_ref
          from picked p
          join public.item item on item.item_id = p.item_id
-        order by p.yes desc, p.kept desc, p.first_seen_at desc`,
+        order by p.live desc, p.yes desc, p.kept desc, p.first_seen_at desc`,
       [
         toTimestamp(at), limit, toTimestamp(watch.since), watch.minPerMinute, toTimestamp(watch.now), toTimestamp(watch.judgedSince), watch.judgedMinReach,
         /* No longer window: a source name nothing has, so every post takes the half-hour one. */
@@ -643,18 +786,23 @@ export class PgItemRepo implements ItemRepo {
     const onFeed = new Set<string>();
     const onForYou = new Set<string>();
     const catchAll = new Set<string>();
+    const judgedOnly = new Set<string>();
     const storiesOf = new Map<string, string[]>();
     const membersOf = new Map<string, string[]>();
     const judged = new Map<string, TrackingJudgement>();
-    if (itemIds.length === 0) return { onFeed, onForYou, catchAll, storiesOf, membersOf, judged };
+    const kindOf = new Map<string, string>();
+    const ownerCall = new Map<string, 'meme' | 'not'>();
+    if (itemIds.length === 0) return { onFeed, onForYou, catchAll, judgedOnly, storiesOf, membersOf, judged, kindOf, ownerCall };
     const ids = [...itemIds];
 
-    const where = await this.#db.query<{ item_id: string; on_feed: boolean; on_for_you: boolean; catch_all: boolean }>(
+    const where = await this.#db.query<{ item_id: string; on_feed: boolean; on_for_you: boolean; catch_all: boolean; judged_only: boolean }>(
       `select i.id as item_id,
               exists (select 1 from public.rising_row r where r.item_id = i.id) as on_feed,
               (exists (select 1 from public.rising_row r where r.item_id = i.id and r.feed_id = 'fyp')
                or exists (select 1 from public.feed_post p where p.item_id = i.id and p.feed_id = 'fyp' and p.withdrawn_at is null)) as on_for_you,
-              exists (select 1 from internal.item_found_by f where f.item_id = i.id) as catch_all
+              exists (select 1 from internal.item_found_by f where f.item_id = i.id) as catch_all,
+              (exists (select 1 from internal.item_found_by f where f.item_id = i.id and f.lane = 'judged')
+               and not exists (select 1 from internal.item_found_by f where f.item_id = i.id and f.lane <> 'judged')) as judged_only
          from unnest($1::text[]) as i(id)`,
       [ids],
     );
@@ -662,6 +810,7 @@ export class PgItemRepo implements ItemRepo {
       if (row.on_feed) onFeed.add(row.item_id);
       if (row.on_for_you) onForYou.add(row.item_id);
       if (row.catch_all) catchAll.add(row.item_id);
+      if (row.judged_only) judgedOnly.add(row.item_id);
     }
 
     /* ★ EACH STORY'S MEMBERS ONCE, NOT ONCE PER ASKED POST IN IT. This was one join of the asked
@@ -693,17 +842,49 @@ export class PgItemRepo implements ItemRepo {
     }
 
     const everyone = [...new Set([...ids, ...members.filter((m) => m.kind === 'member').map((m) => m.item_id)])];
-    const answers = await this.#db.query<{ item_id: string; coinable: boolean; confidence: number; looked_at: TrackingJudgement['lookedAt']; proposed_name: string | null }>(
-      `select distinct on (item_id) item_id, coinable, confidence, looked_at, proposed_name
-         from internal.post_judgement
-        where item_id = any($1::text[])
-        order by item_id, judged_at desc, id desc`,
+    /* ★ THE POST QUESTION'S ANSWER, THE KIND AND THE OWNER'S CALL APART, as the projector reads them
+       (services/project rising.ts). This was the newest row of all: a kind answer filed after a yes
+       (coinable false by construction) read as a "no", and a yes held by a kind could never be told
+       from a judge's no — nor a no the owner called a meme from one he did not. */
+    const answers = await this.#db.query<{
+      item_id: string;
+      coinable: boolean | null;
+      confidence: number | null;
+      looked_at: TrackingJudgement['lookedAt'] | null;
+      proposed_name: string | null;
+      kind_label: string | null;
+      owner_call: string | null;
+    }>(
+      `select u.id as item_id, j.coinable, j.confidence, j.looked_at, j.proposed_name, k.kind_label, oc.verdict as owner_call
+         from unnest($1::text[]) as u(id)
+         left join lateral (
+                select pj.coinable, pj.confidence, pj.looked_at, pj.proposed_name
+                  from internal.post_judgement pj
+                 where pj.item_id = u.id and pj.prompt_id not like 'post-kind%'
+                 order by pj.judged_at desc, pj.id desc
+                 limit 1) j on true
+         left join lateral (
+                select case when pj.prompt_id like 'post-kind%' then pj.proposed_name end as kind_label
+                  from internal.post_judgement pj
+                 where pj.item_id = u.id
+                 order by pj.judged_at desc, pj.id desc
+                 limit 1) k on true
+         left join lateral (
+                select ofb.verdict
+                  from internal.owner_feedback ofb
+                 where ofb.subject_kind = 'post' and ofb.item_id = u.id
+                 order by ofb.created_at desc, ofb.id desc
+                 limit 1) oc on true`,
       [everyone],
     );
     for (const a of answers) {
-      judged.set(a.item_id, { coinable: a.coinable, confidence: Number(a.confidence), lookedAt: a.looked_at, proposedName: a.proposed_name });
+      if (a.coinable !== null && a.confidence !== null && a.looked_at !== null) {
+        judged.set(a.item_id, { coinable: a.coinable, confidence: Number(a.confidence), lookedAt: a.looked_at, proposedName: a.proposed_name });
+      }
+      if (a.kind_label !== null) kindOf.set(a.item_id, a.kind_label);
+      if (a.owner_call === 'meme' || a.owner_call === 'not') ownerCall.set(a.item_id, a.owner_call);
     }
-    return { onFeed, onForYou, catchAll, storiesOf, membersOf, judged };
+    return { onFeed, onForYou, catchAll, judgedOnly, storiesOf, membersOf, judged, kindOf, ownerCall };
   }
 
   /**

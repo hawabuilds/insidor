@@ -100,8 +100,9 @@ export type SupervisedStage = (typeof SUPERVISED_STAGES)[number];
    searches (loops/name-search.ts, loops/quotes.ts), each with its own cap; with HEARTBEAT=on,
    HEARTBEAT_SLUG_NAMESEARCH and HEARTBEAT_SLUG_QUOTES. `onecoin`: one post, one coin (loops/one-coin.ts); with
    HEARTBEAT=on, HEARTBEAT_SLUG_ONECOIN. `accountwatch`: the account watch (loops/account-watch.ts), with
-   its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_ACCOUNTWATCH. */
-export const SUPERVISED_TASKS = ['discover', 'universe', 'missed', 'refill', 'finders', 'middle', 'readings', 'early', 'narratives', 'coinmodel', 'namesearch', 'quotes', 'onecoin', 'accountwatch'] as const;
+   its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_ACCOUNTWATCH. `postcheck`: name-only coins on screen put
+   to the judge (loops/coin-post-check.ts), with its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_POSTCHECK. */
+export const SUPERVISED_TASKS = ['discover', 'universe', 'missed', 'refill', 'finders', 'middle', 'readings', 'early', 'narratives', 'coinmodel', 'namesearch', 'quotes', 'onecoin', 'accountwatch', 'postcheck'] as const;
 
 export type SupervisedTask = (typeof SUPERVISED_TASKS)[number];
 
@@ -281,12 +282,8 @@ export interface RunnerConfig {
   /** OPEN_JUDGE_POST_FIRST: `second` (unset) asks the second host's model the post question first; `router` the router's. */
   readonly postJudgeFirst: PostFirst;
   /**
-   * The image embedding vendor, or dormant. Dormant is a supported state: posts go without
-   * vectors and GROUP groups them on the free tiers. The key is the only thing to set.
-   */
-  readonly embeddings: { readonly state: 'dormant' } | { readonly state: 'configured'; readonly apiKey: string; readonly baseUrl: string };
-  /**
    * Our own embedding service (services/embed), or dormant: EMBED_SERVICE_URL and EMBED_SECRET.
+   * Dormant is a supported state: posts go without vectors and GROUP groups them on the free tiers.
    * Configured or not, it embeds only when the policy's picture space is its space
    * (Policy.group.image.space; embed-port.ts): setting these two changes nothing on its own, so the
    * service can be deployed and tried before the policy edit that switches to it.
@@ -525,14 +522,6 @@ export function loadRunnerConfig(env: Env, openOnly: boolean = DEFAULT_POLICY.ju
     openJudge: readOpenJudgeSetup(env),
     openJudgeBackup: readOpenJudgeBackupSetup(judgeEnv),
     postJudgeFirst: readPostFirst(env),
-    embeddings:
-      (env['VOYAGE_API_KEY'] ?? '').trim() === ''
-        ? { state: 'dormant' }
-        : {
-            state: 'configured',
-            apiKey: (env['VOYAGE_API_KEY'] ?? '').trim(),
-            baseUrl: (env['VOYAGE_API_BASE'] ?? '').trim() || 'https://api.voyageai.com',
-          },
     selfEmbed:
       (env['EMBED_SERVICE_URL'] ?? '').trim() === '' || (env['EMBED_SECRET'] ?? '').trim() === ''
         ? { state: 'dormant' }

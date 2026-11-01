@@ -303,6 +303,8 @@ export interface NarrativePair {
   readonly b: string;
   readonly meaning: number;
   readonly samePicture: boolean;
+  /** Both posts carry the same uploaded video (the caller's video key): links whatever the words (`narrative.sameVideo`). */
+  readonly sameVideo?: boolean;
 }
 
 export interface FormedNarrative {
@@ -369,6 +371,15 @@ export function groupNarratives(input: GroupNarrativesInput, p: Policy): Grouped
   const links = { name: 0, picture: 0, topic: 0 };
   const edges: [string, string][] = [];
   for (const pair of input.pairs) {
+    /* ★ The same uploaded video links whatever the words say (the H2O monkey, 2026-10-26). */
+    if (n.sameVideo.on && pair.sameVideo === true && pair.a !== pair.b) {
+      if (!details.has(pair.a) || !details.has(pair.b)) continue;
+      if (Math.abs((atOf.get(pair.a) ?? 0) - (atOf.get(pair.b) ?? 0)) > n.sameVideo.maxGapMs) continue;
+      if (input.calls.apart.has(pairKey(pair.a, pair.b))) continue;
+      links.picture += 1;
+      edges.push([pair.a, pair.b]);
+      continue;
+    }
     if (pair.a === pair.b || pair.meaning < Math.min(n.sameMeaning, n.nameMeaning)) continue;
     const da = details.get(pair.a);
     const db = details.get(pair.b);
@@ -839,6 +850,58 @@ function gainIn(run: readonly [number, number, number], from: number, to: number
 }
 
 /**
+ * One post's views at `t`: 0 before it went up; from its going up to our first reading, a straight rise
+ * from 0 to that first count (the views it had when we found it, spread over the time it was up, as
+ * the post sheet's dashed rise draws it); between two readings, the straight line between them; after
+ * its last reading, that count. A post with no counted reading adds 0. With no posting time, its first
+ * count stands from its first reading on.
+ */
+function reachAt(post: MemberReach, t: number): number {
+  const pts = post.points.filter((x): x is { atMs: number; reach: number } => x.reach !== null).sort((a, b) => a.atMs - b.atMs);
+  const first = pts[0];
+  if (first === undefined) return 0;
+  if (t < first.atMs) {
+    const up = post.postedAtMs;
+    if (up === null || t <= up || up >= first.atMs) return 0;
+    return (first.reach * (t - up)) / (first.atMs - up);
+  }
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1] as { atMs: number; reach: number };
+    const b = pts[i] as { atMs: number; reach: number };
+    if (t < b.atMs) return a.reach + (Math.max(a.reach, b.reach) - a.reach) * ((t - a.atMs) / (b.atMs - a.atMs));
+  }
+  return (pts[pts.length - 1] as { reach: number }).reach;
+}
+
+/**
+ * ★ TOTAL VIEWS OVER TIME (the owner, 2026-10-27, the narrative chart: "fix the narrative start"). Every
+ * post's views at the end of each `stepMs` slot from `fromMs` to now, added up (`reachAt`): a post that
+ * joined with a million views brings them in over the time it was up before we read it, not all at the
+ * story's first post. The slots start at the first post's going up (or its first reading) inside the
+ * span, so the line starts at 0 there and ends on every post's newest count. Separate from
+ * `gainedSeries`, which still counts only what was gained while read.
+ */
+export function totalReachSeries(members: readonly MemberReach[], fromMs: number, nowMs: number, stepMs: number, maxSlots: number): GainedSeries {
+  const starts = members.flatMap((m) => {
+    const read = m.points.filter((x) => x.reach !== null).map((x) => x.atMs);
+    const first = read.length === 0 ? null : Math.min(...read);
+    return first === null ? [] : [m.postedAtMs !== null && m.postedAtMs < first ? m.postedAtMs : first];
+  });
+  if (starts.length === 0) return { fromMs: nowMs, stepMs, values: [] };
+  const begin = Math.max(fromMs, Math.min(...starts));
+  const slots = Math.min(maxSlots, Math.max(1, Math.ceil((nowMs - begin) / stepMs)));
+  const start = nowMs - slots * stepMs;
+  const values: (number | null)[] = [];
+  for (let i = 0; i < slots; i++) {
+    const end = start + (i + 1) * stepMs;
+    let sum = 0;
+    for (const m of members) sum += reachAt(m, end);
+    values.push(Math.round(sum));
+  }
+  return { fromMs: start, stepMs, values };
+}
+
+/**
  * ★ PER POST, THEN ADDED UP (the owner, 2026-10-17). A post's gain between two of its readings is
  * spread evenly over the time between them (some sources are read less often, so one late jump
  * becomes the slope it was); before its first reading and after its last it adds nothing, never a
@@ -890,16 +953,31 @@ export function narrativeReach(members: readonly MemberReach[], nowMs: number, p
  * being read in the span at all — an outage, or before anything was read — never a zero. `counted`
  * posts were being read in it. The trending order's windows and the "All" line use this.
  */
-export function reachGained(members: readonly MemberReach[], fromMs: number, toMs: number): { readonly value: number | null; readonly counted: number } {
+export function reachGained(members: readonly MemberReach[], fromMs: number, toMs: number, opts: { readonly fromPost?: boolean } = {}): { readonly value: number | null; readonly counted: number } {
   let sum = 0;
   let counted = 0;
   for (const m of members) {
     const g = gainRuns(m.points);
-    if (g.first === null || g.last === null || g.last < fromMs || g.first >= toMs) continue;
+    if (g.first === null || g.last === null) continue;
+    /* ★ `fromPost` (the owner, 2026-10-28: "for posts less than 24 hrs why is the + view count not the same as
+       the post views"): the views a post had when first read are brought in as a straight rise from 0 at
+       its going up, as `totalReachSeries` draws them — so a day-old post's day gain is its whole count. Most
+       viewed's Today and Week read it this way; the trending speeds keep the no-spike rule above. */
+    const lead = opts.fromPost === true ? leadIn(m) : null;
+    const startMs = lead === null ? g.first : lead[0];
+    if (g.last < fromMs || startMs >= toMs) continue;
     counted += 1;
+    if (lead !== null) sum += gainIn(lead, fromMs, toMs);
     for (const run of g.runs) sum += gainIn(run, fromMs, toMs);
   }
   return { value: counted === 0 ? null : Math.round(sum), counted };
+}
+
+/** A post's views before our first reading, as one run from its going up (0) to that reading; null when its time or a count is unknown. */
+function leadIn(m: MemberReach): readonly [number, number, number] | null {
+  const first = m.points.filter((x): x is { atMs: number; reach: number } => x.reach !== null).sort((a, b) => a.atMs - b.atMs)[0];
+  if (first === undefined || m.postedAtMs === null || m.postedAtMs >= first.atMs) return null;
+  return [m.postedAtMs, first.atMs, first.reach];
 }
 
 /**

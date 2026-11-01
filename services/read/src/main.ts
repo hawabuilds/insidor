@@ -38,11 +38,15 @@ import { handle } from './routes.ts';
 import { createNarrativeLists } from './narrative-sorts.ts';
 import { createSorts } from './post-sorts.ts';
 import { createRunningCoins } from './running-coins.ts';
+import { createLaunchOdds } from './launch-odds.ts';
+import { createMarketWarm } from './market-warm.ts';
+import { heldTradesFrom } from './own-market.ts';
 import { coinHitFromQuote, createSearch } from './search.ts';
 import { createTradeCard } from './trade-card.ts';
 import { createWallet } from './wallet.ts';
 import { createReadServer } from './server.ts';
 import { createBoardStream } from './stream.ts';
+import { createLiveCoins } from './live-coins.ts';
 
 const log = createLogger();
 
@@ -67,6 +71,8 @@ const IDLE_CLIENT_MS = 120_000;
 const MARKET_TIMEOUT_MS = 6_000;
 /** A curve account read is kept this long; the page polls, and a curve moves trade by trade. */
 const CURVE_KEEP_MS = 15_000;
+/** chainwatch is on the same private network: a reply slower than this is taken as no reply, and the market source answers. */
+const HELD_TRADES_TIMEOUT_MS = 400;
 /** A coin's profile (links, day volume) is kept this long: a page polls, and links rarely change. */
 const PROFILE_KEEP_MS = 60_000;
 /** Profiles held at once; past it the oldest-kept go, so a day of opened coins cannot grow the process. */
@@ -206,8 +212,15 @@ async function main(): Promise<void> {
     timeoutMs: MARKET_TIMEOUT_MS,
     now: Date.now,
   });
+  /* ★ An older coin's chart from the keyless public API when `MARKET_OLDER_CANDLES=free` (config.ts). */
+  const olderCoins = cfg.olderCandlesFree
+    ? geckoterminal({ plan: 'free', baseUrl: 'https://api.geckoterminal.com/api/v2', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS, now: Date.now })
+    : undefined;
   const market = {
     market: marketData,
+    ...(olderCoins === undefined ? {} : { olderCoins }),
+    /* Our own candles and chainwatch's latest trades first (own-market.ts); the source above otherwise. */
+    heldTrades: heldTradesFrom(cfg.liveUpstreamUrl, HELD_TRADES_TIMEOUT_MS),
     curveProgress:
       chain === null
         ? null
@@ -313,19 +326,24 @@ async function main(): Promise<void> {
     now: Date.now,
     solCandles: async (untilMs, minutes) => (await marketData.history(SOL, untilMs, 1, minutes)).candles,
   });
-  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins() };
+  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(), launchOdds: createLaunchOdds() };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */
   const prepared = createPrepared({ db: deps.db, log, build: (url) => handle('GET', url, routeDeps, '') });
   kept = prepared;
-  const server = createReadServer({ ...routeDeps, allowedOrigins: cfg.allowedOrigins, stream, prepared });
+  /* ★ Every trade of the coins on the phones' screens, from the coin watcher (live-coins.ts). */
+  const liveCoins = createLiveCoins(cfg.liveUpstreamUrl, log);
+  const server = createReadServer({ ...routeDeps, allowedOrigins: cfg.allowedOrigins, stream, prepared, liveCoins });
 
   server.listen(cfg.port, () => log.info('listening', { port: cfg.port, origins: cfg.allowedOrigins }));
   notifier.start();
   prepared.start();
   /* The first screens of the app, built at boot so the first phone after a deploy does not wait. */
   prepared.warm(WARM_URLS);
+  /* ★ The token pages people are about to open, read ahead (market-warm.ts): the first tap is instant. */
+  const marketWarm = createMarketWarm({ db: deps.db, log, market: marketData });
+  marketWarm.start();
 
   const stop = async (signal: string): Promise<void> => {
     log.info('shutting down', { signal, streams: stream.size() });
@@ -333,6 +351,8 @@ async function main(): Promise<void> {
        `server.close()` ahead of this would wait for connections that are designed not to
        end and the process would hang until the platform killed it. */
     stream.close();
+    liveCoins.close();
+    marketWarm.stop();
     prepared.close();
     await notifier.close();
     server.close();

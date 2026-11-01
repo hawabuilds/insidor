@@ -7,7 +7,7 @@
  * and writing SQL somewhere that is not here.
  */
 
-export { createPool, asDb, withTransaction, withAdvisoryLock, DB_ROLE } from './client.ts';
+export { createPool, asDb, serialDb, withTransaction, withAdvisoryLock, DB_ROLE } from './client.ts';
 export type { Db, DbRole, PoolOptions } from './client.ts';
 
 export { migrate, loadMigrations, planMigrations } from './migrate.ts';
@@ -16,7 +16,7 @@ export type { MigrationFile, MigrateResult } from './migrate.ts';
 export { NotImplemented } from './not-implemented.ts';
 
 export { PgItemRepo } from './repo/items.ts';
-export type { TrackingFacts, TrackingJudgement } from './repo/items.ts';
+export type { SharedOriginal, TrackingFacts, TrackingJudgement } from './repo/items.ts';
 export { PgAuthorRepo } from './repo/authors.ts';
 export { PgObservationRepo } from './repo/observations.ts';
 export { PgStoryRepo } from './repo/stories.ts';
@@ -40,6 +40,12 @@ export { PgOneCoinRepo } from './repo/one-coin.ts';
 export { PgMissedRunnerRepo, runnerKey, type RunnerCoinRow, type RunnerPostRow } from './repo/missed-runners.ts';
 export { PgCoinFirstRepo } from './repo/coin-first.ts';
 export type { AccountCoinRow, CoinFirstRecord, CoinFirstRole, CoinFirstRow, CoinFirstWrite, CoinOriginPost, CoinOrigins, CoinTie } from './repo/coin-first.ts';
+export { PgChartRepo } from './repo/coin-chart.ts';
+export { PgCandleCapRepo } from './repo/candle-caps.ts';
+export type { CandleCap } from './repo/candle-caps.ts';
+export type { CandleDeltaWrite, ChartCoinWrite, ChartWrite, LaunchOpenWrite } from './repo/coin-chart.ts';
+export { PgSmartWalletRepo } from './repo/smart-wallets.ts';
+export type { SmartWalletRules, SmartWalletRun } from './repo/smart-wallets.ts';
 export { PgTradeFeedRepo } from './repo/trade-feed.ts';
 export type { CoverWrite, FeedDay, OpeningWrite, TradeFeedWrite, TradeMinuteWrite, TradeStateWrite, UnmeasuredReason, WatchedCoin } from './repo/trade-feed.ts';
 export type { CandidateRow, ExistingCoinRow, MinuteRow, PickKind, PickWrite, PriorCoinRow, RecentLaunch, RecentPost, StoredPick, TradeRollup } from './repo/one-coin.ts';
@@ -61,6 +67,8 @@ export { PgQuoteTargetRepo, type QuoteTarget } from './repo/quote-targets.ts';
 /* The account watch's accounts (Policy.feed.accountWatch): accounts whose viral posts were coined again and again. */
 export { PgWatchAccountRepo, type WatchAccount } from './repo/watch-accounts.ts';
 export { PgJudgeShadowRepo } from './repo/judge-shadow.ts';
+export { PgViralMomentRepo, type StoredViral, type ViralDue, type ViralRecord } from './repo/viral-moment.ts';
+export { PgResurfacingRepo, type ResurfaceAsk, type StoredShare } from './repo/resurfacing.ts';
 export type { ShadowPair } from './repo/judge-shadow.ts';
 export { PgOwnerAlertRepo } from './repo/owner-alerts.ts';
 export type { OwnerAlert } from './repo/owner-alerts.ts';
@@ -76,6 +84,8 @@ export type { AppliedExamples, CoinedPostRow, ExamplesVersion, GoldAddition, Mis
 export type { GrowthPair, LaneMeasured, RecallDay, RecallRow, RecallRun } from './repo/recall.ts';
 export { PgImageEmbeddingRepo } from './repo/image-embeddings.ts';
 export { PgImagePairRepo } from './repo/image-pairs.ts';
+export { PgCoinPostCheckRepo } from './repo/coin-post-check.ts';
+export type { CoinPostDue } from './repo/coin-post-check.ts';
 export type { ImageMatch, UnembeddedImage } from './repo/image-embeddings.ts';
 export { PgCoinVectorRepo } from './repo/coin-vectors.ts';
 export type { CoinVectorKey } from './repo/coin-vectors.ts';

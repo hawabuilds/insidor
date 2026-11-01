@@ -26,8 +26,8 @@ import { instantFrom, measuredFrom } from '../format/measure.ts';
 import { postPicFile } from '../post-pic.ts';
 import { posterPicFile } from '../poster-pic.ts';
 import type { BoardProvenance, BoardRow, BoardTick, Spark, SparkPoint, Tone } from './wire/board.ts';
-import type { Coin, CoinEvidence, CoinLink, CoinOrigin, MarketCapBasis, PostCoinLink } from './wire/coin.ts';
-import type { OlderCoin, PostInStory, PostTranslation, QuotedPost, RisingFeed, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
+import type { Coin, CoinEvidence, CoinLink, CoinOrigin, MarketCapBasis, PostCoinLink, RacingCoin } from './wire/coin.ts';
+import type { OlderCoin, PostInStory, PostTranslation, QuotedPost, RisingFeed, SharedBy, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
 import type { DiscussionPost, EarliestPost, Evidence, InWindow, NarrativesList, NarrativesPage, PostViews, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
 import type { Candle, CoinMarket, MarketPair, MarketTimeframe, MarketTrade } from './wire/market.ts';
 import type { CreatedCoin, Gain, Holding, Portfolio, PortfolioRange } from './wire/wallet.ts';
@@ -40,6 +40,7 @@ import {
   OLDER_COIN_FIELDS,
   QUOTED_POST_FIELDS,
   RISING_POST_FIELDS,
+  SHARED_BY_FIELDS,
   STORY_FIELDS,
 } from './wire/fields.ts';
 
@@ -502,6 +503,8 @@ export function decodeStory(raw: unknown, path = '$.story'): Story {
     viewsTotalPosts: count(o.viewsTotalPosts),
     viewsGained: decodeViewsGained(o.viewsGained),
     viewsGainedAll: decodeViewsGained(o.viewsGainedAll),
+    viewsTotals: decodeViewsGained(o.viewsTotals),
+    viewsTotalsAll: decodeViewsGained(o.viewsTotalsAll),
     postViews: decodePostViews(o.postViews),
     inWindow: decodeInWindow(o.inWindow, `${path}.inWindow`),
     /* A top coin that does not decode is dropped, never the page: the card then says no coin is settled. */
@@ -666,6 +669,40 @@ export function decodeRisingPost(raw: unknown, path = '$.post'): RisingPost {
     ...decodeInStory(o.inStory),
     ...decodeQuote(o.quote, `${path}.quote`),
     ...decodeDeleted(o.deletedAt),
+    ...decodeSharedBy(o.sharedBy, `${path}.sharedBy`),
+  };
+}
+
+/**
+ * A huge account's share of the card's post. Absent or null: none. One that is not readable (no id,
+ * no @handle, an unknown way of sharing) is dropped and the card shown without it — another
+ * account's post is never a reason to refuse the card. An unreadable time is "not reported".
+ */
+export function decodeSharedBy(raw: unknown, path = '$.sharedBy'): { sharedBy?: SharedBy } {
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const o = pick(raw as Record<string, unknown>, SHARED_BY_FIELDS);
+  const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
+  const id = text(o.id);
+  const authorLabel = text(o.authorLabel);
+  const how = o.how === 'quoted' || o.how === 'samePicture' || o.how === 'reposted' ? o.how : null;
+  if (id === null || authorLabel === null || !authorLabel.startsWith('@') || how === null) return {};
+  let at: Instant;
+  try {
+    at = instantAt(o.at, `${path}.at`, 'not_reported');
+  } catch {
+    at = instantFrom(null, 'not_reported');
+  }
+  return {
+    sharedBy: {
+      id,
+      authorLabel,
+      authorName: text(o.authorName),
+      authorPictureUrl: httpsOrNull(o.authorPictureUrl),
+      authorPictureFile: posterPicFile(o.authorPictureFile),
+      how,
+      at,
+      permalink: httpsOrNull(o.permalink),
+    },
   };
 }
 
@@ -860,6 +897,8 @@ export function decodeCoinMarket(raw: unknown, path = '$.market'): CoinMarket {
     timeframe,
     venue,
     candles,
+    /* Absent (an older read service) or null: the chart reaches the coin's launch. */
+    chartFrom: (() => { const c = o['chartFrom']; if (c === null || c === undefined) return null; const at = obj(c, `${path}.chartFrom`)['at']; return typeof at === 'number' && Number.isFinite(at) ? at : null; })(),
     trades,
     curveProgress: o['curveProgress'] === null || o['curveProgress'] === undefined ? null : measured(o['curveProgress'], `${path}.curveProgress`, 'not_reported'),
     pair: marketPair(o['pair'], `${path}.pair`),
@@ -987,7 +1026,47 @@ export function decodeCoinEvidence(raw: unknown, path = '$.evidence'): CoinEvide
     ...(o['posterBioNamesCoin'] === true ? { posterBio: true as const } : {}),
     /* The coin picked for the post (one post, one coin); only a literal true. */
     ...(o['picked'] === true ? { picked: true as const } : {}),
+    /* The race: a whole number of 2 or more, or nothing. */
+    ...(typeof o['racing'] === 'number' && Number.isInteger(o['racing']) && o['racing'] >= 2 ? { racing: o['racing'] } : {}),
+    /* The race's coins: two or more that read whole, or nothing (racingCoinsOf). */
+    ...racingCoinsOf(o['racingCoins'], `${path}.racingCoins`),
+    /* The post's trading coins: two or more distinct addresses, or nothing. */
+    ...tradingCoinsOf(o['tradingCoins']),
   };
+}
+
+/**
+ * The PvP list, read leniently on purpose: one coin the wire got wrong is left out rather than failing
+ * the whole feed, and a list left with fewer than two is no list (the card then says "See N coins").
+ */
+function racingCoinsOf(raw: unknown, path: string): { readonly racingCoins?: readonly RacingCoin[] } {
+  if (!Array.isArray(raw)) return {};
+  const seen = new Set<string>();
+  const list = raw.flatMap((x, i): RacingCoin[] => {
+    try {
+      const r = obj(x, `${path}[${i}]`);
+      const coin: RacingCoin = {
+        coinId: str(r['coinId'], `${path}[${i}].coinId`),
+        address: str(r['address'], `${path}[${i}].address`),
+        ticker: str(r['ticker'], `${path}[${i}].ticker`),
+        imageUrl: optStr(r['imageUrl']),
+        marketCapUsd: measured(r['marketCapUsd'], `${path}[${i}].marketCapUsd`, 'no_market'),
+        changePct24h: delta(r['priceChange24h'], `${path}[${i}].priceChange24h`, 'not_reported'),
+      };
+      if (seen.has(coin.address)) return [];
+      seen.add(coin.address);
+      return [coin];
+    } catch {
+      return [];
+    }
+  });
+  return list.length >= 2 ? { racingCoins: list } : {};
+}
+
+function tradingCoinsOf(raw: unknown): { readonly tradingCoins?: readonly string[] } {
+  if (!Array.isArray(raw)) return {};
+  const list = [...new Set(raw.filter((a): a is string => typeof a === 'string' && a.trim() !== ''))];
+  return list.length >= 2 ? { tradingCoins: list } : {};
 }
 
 /**

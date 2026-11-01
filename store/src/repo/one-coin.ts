@@ -103,12 +103,29 @@ export interface ExistingCoinRow {
   readonly launchedAtMs: number | null;
   readonly capUsd: number | null;
   readonly readAtMs: number | null;
+  /** The coin's promotion (`PROMO_OF`): its description and the post its link names; null when none is on file. */
+  readonly promo?: string | null;
 }
 
 export interface PriorCoinRow extends ExistingCoinRow {
   /** The newest reading's pool liquidity; null when the reading had none (a coin on its curve) or there is no reading. */
   readonly liquidityUsd: number | null;
 }
+
+/**
+ * A coin's promotion, read after the pool is cut to its limit: its metadata description and the post its
+ * social link or website names (by the post's primary key — a link we hold no post for adds nothing).
+ * Core's `guessBacked` compares it with the post a guess named the coin for (the owner, 2026-10-28).
+ */
+const PROMO_OF = (alias: string): string => `
+  left join lateral (
+    select nullif(concat_ws(' ', md.description,
+             (select i.body from public.item i
+               where i.item_id = 'x:' || coalesce(substring(md.social_link from '/status/([0-9]+)'), substring(md.website from '/status/([0-9]+)'))
+               limit 1)), '') as promo
+      from internal.coin_metadata md
+     where md.asset_key = ${alias}.asset_key
+     limit 1) pr on true`;
 
 const ms = (v: unknown): number | null => (v === null || v === undefined ? null : new Date(v as string).getTime());
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -165,6 +182,15 @@ const MIRROR_OVERLAP_MS = 2 * 60_000;
  */
 const MIRROR_KEEP_MS = 24 * 3_600_000;
 const MIRROR_PRUNE_EVERY_MS = 10 * 60_000;
+/**
+ * ★ A POST ASKED ABOUT STAYS HELD, HOWEVER OLD. The sweeps (held and waiting picks, a narrative's
+ * older members) ask `candidatesOf` for posts days old on every pass; read from the table each
+ * time, evidence and all, that was ~4,700 rows every ten seconds and on 29 Oct 2026 the second
+ * largest share of the database's egress. A pruned post asked about is read once and held again
+ * (a later write reaches it through the catch-up read, as for any held post), and it is pruned
+ * only once it has been neither written for `MIRROR_KEEP_MS` nor asked about for this long.
+ */
+const MIRROR_KEEP_ASKED_MS = 3_600_000;
 
 type CandidateDbRow = { item_id: string; address: string; path: 'launch' | 'existing'; evidence: Record<string, unknown>; launched_at: string | null; found_at: string };
 /** The mirror's state: the held posts' candidates by post then coin, each post's newest `updated_at`, and the newest read (epoch ms). */
@@ -173,12 +199,17 @@ interface CandidateMirror {
   readonly itemNewestMs: Map<string, number>;
   /** Posts set aside by the prune: not held, read from the table when asked about. */
   readonly pruned: Set<string>;
+  /** When each post was last asked about by `candidatesOf`, on the table's clock (`newestMs`): see MIRROR_KEEP_ASKED_MS. */
+  readonly askedMs: Map<string, number>;
   /** Every post whose candidates were all written before this is pruned; `openCandidates` asked for older falls back to the table. */
   prunedBelowMs: number | null;
   prunedAt: number | null;
   newestMs: number | null;
 }
 const toCandidate = (r: CandidateDbRow): CandidateRow => ({ itemId: r.item_id, address: r.address, path: r.path, evidence: r.evidence, launchedAtMs: ms(r.launched_at), foundAtMs: new Date(r.found_at).getTime() });
+
+/** Past this many coins `watched` holds, it starts over: a coin leaves the sweeps when its watch ends. */
+const HELD_WATCH_MAX = 50_000;
 
 export class PgOneCoinRepo {
   readonly #db: Db;
@@ -192,10 +223,20 @@ export class PgOneCoinRepo {
    * exactly what a full read would. Null: not mirrored, every read goes to the table as before.
    */
   readonly #mirror: CandidateMirror | null;
+  /** The waiting sweep's evidence by post, with the row version it was read at: see `waitingPostPicks`. */
+  readonly #waitingEvidence = new Map<string, { readonly v: string; readonly evidence: Record<string, unknown> }>();
+  /** The same for `heldPostPicks`. */
+  readonly #heldEvidence = new Map<string, { readonly v: string; readonly evidence: Record<string, unknown> }>();
+  /**
+   * `watched`'s last answer by coin. The sweeps ask about the same ~2,500 coins ~11,000 times a day
+   * (~1.5 GB a day of database egress when each read sent every watched coin back), and almost every
+   * answer is the one before.
+   */
+  readonly #watchedHeld = new Map<string, boolean>();
 
   constructor(db: Db, opts: { readonly mirrorCandidates?: boolean } = {}) {
     this.#db = db;
-    this.#mirror = opts.mirrorCandidates === true ? { byItem: new Map(), itemNewestMs: new Map(), pruned: new Set(), prunedBelowMs: null, prunedAt: null, newestMs: null } : null;
+    this.#mirror = opts.mirrorCandidates === true ? { byItem: new Map(), itemNewestMs: new Map(), pruned: new Set(), askedMs: new Map(), prunedBelowMs: null, prunedAt: null, newestMs: null } : null;
   }
 
   /** Brings the mirror up to date; false when 0113 is not applied (every read then answers nothing). */
@@ -247,7 +288,8 @@ export class PgOneCoinRepo {
       mirror.prunedAt = now;
       const below = now - MIRROR_KEEP_MS;
       for (const [id, newest] of mirror.itemNewestMs) {
-        if (newest >= below) continue;
+        if (newest >= below || (mirror.askedMs.get(id) ?? -Infinity) >= now - MIRROR_KEEP_ASKED_MS) continue;
+        mirror.askedMs.delete(id);
         mirror.byItem.delete(id);
         mirror.itemNewestMs.delete(id);
         mirror.pruned.add(id);
@@ -308,6 +350,33 @@ export class PgOneCoinRepo {
     }
     try {
       return await this.#launches(`${base})`, params, limit, hashVersion);
+    } catch (e) {
+      if (missingTable(e)) return [];
+      throw e;
+    }
+  }
+
+  /**
+   * ★ THE COINS THAT LINK THESE POSTS (2026-10-29, the owner: "fix the matching so we catch runners
+   * earlier"). `recentLaunches` looks at a launch for `rematchMs` only, and only against posts the judge
+   * has already called coinable; a coin launched within a minute of its post was gone from it before the
+   * judge answered (median four minutes), and nothing looked again. Every observed coin we chart (0144:
+   * it traded) whose own link names one of `itemIds` — or a quote of one — whatever its age; the
+   * matcher's link bounds decide. Charted only: over 22-29 Oct the uncharted ones were 1,000 a week of
+   * coins nobody traded, none of which reached the pick's cap bar.
+   */
+  async launchesLinking(itemIds: readonly string[], limit: number, hashVersion: string): Promise<readonly RecentLaunch[]> {
+    if (itemIds.length === 0) return [];
+    const where = `a.origin in ('live_stream', 'backfill') and a.asset_key in (
+           select l.asset_key from unnest($1::text[]) as x(item_id)
+             join internal.coin_post_link l on l.source = split_part(x.item_id, ':', 1) and l.source_item_id = substr(x.item_id, strpos(x.item_id, ':') + 1)
+           union
+           select l.asset_key from public.item i
+             join internal.coin_post_link l on l.source = i.source and l.source_item_id = i.source_item_id
+            where i.reproduction_of = any($1::text[]))
+         and exists (select 1 from internal.chart_coin cc where cc.address = a.address)`;
+    try {
+      return await this.#launches(where, [[...new Set(itemIds)]], limit, hashVersion);
     } catch (e) {
       if (missingTable(e)) return [];
       throw e;
@@ -519,14 +588,22 @@ export class PgOneCoinRepo {
     if (mirror !== null) {
       if (!(await this.#syncMirror(mirror))) return [];
       const ids = [...new Set(itemIds)];
-      const held = ids.filter((id) => !mirror.pruned.has(id)).flatMap((id) => [...(mirror.byItem.get(id)?.values() ?? [])]);
+      for (const id of ids) mirror.askedMs.set(id, mirror.newestMs ?? 0);
       const asideIds = ids.filter((id) => mirror.pruned.has(id));
-      if (asideIds.length === 0) return held;
-      const aside = await this.#db.query<CandidateDbRow>(
-        `select item_id, address, path, evidence, launched_at, found_at from internal.one_coin_candidate where item_id = any($1::text[])`,
-        [asideIds],
-      );
-      return [...held, ...aside.map(toCandidate)];
+      if (asideIds.length > 0) {
+        /* Read once and held again (MIRROR_KEEP_ASKED_MS). */
+        const aside = await this.#db.query<CandidateDbRow & { u: number }>(
+          `select item_id, address, path, evidence, launched_at, found_at, extract(epoch from updated_at)::float8 * 1000 as u
+             from internal.one_coin_candidate where item_id = any($1::text[])`,
+          [asideIds],
+        );
+        for (const r of aside) {
+          if (mirror.pruned.delete(r.item_id)) mirror.byItem.set(r.item_id, new Map());
+          mirror.byItem.get(r.item_id)?.set(r.address, toCandidate(r));
+          mirror.itemNewestMs.set(r.item_id, Math.max(Number(r.u), mirror.itemNewestMs.get(r.item_id) ?? 0));
+        }
+      }
+      return ids.flatMap((id) => [...(mirror.byItem.get(id)?.values() ?? [])]);
     }
     try {
       const rows = await this.#db.query<{ item_id: string; address: string; path: 'launch' | 'existing'; evidence: Record<string, unknown>; launched_at: string | null; found_at: string }>(
@@ -588,12 +665,23 @@ export class PgOneCoinRepo {
    */
   async watched(addresses: readonly string[], nowMs: number): Promise<ReadonlySet<string>> {
     if (addresses.length === 0) return new Set();
+    const asked = [...new Set(addresses)];
+    const held = this.#watchedHeld;
     try {
-      const rows = await this.#db.query<{ address: string }>(
-        `select address from internal.coin_watch where address = any($1::text[]) and since <= $2 and measured_from is not null and measured_from <= $2 and unmeasured_from is null`,
-        [[...addresses], new Date(nowMs).toISOString()],
+      /* ★ Only the coins whose answer is not the one held come back: the held answer goes in with
+         the question (null: never asked) and the database returns the rows that differ, so the
+         answer is the one a full read gives now, and steady state crosses a few rows, not ~2,500. */
+      const rows = await this.#db.query<{ address: string; ok: boolean }>(
+        `select a.address, (w.address is not null) as ok
+           from unnest($1::text[], $3::boolean[]) as a(address, held)
+           left join internal.coin_watch w
+             on w.address = a.address and w.since <= $2 and w.measured_from is not null and w.measured_from <= $2 and w.unmeasured_from is null
+          where a.held is distinct from (w.address is not null)`,
+        [asked, new Date(nowMs).toISOString(), asked.map((a) => held.get(a) ?? null)],
       );
-      return new Set(rows.map((r) => r.address));
+      if (held.size + rows.length > HELD_WATCH_MAX) held.clear();
+      for (const r of rows) held.set(r.address, r.ok);
+      return new Set(asked.filter((a) => held.get(a) === true));
     } catch (e) {
       if (missingTable(e)) return new Set();
       throw e;
@@ -714,18 +802,21 @@ export class PgOneCoinRepo {
     const lower = [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))];
     const compact = [...new Set(names.map((n) => n.replace(/[^\p{L}\p{N}]+/gu, '').toUpperCase()).filter((n) => n !== ''))];
     if (lower.length === 0 && compact.length === 0) return [];
-    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; at: string | null }>(
-      `select n.address, n.name, n.ticker, n.launched_at, r.cap, r.at
-         from public.coin_name n
-         join public.asset a on a.address = n.address
-         left join lateral (select market_cap_usd as cap, taken_at as at from public.market_reading m
-                             where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
-        where lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[])
-        order by r.cap desc nulls last
-        limit $3`,
+    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; at: string | null; promo: string | null }>(
+      `select x.address, x.name, x.ticker, x.launched_at, x.cap, x.at, pr.promo
+         from (select n.address, n.name, n.ticker, n.launched_at, r.cap, r.at, a.asset_key
+                 from public.coin_name n
+                 join public.asset a on a.address = n.address
+                 left join lateral (select market_cap_usd as cap, taken_at as at from public.market_reading m
+                                     where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
+                where lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[])
+                order by r.cap desc nulls last
+                limit $3) x
+         ${PROMO_OF('x')}
+        order by x.cap desc nulls last`,
       [lower, compact, limit],
     );
-    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), readAtMs: ms(r.at) }));
+    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), readAtMs: ms(r.at), promo: r.promo }));
   }
 
   /**
@@ -737,19 +828,22 @@ export class PgOneCoinRepo {
     const lower = [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))];
     const upper = [...new Set([...names, ...words].map((n) => n.replace(/[^\p{L}\p{N}]+/gu, '').toUpperCase()).filter((n) => n !== ''))];
     if (lower.length === 0 && upper.length === 0) return [];
-    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; liq: number | null; at: string | null }>(
-      `select n.address, n.name, n.ticker, n.launched_at, r.cap, r.liq, r.at
-         from public.coin_name n
-         join public.asset a on a.address = n.address
-         left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
-                             where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
-        where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
-          and n.launched_at >= $3 and n.launched_at < $4
-        order by r.cap desc nulls last
-        limit $5`,
+    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; liq: number | null; at: string | null; promo: string | null }>(
+      `select x.address, x.name, x.ticker, x.launched_at, x.cap, x.liq, x.at, pr.promo
+         from (select n.address, n.name, n.ticker, n.launched_at, r.cap, r.liq, r.at, a.asset_key
+                 from public.coin_name n
+                 join public.asset a on a.address = n.address
+                 left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
+                                     where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
+                where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
+                  and n.launched_at >= $3 and n.launched_at < $4
+                order by r.cap desc nulls last
+                limit $5) x
+         ${PROMO_OF('x')}
+        order by x.cap desc nulls last`,
       [lower, upper, new Date(fromMs).toISOString(), new Date(toMs).toISOString(), limit],
     );
-    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at) }));
+    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at), promo: r.promo }));
   }
 
   /** The stored picks of these subjects. */
@@ -808,17 +902,74 @@ export class PgOneCoinRepo {
    */
   async heldPostPicks(sinceMs: number, limit: number): Promise<readonly StoredPick[]> {
     try {
-      const rows = await this.#db.query<{ id: string; address: string; decided_at: string; evidence: Record<string, unknown> }>(
-        `select item_id as id, address, decided_at, evidence from internal.post_coin_pick
+      /* The evidence only for rows changed since this repo last read them: see `waitingPostPicks`. */
+      const rows = await this.#db.query<{ id: string; address: string; decided_at: string; v: string }>(
+        `select item_id as id, address, decided_at, xmin::text as v from internal.post_coin_pick
           where outcome = 'picked' and address is not null and updated_at >= $1
           order by updated_at desc limit $2`,
         [new Date(sinceMs).toISOString(), limit],
       );
-      return rows.map((r) => ({ subjectId: r.id, address: r.address, outcome: 'picked' as const, decidedAtMs: new Date(r.decided_at).getTime(), evidence: r.evidence }));
+      const evidence = await this.#evidenceAt(this.#heldEvidence, rows);
+      return rows.flatMap((r) => {
+        const e = evidence.get(r.id);
+        return e === undefined ? [] : [{ subjectId: r.id, address: r.address, outcome: 'picked' as const, decidedAtMs: new Date(r.decided_at).getTime(), evidence: e }];
+      });
     } catch (e) {
       if (missingTable(e)) return [];
       throw e;
     }
+  }
+
+  /**
+   * The posts still waiting for a coin, decided since `sinceMs`, with a candidate whose trades have
+   * peaked at `minPeakQuote` or more in the quote token, newest first (the runner's waiting sweep,
+   * work/one-coin.ts): a post judged "waiting" in its hour is otherwise never judged again. The peak
+   * keeps the sweep to the posts where a coin did trade; most waiting posts have only dust.
+   *
+   * ★ THE EVIDENCE ONLY WHEN THE ROW CHANGED. The sweep runs every pass over the same ~900 posts,
+   * and each pick's evidence is about a kilobyte: ~4 GB a day of the database's egress on 29 Oct
+   * 2026, nearly all of it the rows the pass before was sent. The selection now returns each row's
+   * version (`xmin`, changed by every write), and the evidence is read only for the rows this repo
+   * does not hold at that version — the runner's one long-lived repo holds them between passes.
+   */
+  async waitingPostPicks(sinceMs: number, limit: number, minPeakQuote: number): Promise<readonly StoredPick[]> {
+    try {
+      const rows = await this.#db.query<{ id: string; decided_at: string; v: string }>(
+        `select p.item_id as id, p.decided_at, p.xmin::text as v from internal.post_coin_pick p
+          where p.outcome = 'waiting' and p.decided_at >= $1
+            and exists (select 1 from internal.one_coin_candidate oc join internal.coin_trade_state s on s.address = oc.address
+                         where oc.item_id = p.item_id and s.peak_mcap_sol >= $3)
+          order by p.decided_at desc limit $2`,
+        [new Date(sinceMs).toISOString(), limit, minPeakQuote],
+      );
+      const evidence = await this.#evidenceAt(this.#waitingEvidence, rows);
+      return rows.flatMap((r) => {
+        const e = evidence.get(r.id);
+        return e === undefined ? [] : [{ subjectId: r.id, address: null, outcome: 'waiting' as const, decidedAtMs: new Date(r.decided_at).getTime(), evidence: e }];
+      });
+    } catch (e) {
+      if (missingTable(e)) return [];
+      throw e;
+    }
+  }
+
+  /**
+   * Each selected post pick's evidence: from `held` where it was read at the row's version, else read
+   * now. `held` keeps only the posts of this selection. A row gone between the two reads (picks are
+   * never deleted) has no evidence and is left out by the caller rather than given an invented one.
+   */
+  async #evidenceAt(held: Map<string, { readonly v: string; readonly evidence: Record<string, unknown> }>, rows: readonly { readonly id: string; readonly v: string }[]): Promise<ReadonlyMap<string, Record<string, unknown>>> {
+    const stale = rows.filter((r) => held.get(r.id)?.v !== r.v).map((r) => r.id);
+    if (stale.length > 0) {
+      const fresh = await this.#db.query<{ id: string; v: string; evidence: Record<string, unknown> }>(
+        `select item_id as id, xmin::text as v, evidence from internal.post_coin_pick where item_id = any($1::text[])`,
+        [stale],
+      );
+      for (const f of fresh) held.set(f.id, { v: f.v, evidence: f.evidence });
+    }
+    const asked = new Set(rows.map((r) => r.id));
+    for (const id of [...held.keys()]) if (!asked.has(id)) held.delete(id);
+    return new Map([...held].map(([id, e]) => [id, e.evidence] as const));
   }
 
   /**

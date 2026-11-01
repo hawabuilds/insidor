@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { CoinMarket } from '../../shared/api/index.ts';
-import { buckets, firstWords, gapText, lastGain, launchTime, placePills, postSlots } from './gain-chart.ts';
+import { axisTicks, buckets, spanLabel, totalSeries, firstWords, gapText, lastGain, launchTime, placePills, postSlots } from './gain-chart.ts';
 import { MIN_TRADES, mcChange, pctText } from './mc-change.ts';
 
 const M = 60_000;
@@ -60,11 +60,27 @@ test('★ two pills that would overlap go on two rows, never hidden', () => {
 test('★ the market move is hidden until the coin has enough trades, and is price against price an interval back', () => {
   const candles = Array.from({ length: 20 }, (_, i) => ({ t: NOW - (20 - i) * M, o: 1, h: 1, l: 1, c: 1 + i / 100 }));
   const trades = (n: number) => Array.from({ length: n }, () => ({ tx: null, side: 'buy' as const, tokenAmount: { known: false as const, pending: 'not_reported' as const }, usd: { known: false as const, pending: 'not_reported' as const }, priceUsd: { known: false as const, pending: 'not_reported' as const }, at: { known: false as const, pending: 'not_reported' as const }, maker: null }));
-  const market = (n: number): CoinMarket => ({ kind: 'read', timeframe: '1m', venue: 'pool', candles, trades: trades(n), curveProgress: null, pair: null, coin: null });
+  const market = (n: number): CoinMarket => ({ kind: 'read', timeframe: '1m', venue: 'pool', candles, chartFrom: null, trades: trades(n), curveProgress: null, pair: null, coin: null });
   assert.equal(mcChange(market(MIN_TRADES - 1), '5m'), null);
   const p = mcChange(market(MIN_TRADES), '5m');
   assert.ok(p !== null && Math.abs(p - ((1.19 / 1.14 - 1) * 100)) < 1e-9);
   assert.equal(mcChange(market(MIN_TRADES), '1h'), null, 'nothing a whole hour back');
   assert.equal(pctText(12.4), '+12%');
   assert.equal(pctText(-4.46), '-4.5%');
+});
+
+test('★ the views axis climbs in round steps from 0 and its top tick covers the highest point', () => {
+  assert.deepEqual(axisTicks(72_000), { ticks: [0, 25_000, 50_000, 75_000], top: 75_000 });
+  assert.deepEqual(axisTicks(9_000), { ticks: [0, 5_000, 10_000], top: 10_000 });
+  assert.deepEqual(axisTicks(0).ticks, [0, 1]);
+  assert.equal(spanLabel(15 * 60_000), '15m');
+  assert.equal(spanLabel(4 * 3_600_000), '4h');
+});
+
+test('★ total views: the gains add up from the first read bucket and end at the real total', () => {
+  const b = (start: number, value: number | null) => ({ start, end: start + 10, value });
+  const s = totalSeries([b(0, null), b(10, 100), b(20, null), b(30, 50)], 1_000);
+  assert.deepEqual(s.start, { t: 10, v: 850 });
+  assert.deepEqual(s.points.map((p) => p.v), [950, 950, 1_000]);
+  assert.deepEqual(totalSeries([b(0, null)], 5).points, []);
 });

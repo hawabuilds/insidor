@@ -90,6 +90,21 @@ test('★ lookback: older coins the post names, launched within two days, the mo
   assert.deepEqual(picked.map((x) => x.coin.address), ['ESAB', 'FROZEN']);
   assert.deepEqual(picked[0]?.ties, ['name_guess']);
   assert.deepEqual(priorCoins(kim, [at('UNREAD', 30, {}), at('ESAB', 17, { capUsd: 14_100 })], { ...bars, lookbackCoins: 5 }).map((x) => x.coin.address), ['ESAB', 'UNREAD']);
+  /* ★ A guess alone never ties an older coin: the Akita post and SI, 2026-10-28. */
+  const akita = post({ postedAtMs: 2_000 * H, judgeNames: ['AKITA', 'AKITAFILMING', 'AKITAMODE', 'AKITADOG'], guessNames: ['Akita', 'AKITA', 'Shiba Inu', 'SHIBA', 'Akita Inu'], text: '秋田犬、撮影モードに入った！🐶 The Akita dog just switched into filming mode! 🐕🎬' });
+  assert.equal(priorCoins(akita, [at('SI', 18, { name: 'Shiba Inu', ticker: 'SI', capUsd: 23_515, liquidityUsd: 16_000 })], bars).length, 0);
+  assert.deepEqual(priorCoins(akita, [at('AK', 18, { name: 'Akita', ticker: 'AKITA', capUsd: 23_515, liquidityUsd: 16_000 })], bars)[0]?.ties, ['name_judge', 'name_guess']);
+  /* …but a guess with a word of the coin's name in the post's own words still ties: the Mbappé story's coin. */
+  const mbappe = post({ postedAtMs: 2_000 * H, judgeNames: ['MAO', 'MAOMEME', 'MAOZEDONG'], guessNames: ['Mbappe Zedong', 'DICTATOR'], text: 'Kylian Mbappé pide disculpas a China luego de llamar a Mao' });
+  assert.deepEqual(priorCoins(mbappe, [at('MZ', 18, { name: 'Mbappe Zedong', ticker: 'DICTATOR', capUsd: 90_000, liquidityUsd: 20_000 })], bars)[0]?.ties, ['name_guess']);
+  /* ★ The coin's own promotion decides when it is on file: SI's blurb shares nothing with the Akita post,
+     the Mbappe Zedong blurb shares "kylian, mbappe" with an Mbappé headline, and trading talk is no subject. */
+  const siPromo = 'if its a shiba inu it should be paired to any stock? its not artificial, its a natural Shiba Inu';
+  assert.equal(priorCoins(akita, [{ ...at('SI', 18, { name: 'Shiba Inu', ticker: 'SI', capUsd: 23_515, liquidityUsd: 16_000 }), promo: siPromo }], bars).length, 0);
+  const mzPromo = 'Two major Chinese brands have dropped Kylian Mbappé after a video of him calling Mao Zedong his favourite meme';
+  assert.equal(priorCoins(mbappe, [{ ...at('MZ', 18, { name: 'Mbappe Zedong', ticker: 'DICTATOR', capUsd: 90_000, liquidityUsd: 20_000 }), promo: mzPromo }], bars).length, 1);
+  const titty = post({ postedAtMs: 2_000 * H, judgeNames: ['SLINGOORIO'], guessNames: ['Big Testicle Coin', 'BTC'], text: 'Big Titty Coin is at 20m and it was paired with the runner' });
+  assert.equal(priorCoins(titty, [{ ...at('BT', 18, { name: 'Big Testicle Coin', ticker: 'BTC', capUsd: 90_000, liquidityUsd: 20_000 }), promo: 'BTC paired, rewards for HOLDERS' }], bars).length, 0, 'trading talk shares no subject');
   /* No name tie and no ticker in the words: nothing. */
   assert.equal(priorCoins(post({ postedAtMs: 2_000 * H, text: 'Kim Jong Un' }), [at('NONAME', 3, { name: null, capUsd: 30_000 })], bars).length, 0);
 });
@@ -125,10 +140,13 @@ test('★ the rule picks the coin people are buying: cap, buyers and three times
   assert.equal(o.kind === 'picked' && o.confirmed, true);
 });
 
-test('★ rugs are out: the creator sold, or the cap fell under 30% of its peak', () => {
-  const sold = pickOneCoin([c('A', 1_005, trades({ creatorSold: true })), c('B', 1_006, trades({ netBuy: 2, capUsd: 9_000 }))], null, NOW, true, BARS);
+test('★ rugs are out: the creator sold into a crash (under half its peak), or the cap fell under 30% of its peak', () => {
+  const sold = pickOneCoin([c('A', 1_005, trades({ creatorSold: true, cap: 100, peakCap: 220 })), c('B', 1_006, trades({ netBuy: 2, capUsd: 9_000 }))], null, NOW, true, BARS);
   assert.equal(sold.kind, 'waiting');
   assert.equal(sold.kind === 'waiting' && sold.standings.find((s) => s.address === 'A')?.out, 'creator_sold');
+  /* ★ Softened (the owner, 2026-10-26): a creator taking profit on a coin near its peak is not out ($DOUPI A7mHZR). */
+  const profit = pickOneCoin([c('A', 1_005, trades({ creatorSold: true, cap: 200, peakCap: 220 }))], null, NOW, true, BARS);
+  assert.equal(profit.kind === 'picked' && profit.address, 'A');
   const fell = pickOneCoin([c('A', 1_005, trades({ cap: 50, peakCap: 500, capUsd: 4_000 }))], { address: 'A', sinceMs: 1_011 * MIN }, NOW, true, BARS);
   assert.equal(fell.kind, 'waiting');
   assert.equal(fell.kind === 'waiting' && fell.droppedHolder, 'A');
@@ -160,8 +178,8 @@ test('★ a held coin that dips stays on grace: the floor, the grace and a leadi
   /* Back over the share: the grace is over and forgotten. */
   const back = pickOneCoin([c('A', 1_005, trades({}))], { ...holder, underShareSinceMs: NOW - 5 * MIN }, NOW, true, BARS);
   assert.equal(back.kind === 'picked' && back.underShareSinceMs, null);
-  /* The creator selling is no dip. */
-  assert.equal(pickOneCoin([c('A', 1_005, trades({ creatorSold: true }))], holder, NOW, true, BARS).kind, 'waiting');
+  /* The creator selling into a crash is no dip: out at once, no grace. */
+  assert.equal(pickOneCoin([c('A', 1_005, trades({ creatorSold: true, cap: 100, peakCap: 220 }))], holder, NOW, true, BARS).kind, 'waiting');
 });
 
 test('★ $Laura (20 Oct): the dip from $51k to $12k keeps the card on the coin through its run to $219k', () => {
@@ -270,4 +288,76 @@ test('replay: a rug that led early is dropped and the real coin taken when it cl
   assert.deepEqual(tl.map(([t, a]) => [t / MIN, a]), [[1_005, 'rug'], [1_008, null], [1_009, 'real']]);
   const s = scoreReplay([{ subject: 'x:1', coins: [rug, real], truth: 'real' }, { subject: 'x:2', coins: [{ ...rug, address: 'lone', minutes: [] }], truth: null }], BARS, 10 * MIN, 60 * MIN, true);
   assert.deepEqual(s, { withCoin: 1, right: 1, wrong: 0, noPick: 0, nothingRan: 1, falsePick: 0 });
+});
+
+test('★ a held coin still worth the keep bar is never dropped for time under the share alone (25 Oct, $Marvin)', () => {
+  /* The real Marvin: $657k at its peak, $151k half an hour later, dropped for a $22k coin. */
+  const holder = { address: 'A', sinceMs: 1_011 * MIN, underShareSinceMs: NOW - P.rugGraceMs - MIN };
+  const stillBig = trades({ cap: 50, peakCap: 500, capUsd: P.rugKeepAboveUsd });
+  const kept = pickOneCoin([c('A', 1_005, stillBig)], holder, NOW, true, BARS);
+  assert.equal(kept.kind === 'picked' && kept.address, 'A');
+  /* Under the keep bar, the half hour still ends it. */
+  const small = pickOneCoin([c('A', 1_005, trades({ cap: 50, peakCap: 500, capUsd: P.rugKeepAboveUsd - 1 }))], holder, NOW, true, BARS);
+  assert.equal(small.kind === 'waiting' && small.droppedHolder, 'A');
+});
+
+test('★ a held coin the trades put out is not re-held on the readings fallback (2026-10-26, $DOUPI)', () => {
+  /* The trades: 20 SOL of a 1,108 peak, about $2k. Its reading stands still at $41,293. A rival is unmeasured. */
+  const holder = { address: 'RUG', sinceMs: 1_006 * MIN, underShareSinceMs: NOW - 10 * MIN };
+  const rug = c('RUG', 1_002, trades({ cap: 20, peakCap: 1_108, capUsd: 2_000, netBuy: -27 }), { evidence: ['link'], market: { capUsd: 41_293, peakCapUsd: 41_293 } });
+  const unread = c('OTHER', 1_003, null, { evidence: ['link'], market: { capUsd: 18_000, peakCapUsd: 21_000 } });
+  const o = pickOneCoin([rug, unread], holder, NOW, true, BARS);
+  assert.notEqual(o.kind === 'picked' ? o.address : null, 'RUG');
+  /* Nor picked afresh as the readings' leader when nobody holds it. */
+  const fresh = pickOneCoin([rug, unread], null, NOW, true, BARS);
+  assert.notEqual(fresh.kind === 'picked' ? fresh.address : null, 'RUG');
+});
+
+test('★ an unmeasured rival is weighed before the held coin: a runner the trades cannot read takes it on readings (policy.v208)', () => {
+  /* The held coin trades on the feed; the runner graduated off it, read at $900k. Judged on trades first, nobody led the held coin. */
+  const holder = { address: 'DUD', sinceMs: 1_011 * MIN };
+  const dud = c('DUD', 1_005, trades({}), { market: { capUsd: 18_000, peakCapUsd: 26_000 } });
+  const runner = c('RUN', 1_006, null, { market: { capUsd: 900_000, peakCapUsd: 900_000 } });
+  const o = pickOneCoin([dud, runner], holder, NOW, true, BARS);
+  assert.equal(o.kind === 'picked' && o.address, 'RUN');
+  assert.equal(o.kind === 'picked' && o.handedOverFrom, 'DUD');
+  assert.equal(o.kind === 'picked' && o.basis, 'market_readings');
+  /* Under the hand-over bar on readings the held coin stays. */
+  const near = c('RUN', 1_006, null, { market: { capUsd: 40_000, peakCapUsd: 40_000 } });
+  const kept = pickOneCoin([dud, near], holder, NOW, true, BARS);
+  assert.equal(kept.kind === 'picked' && kept.address, 'DUD');
+});
+
+test('★ a reading whose cap is over `maxCapToPool` times its pool is a frozen quote (policy.v208, HPpMiM)', () => {
+  /* Off the curve: $8.9B on a $105k pool, against a $160k coin in a $30k pool. */
+  const fake = c('FAKE', 1_005, null, { market: { capUsd: 8_934_324_742, peakCapUsd: 8_934_324_742, liquidityUsd: 105_379 } });
+  const real = c('REAL', 1_006, null, { market: { capUsd: 160_000, peakCapUsd: 160_000, liquidityUsd: 30_000 } });
+  const o = pickOneCoin([fake, real], null, NOW, false, BARS);
+  assert.equal(o.kind === 'picked' && o.address, 'REAL');
+  assert.equal(o.kind === 'picked' && o.standings.find((s) => s.address === 'FAKE')?.strength, 0);
+  /* A launchpad coin a few times its pool, and one with no pool figure, are judged on their cap as before. */
+  const pool = pickOneCoin([c('A', 1_005, null, { market: { capUsd: 60_000, peakCapUsd: 60_000, liquidityUsd: 13_000 } })], null, NOW, false, BARS);
+  assert.equal(pool.kind === 'picked' && pool.address, 'A');
+  const curve = pickOneCoin([c('A', 1_005, null, { market: { capUsd: 60_000, peakCapUsd: 60_000, liquidityUsd: null } })], null, NOW, false, BARS);
+  assert.equal(curve.kind === 'picked' && curve.address, 'A');
+});
+
+test('★ the crash switch: under the share, a coin made for the post worth twice the held one takes it, on trades too', () => {
+  /* 25 Oct 02:20: the wrong Marvin fell from $177k to $42k; the real one, linking the post, stood at $147k; net buying flat on both. */
+  const holder = { address: 'WRONG', sinceMs: 1_006 * MIN };
+  const wrong = c('WRONG', 1_002, trades({ cap: 42, peakCap: 177, capUsd: 42_000, netBuy: 10 }), { evidence: ['link'] });
+  const real = c('REAL', 1_003, trades({ cap: 147, peakCap: 147, capUsd: 147_000, netBuy: 12 }), { evidence: ['link'] });
+  const o = pickOneCoin([wrong, real], holder, NOW, true, BARS);
+  assert.equal(o.kind === 'picked' && o.address, 'REAL');
+  assert.equal(o.kind === 'picked' && o.handedOverFrom, 'WRONG');
+  assert.equal(o.kind === 'picked' && o.crash, true);
+  /* A rival that only shares the name does not take it by this rule. */
+  const lookAlike = c('REAL', 1_003, trades({ cap: 147, peakCap: 147, capUsd: 147_000, netBuy: 12 }), { evidence: ['name_judge'] });
+  const held = (o: ReturnType<typeof pickOneCoin>): string | null => (o.kind === 'picked' ? o.address : null);
+  assert.equal(held(pickOneCoin([wrong, lookAlike], holder, NOW, true, BARS)), 'WRONG');
+  /* Nor does one under twice the held coin's cap, nor any rival while the held coin has not crashed. */
+  const close = c('REAL', 1_003, trades({ cap: 80, peakCap: 80, capUsd: 80_000, netBuy: 12 }), { evidence: ['link'] });
+  assert.equal(held(pickOneCoin([wrong, close], holder, NOW, true, BARS)), 'WRONG');
+  const standing = c('WRONG', 1_002, trades({ cap: 100, peakCap: 177, capUsd: 100_000, netBuy: 10 }), { evidence: ['link'] });
+  assert.equal(held(pickOneCoin([standing, real], holder, NOW, true, BARS)), 'WRONG');
 });

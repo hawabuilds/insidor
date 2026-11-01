@@ -60,10 +60,10 @@ import { diskAlarm } from './disk-alarm.ts';
 import { judgeCostAlarm } from './judge-cost-alarm.ts';
 import { onOutOfCredit } from '@insidor/vendor-kit';
 import { EXAMPLES_RECHECK_MS, learnedJudge } from './learned-examples.ts';
-import type { JudgePort } from '@insidor/contracts/ports/judge.ts';
+import type { CoinPostCheckPort, JudgePort } from '@insidor/contracts/ports/judge.ts';
 import { LEARN_ENDPOINT_PREFIX, type Meter } from '@insidor/contracts/ports/meter.ts';
-import { JudgeNotConfigured, anthropicJudge, type JudgeQuestion, httpClient, priceFor, type JudgeClient } from '@insidor/judge-anthropic';
-import { KNOWN_MODELS, OPEN_JUDGE_ENDPOINT, accountCredits, isOpenJudgeId, openChatClient, openJudge, openNamer, openSameSubject, openTitler, openTranslator, type HostModel, type OpenJudgeSetup, type OpenQuestion } from '@insidor/judge-openai-compatible';
+import { JudgeNotConfigured, SHARED_PROMPT, anthropicJudge, type JudgeQuestion, httpClient, priceFor, type JudgeClient } from '@insidor/judge-anthropic';
+import { KNOWN_MODELS, OPEN_JUDGE_ENDPOINT, accountCredits, isOpenJudgeId, openChatClient, openCoinPostCheck, openJudge, openNamer, openSameSubject, openTitler, openTranslator, type HostModel, type OpenJudgeSetup, type OpenQuestion } from '@insidor/judge-openai-compatible';
 import { describeRoles, openHostModel, postJudgeOrder, postsPerCall, rolesFor, sideName, type JudgeRole, type OpenSide } from './feed-judges.ts';
 import { failoverJudge, failoverState } from './judge-failover.ts';
 import { failoverNamer, failoverSameSubject, failoverTranslator, type SameSubjectPart } from './open-questions.ts';
@@ -73,7 +73,7 @@ import { anthropicNamer } from '@insidor/judge-anthropic/name-guess.ts';
 import { anthropicTranslator } from '@insidor/judge-anthropic/translate.ts';
 import type { NamePort } from '@insidor/contracts/ports/names.ts';
 import type { TranslatePort } from '@insidor/contracts/ports/translate.ts';
-import { followLink, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
+import { followLink, KEY_ACCOUNTS, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
 import {
   DB_ROLE,
   PgAssetRepo,
@@ -92,12 +92,16 @@ import {
   PgFeedFloorRepo,
   PgJudgeShadowRepo,
   PgLaneSpendRepo,
+  PgViralMomentRepo,
+  PgResurfacingRepo,
   PgImageEmbeddingRepo,
   PgCoinFirstRepo,
+  PgCandleCapRepo,
   PgOneCoinRepo,
   PgOwnerCoinCallRepo,
   PgMissedRunnerRepo,
   PgImagePairRepo,
+  PgCoinPostCheckRepo,
   PgJudgementRepo,
   PgLabelEmbeddingRepo,
   PgPostEmbeddingRepo,
@@ -134,6 +138,8 @@ import { storeArrivals } from './work/arrivals.ts';
 import { laneLedger, type LaneLedger } from './work/lane-ledger.ts';
 import { scorePosts, type ScoringResult } from './work/score-posts.ts';
 import { earlyJudge, type EarlyResult } from './work/early-judge.ts';
+import { viralMoments } from './work/viral-moments.ts';
+import { resurface } from './work/resurface.ts';
 import { precedentsWanted, searchDayStart } from '@insidor/core';
 import { precedentSource } from './work/precedents.ts';
 import { nameGuesser, type NameGuessResult } from './work/name-guesses.ts';
@@ -177,6 +183,7 @@ import { sourceHandles } from './work/handle-cache.ts';
 import { readOutages, SPEND_WINDOW_MS, workMissedPosts, type MissedResult } from './work/missed-posts.ts';
 import { embedCoinPictures, pictureCoinMatches } from './work/coin-match.ts';
 import { newOneCoinState, oneCoinPass, type OneCoinResult } from './work/one-coin.ts';
+import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
 import { missedRunnerPass, newMissedRunnerState } from './work/missed-runners.ts';
 import { hashPictures } from './work/picture-hashes.ts';
 
@@ -195,6 +202,7 @@ import type { DecisionLog, LoopDeps } from './loop.ts';
 import type { StageRunRecorder } from './run-record.ts';
 import { declareSources, watchedRegistry, type WatchDeps } from './sources.ts';
 import { storeWork, type StageRepos } from './work/stages.ts';
+import { creditJudged } from './work/credit-judged.ts';
 
 export interface Runtime {
   readonly db: Db;
@@ -257,6 +265,8 @@ export interface Runtime {
   readonly coinModel: () => Promise<CoinModelResult>;
   /** One post, one coin: launches matched to posts, their trades watched, each post's coin judged. See work/one-coin.ts. */
   readonly oneCoin: () => Promise<OneCoinResult>;
+  /** Name-only coins on screen put to the judge with both sides' words and pictures. See work/coin-post-check.ts. */
+  readonly coinPostCheck: () => Promise<CoinPostCheckResult>;
   /** The ways to find a post besides the searches (Policy.finders). See loops/finders.ts. */
   readonly finders: {
     readonly coinLinks: () => Promise<CoinLinkResult>;
@@ -391,6 +401,7 @@ export function buildOpenJudge(
     maxWaitMs: policy.judge.maxWaitMs,
     maxFrameBytes: policy.judge.maxFrameBytes,
     pictureSize: 'small',
+    linkPictures: policy.judge.linkPictures,
     providers: setup.providers,
     router: setup.router !== false,
     answerTokensPerSubject: policy.judge.open.answerTokensPerPost,
@@ -426,7 +437,7 @@ export function buildOpenJudge(
  * its answer budget is its own, the judge policy's retries and timeouts, the smaller picture size.
  */
 function buildOpenQuestions(side: OpenSide, meter: Meter, policy: Policy) {
-  const client = (maxOutputTokens: number) =>
+  const client = (maxOutputTokens: number, pictureSize: 'small' | null = 'small') =>
     openChatClient({
       vendor: side.setup.vendor,
       apiKey: side.setup.apiKey,
@@ -439,7 +450,8 @@ function buildOpenQuestions(side: OpenSide, meter: Meter, policy: Policy) {
       backoffMs: policy.judge.backoffMs,
       maxWaitMs: policy.judge.maxWaitMs,
       maxFrameBytes: policy.judge.maxFrameBytes,
-      pictureSize: 'small',
+      pictureSize,
+      linkPictures: policy.judge.linkPictures,
       providers: side.setup.providers,
       router: side.setup.router !== false,
       fetch: globalThis.fetch,
@@ -452,12 +464,15 @@ function buildOpenQuestions(side: OpenSide, meter: Meter, policy: Policy) {
   return {
     story: () => judgeFor('story', policy.judge.maxOutputTokens),
     kind: () => judgeFor('kind', policy.judge.postBatchMaxOutputTokens),
+    viral: () => judgeFor('viral', policy.judge.postBatchMaxOutputTokens),
     namer: (): NamePort => openNamer({ ...common, client: client(policy.names.maxOutputTokens), names: policy.names }),
     translator: (): TranslatePort => openTranslator({ ...common, client: client(policy.translate.maxOutputTokens), translate: policy.translate }),
     sameSubject: (): SameSubjectPart => {
       const pair = openSameSubject({ ...common, client: client(policy.judge.pairMaxOutputTokens) });
       return { id: pair.id, sameSubjectPromptId: pair.sameSubjectPromptId, estimateSameSubject: pair.estimateSameSubject, sameSubject: pair.sameSubject };
     },
+    /* ★ Full-size pictures: at the small size the model took a Shiba Inu coin for the Akita post's dog (29 Oct, every time); full size, "no" every time. */
+    coinPost: (): CoinPostCheckPort => openCoinPostCheck({ ...common, client: client(policy.judge.pairMaxOutputTokens, null) }),
   };
 }
 
@@ -1110,6 +1125,14 @@ export async function withRuntime<T>(
          first and no separate backup host, the pair below had no first side and answered nothing).
          With no pair, the post question's own judges ask it, in the same order. */
       const kindJudge = pick(askWith.kind, () => openJudgePair('kind') ?? mainKindJudge(), mainKindJudge);
+      /* ★ THE VIRAL-MOMENT QUESTION (Policy.judge.viral, work/viral-moments.ts) goes where the kind
+         question goes, in the same order and sharing its rest: the two are asked of the same posts. */
+      const mainViralJudge = (): JudgePort | null => withFallback(roles.primary === 'open' ? (firstSide === null ? null : buildOpenJudge(firstSide.setup, firstSide.model, meter, policy, policy.judge.postBatchMaxOutputTokens, 'viral')) : buildJudge(cfg, meter, policy, log, policy.judge.postBatchMaxOutputTokens, 'viral'), null, 'viral');
+      const openViralJudge = (): JudgePort | null =>
+        firstAsk === null || firstSide === null
+          ? null
+          : failoverJudge({ primary: firstAsk.viral(), fallback: behindAsk === null ? null : behindAsk.viral(), state: failover, policy: failoverPolicy, names: { primary: sideName(firstSide), fallback: behindSide === null ? 'none' : sideName(behindSide) }, question: 'viral', log: failoverLog, now: () => Date.now() });
+      const viralJudge = policy.judge.viral.on ? pick(askWith.kind, () => openViralJudge() ?? mainViralJudge(), mainViralJudge) : null;
       /* QUALIFY's narrative question. */
       const judge = pick(askWith.stories, () => openJudgePair('story'), () => mainStoryJudge);
       /* The same-subject question for borderline pictures (work/image-pairs.ts), GROUP's and the coin match's. */
@@ -1127,6 +1150,7 @@ export async function withRuntime<T>(
         names: namer?.model ?? null,
         translate: translator?.model ?? null,
         kind: kindJudge?.id ?? null,
+        viral: viralJudge?.id ?? null,
         stories: judge?.id ?? null,
         sameSubject: pairsJudge?.id ?? null,
       });
@@ -1171,7 +1195,21 @@ export async function withRuntime<T>(
               now: () => Date.now() as Millis,
             })
           : null;
-      const early = earlyJudge({
+      /* ★ THE VIRAL EXCEPTION (work/viral-moments.ts), asked after each early pass on the same loop. */
+      const viral = viralMoments({
+        viralJudge,
+        kindJudge,
+        repo: new PgViralMomentRepo(db),
+        items: repos.items,
+        precedents: earlyPrecedents ?? precedents,
+        ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'viral-lane' })),
+        meter,
+        mode: cfg.spend.kind,
+        policy,
+        log: log.child({ step: 'viral-moments' }),
+        now: () => Date.now() as Millis,
+      });
+      const earlyAlone = earlyJudge({
         judge: postJudge,
         kindJudge,
         precedents: earlyPrecedents,
@@ -1187,6 +1225,42 @@ export async function withRuntime<T>(
         log: log.child({ step: 'early-judge' }),
         now: () => Date.now() as Millis,
       });
+      /* ★ A HUGE ACCOUNT'S SHARE OF AN OLDER POST (work/resurface.ts, Policy.judge.resurface): asked
+         first on the same loop, so a young original meets the share before the quote boost asks it blind. */
+      const shared = resurface({
+        judge: postJudge,
+        kindJudge,
+        precedents: earlyPrecedents,
+        items: repos.items,
+        scores: new PgPostJudgementRepo(db),
+        shares: new PgResurfacingRepo(db),
+        ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'resurface-lane' })),
+        wordsSha: SHARED_PROMPT.sha,
+        embedSpentUsd: () => earlyEmbedUsd.total,
+        keyAccounts: KEY_ACCOUNTS,
+        meter,
+        mode: cfg.spend.kind,
+        policy,
+        log: log.child({ step: 'resurface' }),
+        now: () => Date.now() as Millis,
+      });
+      /* The early loop runs the share pass before its own and the viral pass after; a failure in either never costs the early pass its counts. */
+      const early = async (): Promise<EarlyResult> => {
+        try {
+          await shared();
+        } catch (e) {
+          log.error('resurfacing pass failed', { err: errorText(e) });
+        }
+        const r = await earlyAlone();
+        try {
+          await viral();
+        } catch (e) {
+          log.error('viral moments pass failed', { err: errorText(e) });
+        }
+        /* ★ A fresh post the judge passed is followed however it was found (work/credit-judged.ts). */
+        await creditJudged({ items: repos.items, policy, log: log.child({ step: 'credit-judged' }), now: () => Date.now() as Millis });
+        return r;
+      };
       /* The namer: example posts and their vectors kept for the process, guesses after each scoring pass. */
       const names = nameGuesser({
         namer,
@@ -1388,6 +1462,7 @@ export async function withRuntime<T>(
                 log: log.child({ step: 'readings' }),
                 now: () => Date.now() as Millis,
                 sortTop: sortTopPosts,
+                gaining: sortTopPosts.gaining,
                 gone: { repo: new PgGonePostRepo(db), log: log.child({ step: 'gone-posts' }) },
               },
               readingNotes,
@@ -1624,6 +1699,14 @@ export async function withRuntime<T>(
               log: log.child({ step: 'missed-posts' }),
               now: () => Date.now() as Millis,
             }),
+          /* ★ On the post question's first model (Nemotron), the model the 29 Oct replay was run on; no
+             failover: a failed host leaves the pair unasked, asked again on a later pass. */
+          coinPostCheck: (() => {
+            const judge = policy.oneCoin.postCheck.on && firstAsk !== null ? firstAsk.coinPost() : null;
+            log.info('coin-post check: who asks', { on: policy.oneCoin.postCheck.on, judge: judge?.id ?? null });
+            const repo = new PgCoinPostCheckRepo(db);
+            return () => coinPostCheckPass({ judge, repo, mode: cfg.spend.kind, policy, log: log.child({ step: 'coin-post-check' }), now: () => Date.now() as Millis });
+          })(),
           oneCoin: (() => {
             const state = newOneCoinState();
             const embed =
@@ -1631,11 +1714,13 @@ export async function withRuntime<T>(
             const pictures = { embed, meter, mode: cfg.spend.kind, images: new PgImageEmbeddingRepo(db), log: log.child({ step: 'one-coin' }), now: () => Date.now() as Millis };
             /* One repo for the process: it mirrors the candidate table and reads only what changed (store `PgOneCoinRepo`). */
             const oneCoinRepo = new PgOneCoinRepo(db, { mirrorCandidates: true });
+            const candleCaps = new PgCandleCapRepo(db);
             return () =>
               oneCoinPass(
                 {
                   repo: oneCoinRepo,
                   coinFirstLaunches: (sinceMs, limit, hashVersion) => new PgOneCoinRepo(db).coinFirstLaunches(sinceMs, limit, hashVersion),
+                  candleCaps: (addresses, sinceMs) => candleCaps.caps(addresses, sinceMs),
                   /* The runner hand-over's reads (work/runner-handover.ts): the held picks and the coins' last hours. */
                   handover: { heldPostPicks: (sinceMs, limit) => oneCoinRepo.heldPostPicks(sinceMs, limit), lastHours: (addresses, sinceMs) => oneCoinRepo.lastHours(addresses, sinceMs) },
                   /* The early pick's reads and its push (work/early-pick.ts): to the owner's profiles while Policy.oneCoin.early.push.everyone is false. */
@@ -1647,6 +1732,8 @@ export async function withRuntime<T>(
                     return new Set([...newest].filter(([, v]) => v !== 'cleared').map(([id]) => id));
                   },
                   ...(embed === null ? {} : { embed: (coins: readonly { readonly assetKey: string; readonly uri: string }[]) => embedCoinPictures(pictures, coins, 'one coin') }),
+                  /* The judge's "no" on a name-only coin (work/coin-post-check.ts): read only while the check is on, so off undoes it whole. */
+                  ...(policy.oneCoin.postCheck.on ? { refused: (pairs: readonly { readonly itemId: string; readonly address: string }[]) => new PgCoinPostCheckRepo(db).refused(pairs) } : {}),
                   policy,
                   log: log.child({ step: 'one-coin' }),
                   now: () => Date.now() as Millis,

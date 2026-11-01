@@ -47,6 +47,25 @@ export interface JudgeSubject {
    * judge is shown is a decision that must be visible outside the adapter. Absent or empty: none.
    */
   readonly precedents?: readonly JudgePrecedent[];
+  /**
+   * A huge account has just shared this post (Policy.judge.resurface): quoted it, or posted the same
+   * picture or video under its own name, with these words. Shown to the judge beside the post,
+   * because for a coin the share is the moment, whatever the post's age. Chosen by the CALLER, for
+   * the reason above. Absent: the post is judged on its own.
+   */
+  readonly sharedBy?: JudgeShare;
+}
+
+/** Who shared a post just now, how, and what they said. Facts only: the adapter words them. */
+export interface JudgeShare {
+  /** The account's handle, without the "@". */
+  readonly handle: string;
+  /** Followers as last read; null when never read. */
+  readonly followers: number | null;
+  /** 'quoted': a quote of the post; 'samePicture': the same picture or video posted under its own name. */
+  readonly how: 'quoted' | 'samePicture' | 'reposted';
+  /** The sharing post's own words (links removed, trimmed); '' when it said nothing. */
+  readonly words: string;
 }
 
 /** One labelled post shown as precedent: its words (already trimmed), the owner's label, and why. */
@@ -96,4 +115,26 @@ export interface JudgePort {
   readonly sameSubjectPromptId?: string;
   sameSubject?(a: MediaRef, b: MediaRef, budget: Budget): Promise<Metered<SameSubjectAnswer | null>>;
   estimateSameSubject?(): CostEstimate;
+}
+
+/**
+ * One side of the coin-and-post question, as each presents itself: the coin by its name, ticker,
+ * description, the words of the post its own link points at, and its picture; the post by its words
+ * and picture. A field we do not hold is null and is told to the judge as "(none)", never guessed.
+ */
+export interface CoinPostSides {
+  readonly coin: { readonly name: string | null; readonly ticker: string | null; readonly description: string | null; readonly linkedText: string | null; readonly picture: MediaRef };
+  readonly post: { readonly text: string | null; readonly picture: MediaRef };
+}
+
+/**
+ * Is a coin tied to a post by its name alone about the same subject as the post, judged on both
+ * sides' words AND pictures together? Only "no" removes the coin, and only from a name-only tie;
+ * null (a picture that would not load, a garbled reply) is "nothing learned", never a "no".
+ */
+export interface CoinPostCheckPort {
+  /** The model and the prompt's hash: stored on every answer. */
+  readonly id: string;
+  readonly promptId: string;
+  check(sides: CoinPostSides, budget: Budget): Promise<Metered<SameSubjectAnswer | null>>;
 }

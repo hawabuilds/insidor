@@ -126,11 +126,74 @@ export function postCoinStatus(shown: PostCoinLink, owner = false): PostCoinStat
   }
   const status = coinStatus(coins);
   const one = coins.kind === 'one' || coins.kind === 'matched';
+  /* ★ PVP (the owner, 2026-10-26, $Marvin; "PvP" is his word for it on screen): when several coins made for the post are being bought
+     together, the card says so and offers them all beside Buy, highest market cap first in the list. */
+  const racing = coins.kind === 'matched' ? coins.evidence.racing ?? null : null;
+  const actions: PostAction[] = status.action === null ? [] : [status.action];
+  if (racing !== null) actions.push({ kind: 'see', count: racing, more: false });
+  /* ★ THE POST'S TRADING COINS (the owner, 2026-10-27, "*paws at you*": "list them with see n coins
+     button with highest mc one with buy button"): the highest carries Buy, "See N coins" lists them. */
+  const trading = coins.kind === 'matched' ? coins.evidence.tradingCoins ?? null : null;
+  if (trading !== null && racing === null) actions.push({ kind: 'see', count: trading.length, more: false });
   return {
-    line: one ? `${coins.kind === 'matched' && coins.evidence.picked === true ? 'Coin for this post: ' : ''}${oneCoinLine(coins.coin)}` : status.line,
-    actions: status.action === null ? [] : [status.action],
-    ...(coins.kind === 'matched' ? { facts: evidenceFacts(coins.evidence) } : {}),
+    line: one ? `${coins.kind === 'matched' && coins.evidence.picked === true ? (racing !== null ? 'Leading: ' : 'Coin for this post: ') : ''}${oneCoinLine(coins.coin)}` : status.line,
+    actions,
+    ...(coins.kind === 'matched' ? { facts: [...(racing !== null ? [`PvP: ${racing} coins for this post`] : []), ...evidenceFacts(coins.evidence)] } : {}),
   };
+}
+
+/** A For You card's one row's buttons: the post's actions, and the grey "PvP +N" (N the other racing coins). */
+export type CardAction = PostAction | { readonly kind: 'pvp'; readonly others: number };
+
+/**
+ * ★ A FOR YOU CARD'S ONE ROW (the owner, 2026-10-31, reports/mockups/cards-clean.html): every card ends
+ * in one row at the foot of the card (no divider), the coin or a few grey words at the left and its buttons at the
+ * right. No sentence and no tie line: why a coin is the post's is said in the post pop-up (PostSheet).
+ *
+ *   one / matched → the coin (logo, ticker, cap) + Buy; a PvP adds "PvP +N" before Buy, a post's trading
+ *                   coins "See N coins"; a coin that cannot be traded says "Can't be traded yet", no Buy
+ *   unsure        → "3 coins use this name" + See 3 coins (no list to open: "No coin yet" + Create coin)
+ *   none          → "No coin yet" + Create coin
+ *   pending       → "— still checking" and no button; unchecked → "Couldn't check" and no button
+ *   several       → "13 coins on pump.fun" + View coins
+ *
+ * Every absence keeps its reason in short words; nothing here is a disabled button.
+ */
+export interface CardRow {
+  /** The coin the row names; null when the row is words. */
+  readonly coin: Coin | null;
+  /** Short grey words: the state with no coin, or a fact about the coin ("Can't be traded yet"). */
+  readonly note: string | null;
+  /** In the order drawn, Buy or Create last. Empty is no button at all. */
+  readonly actions: readonly CardAction[];
+}
+
+export function cardRow(shown: PostCoinLink, owner = false): CardRow {
+  const coins = forViewer(shown, owner);
+  switch (coins.kind) {
+    case 'unsure': {
+      const more = coins.more === true;
+      if (coins.claimCount <= 0) return { coin: null, note: 'No coin yet', actions: [{ kind: 'create' }] };
+      const one = coins.claimCount === 1 && !more;
+      return { coin: null, note: `${coins.claimCount}${more ? '+' : ''} ${one ? 'coin uses' : 'coins use'} this name`, actions: [{ kind: 'see', count: coins.claimCount, more }] };
+    }
+    case 'one':
+    case 'matched': {
+      const racing = coins.kind === 'matched' ? coins.evidence.racing ?? null : null;
+      const trading = coins.kind === 'matched' ? coins.evidence.tradingCoins ?? null : null;
+      const actions: CardAction[] = [];
+      if (racing !== null) actions.push({ kind: 'pvp', others: racing - 1 });
+      else if (trading !== null) actions.push({ kind: 'see', count: trading.length, more: false });
+      if (coins.coin.tradable) actions.push({ kind: 'buy', coin: coins.coin });
+      return { coin: coins.coin, note: coins.coin.tradable ? null : "Can't be traded yet", actions };
+    }
+    case 'pending':
+      return { coin: null, note: '— still checking', actions: [] };
+    default: {
+      const status = coinStatus(coins);
+      return { coin: null, note: status.line, actions: status.action === null ? [] : [status.action] };
+    }
+  }
 }
 
 /** Minutes, hours or days, the way the card says a gap: "12m", "3h", "2d". */
@@ -150,6 +213,17 @@ function gap(ms: number): string {
  * about the same story. Said instead of "Links this post", never with it: when the post proves
  * the coin itself, the proof is what the card says.
  */
+/**
+ * Whether the card's coin is the post's own: always, but for the highest of the post's trading coins
+ * when nothing ties it to the post (an older coin the post's coins name): its page then carries the
+ * grey "not proven" line like any other coin's.
+ */
+export function cardCoinProven(coins: PostCoinLink): boolean {
+  if (coins.kind !== 'matched' || coins.evidence.tradingCoins === undefined) return true;
+  const e = coins.evidence;
+  return e.picked === true || e.linksPost === true || e.samePicture === true;
+}
+
 export function evidenceFacts(e: CoinEvidence): readonly string[] {
   const out: string[] = [];
   if (e.linksPost === true) out.push('Links this post');

@@ -101,6 +101,11 @@ export interface MarketData extends CoinSearch {
   /** The coin's primary pool, its candles for one view, and its latest trades. */
   coin(mint: string, timeframe: Timeframe): Promise<CoinMarket>;
   /**
+   * The coin's primary pool alone, kept as `coin` keeps it (the same key, so either warms the other):
+   * for a token page whose candles and trades come from elsewhere but which still names its pool.
+   */
+  pool(mint: string): Promise<Pool | null>;
+  /**
    * One page of the launchpad's pools — on its curve, or bonded — by 24-hour volume. A listing,
    * not a census: the vendor serves at most `LISTING_PAGES` pages, so what it returns is a lower
    * bound on the coins trading there, never the count of them.
@@ -145,10 +150,17 @@ export function geckoterminal(config: GeckoConfig): MarketData {
     return true;
   }
 
-  /* Kept for `keepMs`; one request in flight per key; on failure, the last good answer. */
+  /* Kept for `keepMs`; one request in flight per key; on failure, the last good answer.
+     ★ AN OLDER ANSWER IS SERVED AT ONCE (the owner, 2026-10-27: "I need this instant for users"): past
+     `keepMs` the last good answer goes back immediately and a fresh one is fetched behind it, so only a
+     key never fetched before waits on the vendor. The next read gets the fresh one. */
   async function cached<T>(key: string, keepMs: number, load: () => Promise<T>): Promise<T> {
     const hit = kept.get(key);
-    if (hit !== undefined && config.now() - hit.at < keepMs) return hit.value as T;
+    if (hit !== undefined && hit.at > 0 && config.now() - hit.at < keepMs) return hit.value as T;
+    if (hit !== undefined && hit.at > 0) {
+      if (hit.pending === undefined) void refresh(key, hit, load).catch(() => undefined);
+      return hit.value as T;
+    }
     if (hit?.pending !== undefined) return hit.pending as Promise<T>;
     const pending = load();
     kept.set(key, { at: hit?.at ?? 0, value: hit?.value, pending });
@@ -160,6 +172,17 @@ export function geckoterminal(config: GeckoConfig): MarketData {
       kept.set(key, { at: hit?.at ?? 0, value: hit?.value });
       if (hit !== undefined && hit.at > 0) return hit.value as T;
       throw e;
+    }
+  }
+
+  /* The background half of `cached`: one fetch, kept on success, the old answer kept on failure. */
+  async function refresh<T>(key: string, hit: { readonly at: number; readonly value: unknown }, load: () => Promise<T>): Promise<void> {
+    const pending = load();
+    kept.set(key, { at: hit.at, value: hit.value, pending });
+    try {
+      kept.set(key, { at: config.now(), value: await pending });
+    } catch {
+      kept.set(key, { at: hit.at, value: hit.value });
     }
   }
 
@@ -206,6 +229,10 @@ export function geckoterminal(config: GeckoConfig): MarketData {
       const until = Math.floor(untilMs / 1_000);
       const raw = await get(`/networks/solana/pools/${pool.address}/ohlcv/minute?aggregate=${bucketMinutes}&limit=${Math.min(limit, CANDLE_LIMIT)}&before_timestamp=${until}&token=${mint}&currency=usd`);
       return { pool, candles: readVolumeCandles(raw) };
+    },
+
+    pool(mint) {
+      return cached(`pool:${mint}`, POOL_KEEP_MS, async () => primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1&include=${POOL_INCLUDE}`))));
     },
 
     async coin(mint, timeframe) {

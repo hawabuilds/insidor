@@ -16,13 +16,14 @@
 
 import { Suspense, useMemo, useState } from 'react';
 
-import type { CoinMarket, MarketTimeframe } from '../../shared/api/index.ts';
+import type { CoinMarket } from '../../shared/api/index.ts';
 import type { Measured } from '../../shared/format/measure.ts';
-import { formatChangePercent, formatPrice, formatUsd } from '../../shared/format/number.ts';
+import { compactMoney, formatChangePercent, formatPrice, formatUsd } from '../../shared/format/number.ts';
 import { value, type Rendered } from '../../shared/format/rendered.ts';
 import { CandleIcon, LineChartIcon } from '../../shared/ui/icons.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
-import { TIMEFRAMES, TIMEFRAME_MS, changePctForPoints, chartWindowMs, hoveredCandleChangePct, mergeTradesIntoChart, pointsOf, type ChartPoint, type ChartStyle } from './chart-data.ts';
+import { CHART_WINDOW_BARS, candleFromPoint, changePctForPoints, hoveredCandleChangePct, mergeTradesIntoChart, pointsOf, type ChartPoint, type ChartStyle } from './chart-data.ts';
+import { VIEWS, fetchTimeframe, periodMs, tradesToCandles, viewLabel, type ChartView } from './chart-view.ts';
 import { chartNote, clock, movePercent } from './chart-format.ts';
 import { readChartStyle, writeChartStyle } from './chart-style.ts';
 import { PRICE_CHART } from '../../shared/preload.ts';
@@ -33,13 +34,20 @@ import styles from './token.module.css';
    saying the same empty line, so nothing moves when the lines draw in. */
 const PriceChart = PRICE_CHART.Component;
 /** PriceChart's own height (PriceChart.tsx HEIGHT). */
-const CHART_HEIGHT = 190;
+const CHART_HEIGHT = 200;
 
-export function CoinChart({ market, state, tf, onTf, price, change24h, cap, liquidity }: {
+/** "17.2x" under a hundred, "240x" above; under one, "0.4x". */
+export const multipleText = (m: number): string => `${m >= 100 ? Math.round(m) : m.toFixed(1)}x`;
+
+export function CoinChart({ market, state, view, onView, ageMs, notified, price, change24h, cap, liquidity }: {
   market: CoinMarket | null;
   state: 'loading' | 'ready' | 'failed';
-  tf: MarketTimeframe;
-  onTf: (tf: MarketTimeframe) => void;
+  view: ChartView;
+  onView: (view: ChartView) => void;
+  /** How long ago the coin launched; null when unknown. Picks All's candle size (chart-view.ts). */
+  ageMs: number | null;
+  /** When we first pushed this coin to phones, and the market cap the push carried: our bubble goes there. Null: none. */
+  notified: { readonly at: number; readonly marketCapUsd: number | null } | null;
   /** The coin's own price and 24-hour change, shown when there are no candles to read. */
   price: Measured;
   change24h: Measured;
@@ -50,11 +58,21 @@ export function CoinChart({ market, state, tf, onTf, price, change24h, cap, liqu
 }) {
   const [style, setStyle] = useState<ChartStyle>(readChartStyle);
   const [scrubbed, setScrubbed] = useState<ChartPoint | null>(null);
+  /* ★ THE BUBBLE TAPPED (the owner, 2026-10-27, option C): the header says when the app first showed the coin and the
+     multiple since; nothing is drawn over the chart. Touching the chart or the bubble again ends it. */
+  const [alerted, setAlerted] = useState(false);
+  const scrub = (p: ChartPoint | null) => {
+    if (p !== null) setAlerted(false);
+    setScrubbed(p);
+  };
   const read = market?.kind === 'read' ? market : null;
 
+  const period = periodMs(view, ageMs);
+  const tf = fetchTimeframe(view, ageMs);
+  /* 1s is built from the trades alone; every other view is the source's candles with the newest trades folded in. */
   const points = useMemo(
-    () => mergeTradesIntoChart(pointsOf(read?.candles ?? []), read?.trades ?? [], TIMEFRAME_MS[tf]),
-    [read, tf],
+    () => (view === '1s' ? tradesToCandles(read?.trades ?? [], period) : mergeTradesIntoChart(pointsOf(read?.candles ?? []), read?.trades ?? [], period)),
+    [read, view, period],
   );
   const latest = points[points.length - 1]?.price ?? null;
   const windowMove = changePctForPoints(points);
@@ -66,7 +84,13 @@ export function CoinChart({ market, state, tf, onTf, price, change24h, cap, liqu
   const fallback = formatChangePercent(change24h);
   const direction = move !== null ? (move > 0 ? 'up' : move < 0 ? 'down' : 'flat') : fallback.direction;
   const moveText: Rendered = move !== null ? value(movePercent(move)) : fallback.text;
-  const label = scrubbed !== null ? clock(scrubbed.t) : move !== null ? tf : '24H';
+  const label = scrubbed !== null ? clock(scrubbed.t) : move !== null ? viewLabel(view) : '24H';
+  /* ★ THE AXIS IN MARKET CAP (the owner, 2026-10-27): every price times the supply the cap was read at
+     (cap over the latest price). Unknown cap: the axis stays in price, never a guessed supply. */
+  const supply = cap !== 'loading' && cap.known && latest !== null && latest > 0 ? cap.amount / latest : null;
+  /* The cap now against the cap our push carried: "17.2x since". Unknown either side: no multiple. */
+  const sinceMultiple = notified?.marketCapUsd != null && notified.marketCapUsd > 0 && cap !== 'loading' && cap.known ? cap.amount / notified.marketCapUsd : null;
+  const ohlc = scrubbed !== null && supply !== null ? candleFromPoint(scrubbed, points[points.findIndex((p) => p.t === scrubbed.t) - 1]?.price) : null;
   const shownCap: Measured | 'loading' = cap !== 'loading' && cap.known && shown !== null && latest !== null && latest > 0 ? { known: true, amount: cap.amount * (shown / latest) } : cap;
 
   const pick = (next: ChartStyle) => {
@@ -77,6 +101,20 @@ export function CoinChart({ market, state, tf, onTf, price, change24h, cap, liqu
   return (
     <>
       <div className={styles['priceRow']}>
+        {alerted && notified !== null ? (
+          <div>
+            <div className={styles['alertedLine']}>
+              <span className={styles['alertedDot']} aria-hidden="true" />
+              Shown {clock(notified.at)}{notified.marketCapUsd !== null ? ` at $${compactMoney(notified.marketCapUsd)}` : ''}
+            </div>
+            {sinceMultiple !== null ? (
+              <span className={`${styles['change']} ${sinceMultiple >= 1 ? styles['up'] : styles['down']}`}>
+                {sinceMultiple >= 1 ? '▲ ' : '▼ '}
+                {multipleText(sinceMultiple)} since
+              </span>
+            ) : null}
+          </div>
+        ) : (
         <div>
           <Value r={shownPrice} className={styles['price']} />
           <span className={`${styles['change']} ${direction === 'up' ? styles['up'] : direction === 'down' ? styles['down'] : ''}`}>
@@ -84,11 +122,19 @@ export function CoinChart({ market, state, tf, onTf, price, change24h, cap, liqu
             <Value r={moveText} /> <span className={styles['tf']}>{label}</span>
           </span>
         </div>
+        )}
         <div className={styles['cap']}>
           <span className={styles['kicker']}>Market cap</span>
           {shownCap === 'loading' ? <span className={styles['capN']} aria-label="reading"><span className={styles['capWait']} /></span> : <Value r={formatUsd(shownCap)} className={styles['capN']} />}
           {liquidity !== null ? <span className={styles['liq']}>Liq {liquidity === 'loading' ? <span className={styles['liqWait']} aria-label="reading" /> : <Value r={formatUsd(liquidity)} />}</span> : null}
         </div>
+      </div>
+
+      {/* While the finger is on a candle: its open, high, low and close, in market cap. */}
+      <div className={styles['ohlc']} aria-live="polite">
+        {ohlc !== null && supply !== null ? (
+          <>O <b>{compactMoney(ohlc.open * supply)}</b> H <b>{compactMoney(ohlc.high * supply)}</b> L <b>{compactMoney(ohlc.low * supply)}</b> C <b>{compactMoney(ohlc.close * supply)}</b></>
+        ) : null}
       </div>
 
       <Suspense
@@ -98,23 +144,29 @@ export function CoinChart({ market, state, tf, onTf, price, change24h, cap, liqu
           </div>
         }
       >
-        <PriceChart points={points} rising={rising} windowMs={chartWindowMs(tf)} style={style} emptyLabel={chartNote(state, market, tf)} onScrub={setScrubbed} />
+        <PriceChart points={points} rising={rising} windowMs={period * CHART_WINDOW_BARS} wholeLife={view === 'all'} scale={supply} notified={notified} style={style} emptyLabel={chartNote(state, market, tf)} onScrub={scrub} onNotifiedTap={() => setAlerted((a) => !a)} />
       </Suspense>
+      {/* ★ A chart from our own record that began after the coin launched says where it starts (2026-10-29):
+          never a chart that reads as if the coin was born at its left edge. */}
+      {read !== null && read.chartFrom !== null ? (
+        <div className={styles['chartFrom']}>Chart from {new Date(read.chartFrom).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</div>
+      ) : null}
 
       <div className={styles['tfRow']}>
         <div className={styles['tfs']} role="group" aria-label="Chart timeframe">
-          {TIMEFRAMES.map((t) => (
+          {VIEWS.map((v) => (
             <button
-              key={t}
+              key={v}
               type="button"
-              aria-pressed={t === tf}
-              className={`${styles['tfButton']} ${t === tf ? (rising ? styles['tfOn'] : styles['tfOnDown']) : ''}`}
+              aria-pressed={v === view}
+              className={`${styles['tfButton']} ${v === view ? (rising ? styles['tfOn'] : styles['tfOnDown']) : ''}`}
               onClick={() => {
                 setScrubbed(null);
-                onTf(t);
+                setAlerted(false);
+                onView(v);
               }}
             >
-              {t}
+              {viewLabel(v)}
             </button>
           ))}
         </div>

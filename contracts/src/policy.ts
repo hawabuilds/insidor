@@ -279,6 +279,41 @@ export interface TrackPolicy {
    */
   readonly judgedYesMaxAgeMs: number;
   /**
+   * ★ WHICH RE-READS GO FIRST WHEN THE RE-READ DAY IS SHORT (policy.v183, the owner, 2026-10-26: For
+   * You got worse at the same spend). TRACK pulls and spends in tiers (the runner's track-gate.ts
+   * `rereadTier`): a found yes not on For You; then posts on a feed and found posts still waiting on
+   * their answer; then posts by an account with at least `bigAccountFollowers` followers (public.author);
+   * then the rest — mostly narrative members read for their pages. The rest may spend only `restShare`
+   * of the paced re-read allowance (`feed.searchDay.rereadDailyUsd`); the tiers above it the whole.
+   *
+   * Measured over 24–26 Oct 2026: TRACK took 36,386 X re-reads (~$2.73 a day at $0.00015 a post), 46%
+   * of them the rest, and the re-read day was spent by mid-morning — 48 paused batches by 08:50 UTC on
+   * the 26th — so the yeses found after that waited. A post the judge said no to was already not
+   * re-read (none of the 36,386 came after a no), so the money is in the order, not in a new cut.
+   *
+   * What breaks if changed carelessly: a `restShare` of 1 is the old behaviour, the rest free to take
+   * the last of the day; near 0, narrative pages' member views go stale whenever the day is busy.
+   * `bigAccountFollowers` too low makes tier 2 everyone, the same as no tier.
+   */
+  readonly rereadOrder: { readonly bigAccountFollowers: number; readonly restShare: number };
+  /**
+   * ★ A "NO" THAT IS CLIMBING FAST IS STILL READ (policy.v188, the owner, 2026-10-26). A post the
+   * judge said no to (or held as politics or showbiz) is otherwise never re-read (above), so the
+   * viral exception's bars (`judge.viral`, early and late) see only the one or two readings taken
+   * before its answer: @PopBase's Nicki Minaj post was read at 3 and 6 minutes and next at 5 hours.
+   * A post the viral exception is for, younger than `maxAgeMs`, with a reading inside `withinMs` of
+   * its post time averaging `minReachPerMinute` or more, keeps its re-reads at TRACK's young cadence
+   * (6, 15 or 30 minutes by its view rate, `velocityMinutes`) and is pulled with the big accounts
+   * (`rereadOrder` tier 2). At most `maxPosts` at once, the fastest first.
+   *
+   * The bound, inside the paced re-read day (`feed.searchDay.rereadDailyUsd`, nothing added to it):
+   * `maxPosts` posts read at most every 6 minutes is 3,600 reads a day, $0.54 at $0.00015 a read — the
+   * ceiling; ~400 posts a day clear 5k a minute (7 days to 2026-10-26), so the cap is usually full.
+   * 5k is half the early ask's bar: a post first read at 5–10k a minute is read again to see whether it
+   * gets there. Off: TRACK is as in v183.
+   */
+  readonly fastClimb: { readonly on: boolean; readonly minReachPerMinute: number; readonly withinMs: number; readonly maxAgeMs: number; readonly maxPosts: number };
+  /**
    * ★ A POST ON FOR YOU WAITS THIS MANY TIMES ITS INTERVAL between TRACK's re-reads (the owner,
    * 2026-10-20): its tier's minutes, or in its first hours its hot, warm or cold minutes. Its views
    * on screen are kept current by the readings loop (`feed.readings`, every 4 to 30 minutes while it
@@ -656,6 +691,18 @@ export interface GroupPolicy {
      * switches it on.
      */
     readonly reuseContentAddressed: boolean;
+    /**
+     * ★ A POST WITH NO PICTURE VECTOR IS NOT SENT THE WHOLE BLOCK (the owner, 2026-11-01: "only ship
+     * zero change"). GROUP asks, for every post it decides, the post's best picture match in each
+     * candidate story, and the question carries every open story's id: ~9,880 ids, ~345 KB a post,
+     * ~45,000 posts a day — ~15 GB a day of the runner's ~25 GB a day to the database (the host's
+     * network-flow logs, 1 Nov 2026: 99% of the runner's outbound bytes go to the database pooler). The answer
+     * starts from the post's own vector, so a post with none answers nothing whatever the list; on
+     * 1 Nov none of 586 posts decided in 40 minutes had one when decided. On: a one-row probe for the
+     * post's vector goes first, and the list is sent only when it exists — the same answer, the same
+     * rows, every caller. Off: the list is sent every time, as before.
+     */
+    readonly matchOnlyWithVector: boolean;
   };
   /**
    * The judge's name for a post, as a carrier (core/src/group/name-span.ts). A post's
@@ -776,6 +823,14 @@ export interface JudgePolicy {
   readonly tokensPerFrame: number;
   /** A frame larger than this is not sent; the story is unavailable rather than judged blind. */
   readonly maxFrameBytes: number;
+  /**
+   * Send a picture on a public host to the open model as its address instead of its bytes (policy.v210;
+   * the owner, 2026-10-30: "cut costs without impacting performance"). The runner uploaded ~13 GB a day
+   * of pictures, most of its 708 GB of hosting egress (~$35 of a $77 bill). Copy-tested on 100 posts with
+   * the open model: links vs bytes 100/100 and 93/100 the same answer, exactly the model's own
+   * bytes-vs-bytes noise (93/100). False: bytes, as before.
+   */
+  readonly linkPictures: boolean;
   /** Member texts sent per story, and the characters kept of each. */
   readonly maxTextsPerStory: number;
   readonly maxCharsPerText: number;
@@ -802,6 +857,8 @@ export interface JudgePolicy {
     readonly k: number;
     readonly maxChars: number;
     readonly holdNotSimilarity: number;
+    /** The not-a-meme hold's bar for a post with no words: its picture alone, held only when near-identical (policy.v184). */
+    readonly holdNotSimilarityNoWords: number;
     readonly labelsPerPass: number;
     /**
      * Of the `k`, up to this many go to the closest labels from the post's own source, shown first
@@ -809,6 +866,13 @@ export interface JudgePolicy {
      * examples first). 0 is off: the closest `k` of any source, as before. $0 a day either way.
      */
     readonly sameSourceFirst: number;
+    /**
+     * ★ THE OWNER'S OWN MEMES FIRST (the owner, 2026-10-31). Up to `reserve` of the closest posts he
+     * pasted as missed or tapped Meme, taken from the `within` closest labels of any kind, are shown
+     * first (core `nearestLabelled`), so a judge sent fewer examples still sees his look-alikes.
+     * `reserve` 0 is off: the order as before.
+     */
+    readonly ownerFirst: { readonly reserve: number; readonly within: number };
     /**
      * ★ THE OPEN JUDGE'S OWN NUMBER (the owner, 2026-10-16: "Gemma gets the 30–50 most similar
      * examples from all my history"). The open model is sent each post's `openK` closest labels,
@@ -1105,6 +1169,129 @@ export interface JudgePolicy {
     readonly maxOriginalAgeMs: number;
     readonly maxPerPass: number;
     readonly dailyUsd: number;
+  };
+  /**
+   * ★ THE VIRAL EXCEPTION (the owner, 2026-10-26: "let viral politics/showbiz through", after
+   * @PopBase's "Trump says Nicki Minaj has a beautiful a**" — judge no, 2.96M views — and @elonmusk's
+   * "So beautiful" — judge no, 590k in 51 minutes). A post the post question said no to, or the kind
+   * question held as one of `liftsKinds`, whose views clear a huge-and-fast bar, is asked a second,
+   * narrower question (the judge adapter's viral-moment prompt: is the post itself a moment people
+   * coin?) and then the kind question. It reaches For You — For You only, never Popular — when the
+   * moment answer is a yes at `minConfidence` or more with a name of at most `rising.maxNameWords`
+   * words AND the kind answer is one of `passKinds`: a TRAGEDY, an ad, sport, fandom, company or
+   * media news never pass this way, whatever the moment answer said. The owner's "Not a meme" (on the
+   * post, or a close match to one: NOT_MEME_MATCH), a shill and every other held kind still hold.
+   *
+   * The bar: some view reading within `maxAgeMs` of the post at `minReach` or more, at an average of
+   * `minReachPerMinute` or more since the post. Chosen 2026-10-26 on the seven days before
+   * (read only; posts found through a coin's link left out): at 500k and 8k a minute, judge-"no"
+   * posts were coined within six hours as often as judged-yes posts over For You's own 40k bar (17%
+   * and 17%), but that share is almost all automated launches on one account's every post (6% with
+   * it left out) and none of them ran to $200k (5 judged-yes posts did) — so the bar alone does not
+   * earn For You, and the second question does the choosing. ~73 posts a day clear it. Both posts
+   * above clear it. Asked of 50 of that week's posts on Nemotron ($0.0076, ~$0.00015 a post): two
+   * moment yeses, the Nicki Minaj post ("BEAUTIFUL ASS", 0.93) and once, unsurely, a renaming of New
+   * Mexico; every sports, injury and death post a no; "So beautiful" a no even with the quoted video
+   * beside it. ~$0.01 a day, ~$0.35 a month.
+   *
+   * Asked in the early loop (work/viral-moments.ts), at most `maxPerPass` posts a pass, charged to
+   * internal.lane_spend lane 'viral' and stopped at `dailyUsd` a UTC day (failing closed). One ask a
+   * post, its answer in internal.viral_moment (0138): never in post_judgement, so no reader of a
+   * post's newest answer is changed by it. Off: nothing is asked and nothing passes this way.
+   */
+  readonly viral: {
+    readonly on: boolean;
+    readonly minReach: number;
+    readonly minReachPerMinute: number;
+    readonly maxAgeMs: number;
+    readonly liftsKinds: readonly string[];
+    readonly passKinds: readonly string[];
+    readonly minConfidence: number;
+    readonly maxPerPass: number;
+    /** Times the kind question is asked about one "yes" moment before it is left unanswered (0138 kind_asks). */
+    readonly maxKindAsks: number;
+    readonly dailyUsd: number;
+    /**
+     * ★ ASKED WHILE THE POST IS FRESH (policy.v188, the owner, 2026-10-26: "i dont want to catch that
+     * post 6 hrs later i want to catch it when it was fresh"). A post this exception is for is asked
+     * the same two questions as soon as a reading within `withinMs` of its post time shows it averaging
+     * `minReachPerMinute` views a minute or more since it was posted — not only once it is huge.
+     * Everything else is as above: one ask a post, the same caps, the same pass rule. The moment
+     * question is the filter; this bar only says when to ask it.
+     *
+     * Chosen 2026-10-26 on the seven days before (read only; coin-link finds left out; @elonmusk left
+     * out, his every post is coined by a bot): of the judge's "no"s and politics/showbiz holds, the
+     * share with a coin launched AFTER the moment they would have been asked, against judged-yes posts
+     * over For You's 40k bar with a coin launched after their answer (6.0%):
+     *     10k a minute within 30 min   128 posts a day   6.9%
+     *      5k                          400               3.4%
+     *     an account of 1M+ followers  2,683             1.1%   (3M+: 1.4%, 10M+: 1.3%)
+     * With the accounts whose posts are coined half the time or more left out on both sides: 2.6%
+     * against 3.8%. No follower count alone comes near, so there is no follower trigger: a big account
+     * still has to show the climb. 10k a minute is the lowest bar whose posts are coined as often as
+     * judged yeses are; ~128 asks a day at ~$0.00023 an ask (0138's measured cost), ~$0.03 a day.
+     * Asked of 100 of that week's posts over it on Nemotron ($0.011): one moment yes (0.7, a name too
+     * long to pass), so none passes; the 28 of them coined were bot-coined accounts' posts (@elonmusk,
+     * @Polymarket, @SpaceX…), every one a no. The question, not the bar, keeps For You clean.
+     */
+    readonly early: { readonly on: boolean; readonly minReachPerMinute: number; readonly withinMs: number };
+  };
+  /**
+   * ★ A MEGA ACCOUNT BRINGS AN OLD POST BACK (the owner, 2026-10-26, after @elonmusk quoted
+   * @tetsuoai's 16-day-old "hello, world" video with "So beautiful" at 06:58 UTC). An account with at
+   * least `minFollowers` followers as last read quoting a stored post (public.item.reproduction_of),
+   * or posting the same picture or video under its own name (the same first media address, as the
+   * quote boost reads it), makes that post a moment NOW, whatever its age. The original is asked the
+   * post question again with the share beside it (JudgeSubject.sharedBy: who, their followers,
+   * quoted or posted the same media, and their words), filed like any answer and held to the usual
+   * bar; the owner's labels, the not-a-meme match and the kind question apply as on every ask. If
+   * that answer passes, For You counts the post's age from the share's time, not its own, for its
+   * usual six hours (`rising.fypMaxAgeMs`), and the card says who shared it. Every other gate — the
+   * owner's "Not a meme", held kinds, shills, the junk bar, variety, promotions — holds as for any
+   * post. The card's own post time stays the post's: that is a fact.
+   *
+   * Asked once per share (internal.resurfacing, 0139), in the early loop before the quote boost (so
+   * a young, never-judged original meets the share first), at most `maxPerPass` a pass, for shares
+   * first seen in the last `windowMs`; charged to lane 'resurface' in internal.lane_spend and stopped
+   * at `dailyUsd` a UTC day, failing closed.
+   *
+   * Measured 2026-10-26 over the 14 days before (read only): 23 quotes by 10M+ accounts of stored
+   * posts more than twelve hours old (1.6 a day; 21 of them @elonmusk's; no same-media repost at
+   * 10M+), and 348 of younger ones. A coin linked to the original or the share was made after the
+   * share for 20 of the 23 — the launchers that coin every big account's post — and none of those
+   * coins reached $50k (5M–10M accounts: 95 old originals, 17 coined after, 1 reached $50k). Being
+   * shared by a huge account all but guarantees a coin and, alone, is no sign of one that runs, so
+   * the bar is NOT lowered: the judge decides with the share in view, at its usual bar. Asked of
+   * those 23 with the share beside them (Nemotron, the applied block, no precedents; $0.007): one
+   * yes (@cz_binance's quote, "FOUR", 0.8); "hello, world" a no at 0.9 with and without the quote,
+   * three times each — the share is shown, never a lift. One post
+   * question with precedents is ~$0.0005: ~$0.03 a month at 1.6 a day, ~$0.40 at every 10M+ share
+   * of any age (~25 a day).
+   *
+   * Off: nothing is asked, and the projector counts every post from its own time.
+   */
+  /**
+   * A FRESH POST THE JUDGE PASSED IS FOLLOWED, HOWEVER IT WAS FOUND (services/runner work/credit-judged.ts,
+   * the owner 2026-10-26: @nexta_tv's Chada the bear, read once at 0 views and never again): every
+   * pass, the posts judged a meme in the last `judgedWithinMs` while under `maxAgeMs` old that no lane
+   * credited are credited to 'judged' (0142), at most `perPass`, so their views are re-read inside the
+   * paced re-read day. Off: as before.
+   */
+  readonly creditJudged: { readonly on: boolean; readonly judgedWithinMs: number; readonly maxAgeMs: number; readonly perPass: number };
+  readonly resurface: {
+    readonly on: boolean;
+    readonly minFollowers: number;
+    readonly windowMs: number;
+    readonly maxPerPass: number;
+    readonly dailyUsd: number;
+    /**
+     * THE KEY ACCOUNTS (the owner, 2026-10-26, Dandy): the platform adapter's list of crypto accounts
+     * whose share counts whatever their follower count (adapters/platform/x key-accounts.ts). A post
+     * one of them shares (a repost included, 0140) is asked again with the share in view, and when the
+     * answer passes it joins For You without the views bar: a post minutes old cannot clear it, and
+     * the share is the evidence its views would be. False is the rollback.
+     */
+    readonly keyAccountsOn: boolean;
   };
 }
 
@@ -1724,6 +1911,27 @@ export interface FeedPolicy {
     readonly late: {
       readonly on: boolean;
       readonly bands: readonly { readonly ageMin: number; readonly minApproval: number }[];
+      /**
+       * ★ HOW OFTEN EACH LANGUAGE OF A LATE BAND IS ASKED (policy.v185), as `langSplit` spaces the
+       * newest bands (core `langBandWindow`): once its window holds `everyMs` of posting time, reaching
+       * back `fresh.maxWindowMin` beyond it, so a held-back pass is bought late rather than lost.
+       * Absent or 0: every pass, the window since the last ask (core `bandWindow`), as before.
+       *
+       * Why: a late ask is one search per language, and the supplier bills an empty or short page
+       * the price of a post. Asked every two-minute pass, 7 languages × ~9.4 pages, 63% of the late
+       * band's bill on 25 Oct 07:00–08:00 UTC was those minimums, and its $1.30 day ran out at
+       * 20:57 UTC on 25 Oct, after which nothing looked at a post at five hours until midnight.
+       * What breaks if changed carelessly: above `fresh.maxWindowMin` minutes nothing is lost but a
+       * post is seen that much later than its age; a share of the day is still the floor's lever.
+       */
+      readonly everyMs?: number;
+      /**
+       * The languages the late bands ask (policy.v185); `slow.langs` when absent. Their own list
+       * because a language here costs one spaced search an ask (about 150 a day at `everyMs` ten
+       * minutes, ~$0.02 at the one-post minimum) where `slow.langs` also asks it in four slices
+       * every quarter-hour (384 a day).
+       */
+      readonly langs?: readonly string[];
     };
   };
   /**
@@ -1799,6 +2007,23 @@ export interface FeedPolicy {
   readonly paging: {
     readonly maxEmptyRun: number;
     readonly searches: Readonly<Record<string, SearchPagingPolicy>>;
+    /**
+     * ★ A PACE IS CHECKED BEFORE AN ASK, NOT BETWEEN ITS PAGES (policy.v185). With it, a paced
+     * search's day (`SearchPagingPolicy.paced`) and the X search day's pace (`searchDay`) decide
+     * whether an ask starts; once started, its pages are held only to the hard totals (the search's
+     * whole `dailyUsd`, the X day's `dailyUsd`), its `maxPages` and its deadline. The next pass waits
+     * until the pace has caught up. Absent or false: every page is checked against the pace, as before.
+     *
+     * Why: a search's pages come newest first and each language's window is marked read when the
+     * ask ends, so a pace that closed after a language's first page dropped the older rest of that
+     * window unread, and raised that language's floor 20% as if its posts had cost too much
+     * (core `nextFloor`'s `cut`). On 25 Oct 17:00–23:59 UTC the 6-minute band ended 95 of its 165
+     * asks that way and 199 of the languages' 497 floor moves were such cuts; Portuguese, cut after
+     * 1 to 5 posts an ask, climbed 28,150 → 50,000 (the most) in about an hour. A pace still holds
+     * the day: an ask starts only inside it, so it is over by one ask at most (`maxPages` pages,
+     * about $0.03 at 9 to 15 pages of 20 posts), and a hard total is never crossed.
+     */
+    readonly paceBeforeAskOnly?: boolean;
   };
   /**
    * ★ THE X SEARCH DAY, ONE HARD TOTAL PACED OVER THE UTC DAY (the owner, 2026-10-19: "a HARD daily
@@ -1933,6 +2158,15 @@ export interface FeedPolicy {
       /** Most viewed's lists' short-video top, under Trending's `shortVideoTopN`: see the cap below. */
       readonly shortVideoViewedTopN: number;
     };
+    /**
+     * ★ THE POSTS STILL GAINING (policy.v211; the owner, 2026-10-30, "do the targeted re-reads"). A post
+     * stops being read about a day after it leaves the live frame, so one that kept spreading on day two
+     * or three never showed it, and could not climb This week or All time. A text-source For You member
+     * from the scroll's week whose last two readings grew at least `minGainPerHour` (a share of the
+     * earlier count, per hour between them) is read again once every `everyMs`, the `maxSet` fastest at
+     * most, `maxPerPass` a pass — inside the readings lane's own day, so no new money.
+     */
+    readonly gaining: { readonly on: boolean; readonly minGainPerHour: number; readonly everyMs: number; readonly maxSet: number; readonly maxPerPass: number };
   };
   /**
    * ★ THE NARRATIVE-NAME SEARCH (the owner, 2026-10-18): every `everyMs`, each open narrative on the
@@ -2416,6 +2650,35 @@ export interface OneCoinPolicy {
   readonly rugFloorUsd: number;
   /** …or it has stayed under the share this long, or a rival clears the bars and leads it. */
   readonly rugGraceMs: number;
+  /**
+   * The creator's wallet selling puts a coin out only while its cap is also under this share of its
+   * peak (the owner, 2026-10-26: "soften the creator sold rule"). $DOUPI's A7mHZR: the creator put in
+   * 1.98 SOL, took out 13.1 SOL as it rose, and the coin kept running — out for good under the old
+   * rule. A creator's dump that crashes the coin still puts it out at once, sooner than the rug share.
+   */
+  readonly creatorDumpShareOfPeak: number;
+  /**
+   * A held coin still worth this many USD is never dropped for time spent under the share: only a
+   * rival can take it. 25 Oct: the real $Marvin, $657k at its peak, was dropped at $151k after half an
+   * hour under 30% of it, for a $22k coin.
+   */
+  readonly rugKeepAboveUsd: number;
+  /**
+   * While the held coin is under the share (it crashed), a rival made for the post — a link, the
+   * picture or the stated name — worth this many times the held coin's cap now takes the pick, on
+   * either basis. 25 Oct 02:20: the wrong $Marvin fell $115k to $42k in a minute while the real one
+   * stood at $147k; on trades both coins' net buying was flat, so the strength bar never moved.
+   */
+  readonly crashCapRatio: number;
+  /**
+   * THE RACE: two (or `size`) coins made for the post that broke away from the rest together are
+   * shown together ("See 2 coins") instead of trusting whichever leads. Judged on each coin's newest
+   * cap from its first reading, not after `judgeFromMs`, and only while the racers are younger than
+   * `windowMs`: each racer at least `minCapUsd`, and the last racer at least `gapRatio` times the
+   * next coin made for the post. 25 Oct: from 02:04 the two Marvins stood at $53k and $22k over a
+   * field of 30 under $15k; the real one, second, ran to $657k.
+   */
+  readonly race: { readonly on: boolean; readonly windowMs: number; readonly minCapUsd: number; readonly gapRatio: number; readonly size: number };
   /** Without trade data: the cap a coin opens at, so its climb is the cap over it (the replay's rule). */
   readonly openingCapUsd: number;
   /**
@@ -2424,6 +2687,21 @@ export interface OneCoinPolicy {
    * A reading with no liquidity figure (a coin still on its curve) is unknown and passes.
    */
   readonly minLiquidityUsd: number;
+  /**
+   * A reading whose cap is more than this many times its pool is no price either: a coin off the
+   * launchpad's curve read as its own supply times a quote. Such a reading is judged as a frozen
+   * quote (`minLiquidityUsd`). A reading with no pool figure is unknown and passes, as there.
+   */
+  readonly maxCapToPool: number;
+  /**
+   * ★ OUR OWN CANDLES OVER THE READINGS (policy.v209; the owner, 2026-10-29: "i approve 3"). For a
+   * launchpad candidate we chart (0144), the newest one-minute close and the highest close stand in for
+   * its market reading wherever the rule reads one, when that close is at most `freshMs` old. The
+   * market source keeps quoting a coin long after its pool moved: 4iuBjA ran to $12.6M on our candles
+   * while its readings said $3.2M on a $0.01 pool, then $6. Read every `readEveryMs`, not each pass:
+   * a minute's candle is all there is to know. Off: readings alone, as before.
+   */
+  readonly candles: { readonly on: boolean; readonly freshMs: number; readonly readEveryMs: number };
   /** The trade feed counts as running when any watched coin's trades were updated this recently. */
   readonly tradeFeedFreshMs: number;
   /** Picture evidence: hashes this close are the same picture; an embedding this similar is too. */
@@ -2436,6 +2714,23 @@ export interface OneCoinPolicy {
    * The market service reads at most `readsPerPass` of these coins each pass while they are weighed.
    */
   readonly existing: { readonly readingWithinMs: number; readonly minCapUsd: number; readonly lookbackMs: number; readonly lookbackCoins: number; readonly readsPerPass: number };
+  /**
+   * ★ AN OLDER COIN THE POST'S OWN COINS NAME, STILL TRADING (policy.v194, core match/older-trading.ts;
+   * the owner, 2026-10-27, "*paws at you*"): an older coin whose name `minCarriers` of the post's
+   * link- or picture-tied coins carry, at `minCapUsd` or more in a pool of `minLiquidityUsd` or more,
+   * is listed with the post's coins, whatever its age; the card's coin is the highest of them. The
+   * market service reads at most `readsPerPass` such coins a pass, for posts picked within
+   * `withinMs`: each until a reading finds it under `minCapUsd`, then again every `recheckMs`.
+   */
+  readonly olderTrading: {
+    readonly on: boolean;
+    readonly minCarriers: number;
+    readonly minCapUsd: number;
+    readonly minLiquidityUsd: number;
+    readonly withinMs: number;
+    readonly readsPerPass: number;
+    readonly recheckMs: number;
+  };
   /**
    * ★ THE EARLY PICK (policy.v165, core match/early-pick.ts, services/runner work/early-pick.ts): a
    * coin made for the post (a link, one hop through a promotion included, or its stated name) whose
@@ -2508,6 +2803,23 @@ export interface OneCoinPolicy {
     /** A chain call's timeout. */
     readonly callTimeoutMs: number;
   };
+  /**
+   * The coin-and-post question (policy.v206; the owner, 2026-10-29: coins whose "linked x post or image
+   * is unrelated to the post we match it to"). A coin tied to a shown post by its name alone is put to
+   * the judge with both sides' words and pictures (services/runner work/coin-post-check.ts, store 0151);
+   * on "no" the runner's pick and the projector's "See N coins" drop it. Asked once a pair, newest post
+   * first, at most `perPass` every `everyMs` and `perDay` a UTC day — about $0.0002 each, so the day's
+   * cap is about $0.40. Candidates found within `withinMs` only: an older tie is no longer on a feed.
+   */
+  readonly postCheck: { readonly on: boolean; readonly perDay: number; readonly perPass: number; readonly everyMs: number; readonly withinMs: number };
+  /**
+   * A copy that never took off is off "See N coins" (policy.v220; the owner, 2026-10-31: "the image
+   * doesnt match the post at all"; services/project dead-copies.ts). A listed coin whose picture differs
+   * from the post's and that does not link it leaves the list once it is `minAgeMs` old and every cap we
+   * read for it is under `underCapUsd`. The replay kept all 151 owner-confirmed coins and every coin past
+   * $100K, and hid 584 copies.
+   */
+  readonly deadCopies: { readonly on: boolean; readonly minAgeMs: number; readonly underCapUsd: number };
 }
 
 /**
@@ -3003,6 +3315,21 @@ export interface RisingPolicy {
    *                                     we hold, and fewer followers than this (core `isLauncher`)
    * Off: no read, no judgement, no admission by this route.
    */
+  /**
+   * ★ A POST ONLY A COIN'S LINK FOUND MUST HAVE BEEN SEEN (policy.v192; the owner, 2026-10-27: "unless
+   * the post gotten from coinlist has viral post origin do not add it to fyp" — "the post they reference
+   * as the narrative of the coin should be the one that gets checked if it clears the bar"). A post the
+   * coin_link lane credited and no other lane did joins For You only when its own views clear For You's
+   * views bar; the coin-first route, the coin's vouch, a running coin, the late and key-share routes no
+   * longer stand in for them. The coin-first walk still swaps a launcher's pointer for the original, so
+   * it is the original's views that are read. Over 25-27 Oct, 81 For You posts came by a coin's link
+   * alone: launchers' promos with a few hundred views (@TheBoxPump's 703) beside originals at 0.5M-2M.
+   * A post no lane credited at all, loaded by id by a coin route (the running pick, coin-first), is
+   * held the same way (2026-10-27: a launcher's "Shu Bao could be the next Moo Deng" post, 605 views,
+   * came in by its running coin alone).
+   * Off: the routes decide as before.
+   */
+  readonly coinListNeedsReach: boolean;
   readonly coinFirst: {
     readonly on: boolean;
     readonly fetchesPerDay: number;
@@ -3058,6 +3385,27 @@ export interface RisingPolicy {
     readonly minGapMs: number;
     readonly settleMs: number;
     readonly kindsInSkipsWait: boolean;
+    /**
+     * ★ A READING THAT PUTS A JUDGED POST OVER THE BAR IS A CHANGE TOO (policy.v213; the owner, 2026-10-30:
+     * "beat the runner"). A post the judge passed, inside For You's window, off For You and not withdrawn,
+     * whose newest readings clear For You's views bar when the readings up to the last frame did not, is
+     * one of the quick frame's changed posts (services/project bar-cross.ts) — it used to wait for a full
+     * frame, 6.5 min after that reading at the median (80 of 819 For You posts with a yes in the 48 h to
+     * 30 Oct crossed after it). `maxPosts` caps how many such posts one probe or frame weighs: a few an
+     * hour cross, so it only bounds the read after an outage or a long-held cursor. The gap and
+     * the settle above hold for it as for an answer. Off: a crossing waits for the full frame, as before.
+     */
+    readonly barCross: {
+      readonly on: boolean;
+      readonly maxPosts: number;
+    };
+    /**
+     * ★ A CARD WHOSE PICK CHANGED IS REDRAWN AT ONCE (the owner, 2026-10-31: "why are we being
+     * notified of coins so late"): a post on For You whose coin pick changed counts as changed, so
+     * its card, and the launch push that reads it, follow the pick in seconds, not at the next full
+     * frame (8-70 minutes on 30-31 Oct). Off: the full frame alone redraws it.
+     */
+    readonly pickChange: boolean;
   };
 }
 
@@ -3690,6 +4038,15 @@ export interface NotifyPolicy {
    *                     the launch push the only push there is
    */
   readonly launch: {
+    /**
+     * ★ A SWITCH TO A COIN MADE FOR THE POST IS A PVP ALERT (the owner, 2026-10-31; v219). When a post already
+     * pushed (or spent) has its pick moved by the one-coin rule to a coin the creators made for it (a link or
+     * the post naming it), launched after the post was on For You, worth at least `minCapUsd` and more than
+     * the post's first pushed coin, the people that first push reached are told once per post: "PvP on @X's
+     * post: $NEW just passed $FIRST" (notify launch.ts). v218 pushed it to everyone as a hand-over. Off:
+     * nothing is said of the switch; the hand-over's own picks are pushed as ever.
+     */
+    readonly switchPush: { readonly on: boolean; readonly minCapUsd: number };
     readonly perDay: number;
     readonly dayMs: number;
     readonly maxLaunchAgeMs: number;
@@ -4243,6 +4600,14 @@ export interface NarrativePolicy {
   readonly maxGapMs: number;
   readonly maxSpanMs: number;
   readonly minLinkShare: number;
+  /**
+   * THE SAME VIDEO (the owner, 2026-10-26, the H2O monkey: six posts of one video in Portuguese,
+   * Turkish and Spanish, 3.4M views, never one narrative). Two good posts carrying the same uploaded
+   * video (the platform adapter's video key) link whatever their words, within `maxGapMs`: a video post
+   * has no picture vector, and captions in different languages read as different meanings. The owner's
+   * "keep apart" and the average linkage still hold. Off: as before.
+   */
+  readonly sameVideo: { readonly on: boolean; readonly maxGapMs: number };
   /**
    * A group (or a post) whose posts are on average at least this alike to another group's average
    * vector, and that shares a detail with it — a link between their posts, or a name — is one story
@@ -5015,6 +5380,13 @@ export interface LateNoCoinPolicy {
    * picture boost's does with a coined picture. False: For You's own bar.
    */
   readonly nearBar: boolean;
+  /**
+   * A post counts as late when we first held it this long after it went up (policy.v203). Under For You's
+   * six hours on purpose: the late searches look at posts five hours old, and a post they find there has
+   * under an hour of For You's window left — the cat with a microphone, @kira_pryce, @C4NCERGIRL and
+   * @RincnCuriosoo (28 Oct) were each found at five hours, judged yes, past 300k views, and never shown.
+   */
+  readonly foundAfterMs: number;
 }
 
 /**
@@ -5034,12 +5406,64 @@ export interface RunningCoinsPolicy {
   /** A coin is on the strip only with at least this many dollars traded in its last hour. */
   readonly minVolume1hUsd: number;
   /**
+   * …and a market cap of at least this many dollars (the owner, 2026-10-26: "tape is now showing low
+   * mc coins"). The tape is the coins that are running; a $3k copy with a busy hour is not one.
+   */
+  readonly minCapUsd: number;
+  /** A coin of a viral post is on the strip only with at least this many dollars traded over the last day. */
+  readonly minVolume24hUsd: number;
+  /** …and moved more than this over the day, in percent: -50 leaves out a coin that halved (a dump, not a trend). */
+  readonly maxDrop24hPct: number;
+  /** …and a market cap of at most this many dollars (the owner, 2026-10-26: a $413M coin is not a meme on the tape). */
+  readonly maxCapUsd: number;
+  /**
    * …and at least this many trades (buys plus sells) in that hour, so a few large fills from one
    * wallet cannot put a coin on the strip by volume alone. The market source counts transactions,
    * not wallets: a wallet that splits its money into many trades still passes this, and only the
    * dollar floor stands against it.
    */
   readonly minTrades1h: number;
+}
+
+/**
+ * THE LAUNCH ODDS ON A TOKEN PAGE (policy.v215, the owner, 2026-10-30: show a trader the odds and the rug
+ * risk at a glance). What happened to past launches that opened like this one, read from the chain by
+ * tools/odds-backfill.ts and grouped by tools/odds-bands.ts into 0155; the read service
+ * (services/read launch-odds.ts) puts a live coin in its group. Every figure is history — "launches that
+ * opened like this one, last 30 days: 31% went on to double from there" — beside the same figure for all
+ * launches and the number of launches it rests on.
+ *
+ * These are the DEFINITIONS both sides share, so a figure on the page means what the tool counted:
+ *   multiples      a launch "hit" k when its price, within its first hour, reached k times the price at
+ *                  the signal time (never the launch price: that is not a price anyone looking then paid).
+ *   rug            it rose at least `rugRise` from that price, then gave back at least `rugGiveBack` of its
+ *                  peak's height above the curve's starting price, within the hour. Measured from the
+ *                  curve's start and not from zero because a launchpad curve cannot fall below its
+ *                  starting price: "lost 90% of its peak" would count only coins that had run tenfold.
+ *   neverMoved     its price never reached `neverMovedBelow` times the price at the signal time.
+ *   signalAfterMs  when after launch the minute signals look. The read service counts a coin's trades from
+ *                  our own one-minute candles, which end on the clock's minute, so a signal's moment is the
+ *                  end of the clock minute that holds launch + this: the first moment its count is whole.
+ *   minLaunches    a group resting on fewer sampled launches than this says "Too early to tell".
+ *   lift           a group (or a badge's fact) is green when it went on to double at least `green` times
+ *                  as often as all launches; red — a rug sign, and only that — when it was rugged at least
+ *                  `red` times as often AND `red` times as often for each launch that doubled (nearly every
+ *                  riser gives it back within the hour, so rugs alone only measure movement); dead when
+ *                  it never moved at least `dead` times as often (or
+ *                  doubled at most 1/`red` as often and mostly never moved). A rare doubler is never red.
+ *   keepMs         the groups are read from the database once this often, not on every page.
+ */
+export interface LaunchOddsPolicy {
+  readonly on: boolean;
+  readonly multiples: readonly number[];
+  readonly rugRise: number;
+  readonly rugGiveBack: number;
+  readonly neverMovedBelow: number;
+  readonly firstHourMs: number;
+  readonly signalAfterMs: { readonly minute_1: number; readonly minute_5: number };
+  readonly minLaunches: number;
+  readonly lift: { readonly green: number; readonly red: number; readonly dead: number };
+  readonly keepMs: number;
 }
 
 /**
@@ -5063,6 +5487,47 @@ export interface RunningCoinsPolicy {
  *            'outage', what 'missed-runner'; services/runner work/missed-runners.ts). No migration:
  *            the pick, its candidate and the alert are the record.
  */
+/**
+ * WHAT A LAUNCH'S FIRST MINUTE SAYS, RECORDED (policy.v214; the owner, 2026-10-30: "beat the runner").
+ * The signal research (reports/signals/stage1.md §5) found early facts that held out of sample: 15+
+ * first-second buyers, 30%+ of supply bought in the launch block, a dev buy of 10+ in the quote coin, and
+ * 1+ "smart" wallet among the first buyers; the dev selling early was a weak minus. Chainwatch records them
+ * per launch from the trade stream it already reads (launch-open.ts; 0150 and 0154), and a nightly job
+ * keeps the smart wallet list (tools/smart-wallets.ts). NOTHING HERE DECIDES A PICK: the pick reads none of
+ * it until a week of live rows has been replayed against the research.
+ *
+ *   openWindowMs     the "first second" the buyers and the dev buy are counted over (the research's own).
+ *   blockWindowMs    the launch block. The stream carries no block number, so the buys within one block's
+ *                    time of the launch, on the chain's clock, stand for it. Checked against chain reads
+ *                    before anything decides on it.
+ *   supplyTokens     every launch on the launchpad makes this many tokens; the block's share is its buys
+ *                    over this. A share over 1 means another supply, and is recorded as unknown.
+ *   firstBuyersKept  first-second buyers listed per launch, in order, for matching smart wallets: 20
+ *                    lists every buyer of 98% of launches (20+ buyers was 1.8%).
+ *   devSellWindowMs  whether the dev sold within this of the launch; the row is written when it ends.
+ *   keepMs           a launch's row is kept this long, and `keepGraduatesMs` once it was seen graduating,
+ *                    so the smart list can look back over its whole `smart.withinMs`.
+ *   smart            the nightly list: a wallet among the first buyers of `minGraduates`+ launches that
+ *                    graduated in the last `withinMs`, unless its launches name `maxAccounts`+ different
+ *                    promoting accounts (a bot or an exchange buys everything). Each night's list is kept
+ *                    `keepListsMs`, so a replay can use the list as it stood before a launch.
+ */
+export interface LaunchSignalsPolicy {
+  readonly openWindowMs: number;
+  readonly blockWindowMs: number;
+  readonly supplyTokens: number;
+  readonly firstBuyersKept: number;
+  readonly devSellWindowMs: number;
+  readonly keepMs: number;
+  readonly keepGraduatesMs: number;
+  readonly smart: {
+    readonly withinMs: number;
+    readonly minGraduates: number;
+    readonly maxAccounts: number;
+    readonly keepListsMs: number;
+  };
+}
+
 export interface RunnerLinkPolicy {
   readonly stated: {
     readonly on: boolean;
@@ -5172,6 +5637,25 @@ export interface StorePolicy {
     /** The owner is told once a month when the month's projected bill first passes this. */
     readonly alertOverUsd: number;
   };
+  /**
+   * ★ THE MONTH'S DATABASE TRANSFER (the owner, 2026-10-29: the host restricted the project for
+   * passing the plan's egress, and the spend cap stays on). The host's own count needs a management
+   * token we do not hold, so it is ESTIMATED: each hour the runner sums the rows its database's read
+   * statements returned (pg_stat_statements, per statement, so an evicted entry or a reset is never a
+   * negative hour) into internal.disk_sample.read_rows (0153), and a row is `bytesPerRow` on the wire.
+   * The month is the calendar month in UTC; the owner is told once a month when it is projected past
+   * `alertShare` of `includedGb`.
+   */
+  readonly transfer: {
+    readonly on: boolean;
+    /** The plan's transfer a month, in GB of 10⁹ bytes (the host's unit). */
+    readonly includedGb: number;
+    readonly alertShare: number;
+    /** Measured 29 Oct 2026: ~45 GB a day estimated from the columns' widths over ~437M rows read. */
+    readonly bytesPerRow: number;
+    /** The rest of the month is projected at the average of this many recent hours. */
+    readonly recentHours: number;
+  };
 }
 
 export interface Policy {
@@ -5236,6 +5720,10 @@ export interface Policy {
   readonly lateNoCoin: LateNoCoinPolicy;
   /** A running coin tied back to its post: the stated name, the running pick, the missed-runner net (policy.v155). */
   readonly runnerLink: RunnerLinkPolicy;
+  /** A launch's first-minute facts and the smart wallet list, recorded only (policy.v214; chainwatch launch-open.ts). */
+  readonly launchSignals: LaunchSignalsPolicy;
+  /** What happened to past launches that opened like this one, on a token page (policy.v215). */
+  readonly launchOdds: LaunchOddsPolicy;
   /**
    * A model, when one exists, arrives as a pure synchronous closure here. This is
    * the one field that makes "a rule today, a model tomorrow" a swap rather than a
@@ -5569,10 +6057,122 @@ const POLICY_V1: Policy = {
      v182 switches posts to our second space (`group.image.postSpace` me5-base+siglip2-b16-224.1536.post:
      multilingual-e5-base words at full precision beside the SigLIP picture) once its boot fill had
      written every kept post, label and name example into it, and copies v180's `postSpaceNextBars`
-     over the bars they name (each by v173's rule: the strict tiers at twice Voyage's unrelated share,
+     over the bars they name (each by v173's rule: the strict tiers at twice the hosted model's unrelated share,
      the held-as-not-a-meme and loose bars at its share), clearing both next-space fields. Pictures,
-     their space and their bars are unchanged. v181 back is the rollback: its vectors stay stored. */
-  version: 'policy.v182',
+     their space and their bars are unchanged. v181 back is the rollback: its vectors stay stored.
+
+     v183 turns v181's age-scaled slow-lane floors off (`feed.slow.ageScaledFloor` false): the lane
+     went from ~2,670 stored posts a day to ~6,900, mostly judged no, and their re-reads ate the X
+     re-read day ($5) by mid-morning, so judged-yes posts went unread. The rest of v181 stays: gapless
+     slice windows, the language that waited longest asked first and the floor raised when cut short,
+     band_50 paced over the day. Back to v182 is the rollback.
+
+     v183 also orders TRACK's re-reads (`track.rereadOrder`): found yeses not on For You first, then
+     posts on a feed and found posts waiting on an answer, then accounts of 100k followers or more,
+     then the rest, which may take only 0.8 of the paced re-read day. And TRACK's gate reads the post
+     question's own answer, the kind hold and the owner's call apart, as the projector does: a held
+     yes stays unread as before; an owner's "meme" is now read, an owner's "not" is not.
+
+     v184 adds `judge.precedents.holdNotSimilarityNoWords` (0.945): a post with no words — a link, emoji
+     or tags only — is held as NOT_MEME_MATCH only when its picture is near-identical to the labelled
+     one, not at 0.891. Two @twaniimals animal posts (311k, 436k views, judged yes) were held on 26 Oct
+     at 0.891 and 0.924 for looking like another labelled animal photo. Posts with words are unchanged.
+
+     v185 is the never-stored viral posts of 25-26 Oct: a pace is checked before a search's ask and
+     not between its pages (`feed.paging.paceBeforeAskOnly`), so a paced day no longer drops the
+     unread older part of a language's window nor raises its floor for it; the late band asks each
+     language every ten minutes (`fresh.late.everyMs`) instead of every pass, is paced over the UTC
+     day (`paging.searches.late_300.paced`) and adds Arabic and Korean (`fresh.late.langs`); and
+     Arabic joins the newest bands at Korean's share (`feed.langs`, `langSplit.shares`). No day, cap
+     or the X search day changes. v184 back is the rollback (v184 is the hold fix, made alongside).
+
+     v186 adds `judge.viral`, the viral exception (the owner, 2026-10-26): a post the judge turned
+     down, or held as politics or showbiz, that reached 500k views at 8k a minute within six hours is
+     asked the viral-moment question and the kind question, and reaches For You when both say so —
+     never a tragedy, an ad, sport, fandom or company news, never over the owner's "Not a meme" or a
+     shill. `judge.viral.on` false is the rollback: nothing else reads the new table.
+
+     v187 adds `judge.resurface` (the owner, 2026-10-26, after @elonmusk quoted a 16-day-old video): a
+     post an account of 10M+ followers quotes, or posts the same media of, is asked the post question
+     again with that share beside it; if it passes, For You counts its age from the share and its card
+     says who shared it. The usual bar; every hold still applies. `judge.resurface.on` false is the
+     rollback.
+
+     v188 asks it while the post is fresh (the owner, 2026-10-26): `judge.viral.early` asks a turned-down
+     post the two questions as soon as a reading in its first 30 minutes averages 10k views a minute, not
+     only at 500k; and `track.fastClimb` keeps re-reading such a post, from 5k a minute, for its first two
+     hours (15 at once, inside the re-read day), so the bars have readings to fire on. Both `on: false`
+     are the rollback, together or apart.
+
+     v189 counts the key crypto accounts' shares (the owner, 2026-10-26: a 4.2M-follower chain account
+     reposted @CapinUK's video with Dandy the dog, and we never showed it): `judge.resurface.keyAccountsOn`
+     makes the platform adapter's key accounts share whatever their followers, a plain repost is a
+     share (0140), and a post such a share brought in joins For You without the views bar once its
+     answer passes. False is the rollback.
+
+     v190 is PvP (the owner, 2026-10-26, after $Marvin: the wrong coin led for twenty minutes, then was
+     dumped; the real one ran $7k to $657k). `oneCoin.race` keeps, on each post's pick, the coins made
+     for it that broke away together ($10k each, 1.5x the next), and the card says "PvP: 2 coins" with
+     See 2 coins; the first push names them, the ticket says so above Buy, and a holder whose coin is
+     passed by another of them is told once. `oneCoin.crashCapRatio` 2: under 30% of its peak, the held
+     coin loses the pick at once to a coin made for the post worth twice it, and that coin is pushed
+     like a runner hand-over. `oneCoin.rugKeepAboveUsd` $50k: a held coin worth that is never dropped
+     for time under its peak alone. `race.on` false is the PvP rollback; the two bars at Infinity are
+     theirs. 
+     v191 softens the creator rule (the owner, 2026-10-26): the creator's wallet selling puts a coin out
+     only while its cap is under `oneCoin.creatorDumpShareOfPeak` (half) of its peak. $DOUPI's A7mHZR
+     was out for good after its creator took 13.1 SOL off a 1.98 SOL buy while it kept running. 1 is
+     the old rule.
+     v196 (2026-10-27, the owner: "catch almost every post") adds an 8-hour late band (`fresh.late`, its day
+     `paging.searches.late_480`) and the wordless and emoji-only posts to the late searches, paid for by
+     `band_6` $1.55 → $1.05 and `fightWords` off: search spend about the same.
+     v197 (2026-10-28) holds only SPORT (`judge.heldKinds`) and raises `judge.cutoffs.primary` to 0.80, with
+     the post rules' recall-first section: more of the owner's memes for the same junk.
+     v198 (2026-10-28) gives `band_6` back its $1.55 (freshness first) and funds `late_480` with fight words'
+     $0.17 alone.
+     v199 (2026-10-28, the owner's yes, +$0.65 a day) raises `band_6` to $2.20, still paced over the day.
+     v200 (2026-10-28) runs the one-coin pass every 15 s instead of 5 s, to take load off the database.
+     v201 (2026-10-28, the owner) lowers the viral exception's bar `judge.viral.minReach` to 100k.
+     v202 (2026-10-28, the owner) holds POLITICS again (`judge.heldKinds`); the viral exception still lifts a
+     huge, fast one (the Nicki Minaj and Trump post).
+     v203 (2026-10-29, the owner) counts a post found four hours after it went up as late
+     (`lateNoCoin.foundAfterMs`), so what the five-hour search finds can still reach For You, and searches
+     Indonesian ('in') at Korean's share, taken from English's: the search day does not move.
+     v204 (2026-10-29, the owner) lets For You's scroll reach back seven days (`rising.scrollKeepMs`).
+     v205 (2026-10-29, the owner) adds a two-hour late band at 4,000 likes (`fresh.late.bands`, its day
+     `paging.searches.late_120` $0.45 taken from the slow lane's $1.05): the search day does not move.
+     v206 (2026-10-29, the owner: coins whose "linked x post or image is unrelated") asks the judge whether
+     a coin tied to a post by its name alone is about it, on both sides' words and pictures
+     (`oneCoin.postCheck`); a "no" drops the coin from the pick and from "See N coins".
+     v207 (2026-10-29) tells the owner when the month's database transfer is projected past 70% of the
+     plan's 250 GB (`store.transfer`), estimated from the rows read each hour.
+     v208 (2026-10-29, the owner: "beat the runner") judges a post on readings before its held coin when a
+     candidate is unmeasured on trades, so a held coin can be handed to a runner the trades cannot read,
+     and counts a reading whose cap is over `oneCoin.maxCapToPool` times its pool as a frozen quote.
+     v209 (2026-10-29, the owner) judges a charted launchpad coin on our own candles' close in place of a
+     stale market reading (`oneCoin.candles`).
+     v210 (2026-10-30, the owner: cut hosting egress) sends public pictures to the open model as links
+     (`judge.linkPictures`), copy-tested equal to sending the bytes.
+     v211 (2026-10-30, the owner) re-reads For You posts from the week still gaining views once a day
+     (`feed.readings.gaining`), so This week and All time see a slow burn.
+     v212 (2026-10-30, the owner: "charge me the extra") raises the late bands that ran dry on 29 Oct
+     (`late_480` $0.17 → $0.50, `late_120` $0.45 → $0.70): about +$0.58 a day, nothing else cut.
+     v214 (2026-10-30, the owner: "beat the runner") records each launch's first-minute facts and keeps a
+     nightly smart wallet list (`launchSignals`); nothing reads them to decide yet.
+     v215 (2026-10-31, merged from the v213 branch) lets the quick frame place a judged post the moment a
+     reading puts it over For You's views bar (`rising.quickFrame.barCross`), instead of the next full frame.
+     v216 (2026-10-31, from the v215 token-odds branch; the owner: odds and rug risk at a glance on a token
+     page) adds `launchOdds`: the definitions the launch-odds tools count by and the read service shows.
+     v217 (2026-10-31, the owner: "why are we being notified of coins so late") adds
+     `rising.quickFrame.pickChange`: a For You card whose pick changed is redrawn by the quick frame at once.
+     v218 (2026-10-31) adds `notify.launch.switchPush`: a post's switch to a coin made for it is pushed.
+     v219 (2026-10-31, the owner's PvP alert) narrows `notify.launch.switchPush`: the switch is a PvP alert to the
+     people the post's first coin push reached, once per post, only when the made coin is worth more than the first.
+     v220 (2026-10-31, the owner: "see n coins ... the image doesnt match the post") adds `oneCoin.deadCopies`: a
+     copy with a different picture that never passed $5K by an hour old is off "See N coins".
+     v221 (2026-11-01, the owner: "only ship zero change") adds `group.image.matchOnlyWithVector`: a post
+     with no picture vector is not sent every open story's id, ~15 GB a day less database egress. */
+  version: 'policy.v221',
 
   admit: {
     maxAgeMin: 240,
@@ -5636,6 +6236,12 @@ const POLICY_V1: Policy = {
     offForYouPerPostMaxAgeMs: 10_800_000,
     /* Six hours: For You's own age limit (rising.fypMaxAgeMs). */
     judgedYesMaxAgeMs: 21_600_000,
+    /* From policy.v183. 100k followers: the top tenth of the accounts TRACK re-read on 24–26 Oct
+       (median 9k, 90th percentile 404k), whose posts took 18% of the re-reads. 0.8: the rest stop at
+       four-fifths of the paced day, leaving about $1 a day of the $5 for the tiers above. */
+    rereadOrder: { bigAccountFollowers: 100_000, restShare: 0.8 },
+    /* From policy.v188 (see TrackPolicy.fastClimb): 5k a minute in the first 30 minutes, read to two hours, 15 at once. */
+    fastClimb: { on: true, minReachPerMinute: 5_000, withinMs: 1_800_000, maxAgeMs: 7_200_000, maxPosts: 15 },
     /* Half as often on For You. */
     onForYouIntervalFactor: 2,
 
@@ -5767,6 +6373,7 @@ const POLICY_V1: Policy = {
       borderline: 0.85,
       pairChecksPerDay: 200,
       reuseContentAddressed: true,
+      matchOnlyWithVector: true,
     },
     name: { minChars: 4, maxPostAgeMs: 86_400_000 },
     genericSpans: ['breaking', 'breakingnews', 'justin', 'news', 'update', 'viral', 'trending', 'trend', 'fyp', 'foryou', 'foryoupage', 'meme', 'memes', 'memecoin', 'memecoins', 'crypto', 'cryptocurrency', 'funny', 'video', 'thread', 'usa'],
@@ -5825,7 +6432,16 @@ const POLICY_V1: Policy = {
        and were dropped, and live pays to ask those posts again on its next pass. */
     postBatchMaxOutputTokens: 1_200,
     /* NOT_MEME_MATCH (2026-10-13): a post very close to one the owner called "not a meme" (`precedents`). */
-    heldKinds: ['AD', 'SPORT', 'FANDOM', 'SHOWBIZ', 'POLITICS', 'NOT_MEME_MATCH'],
+    /* SPORT only from policy.v197 (2026-10-28, the owner: "catch all of them or close to all … keeping junk
+       below 20%"). Measured on the re-tune bench with precedents (2,326 posts: hand gold, the owner's
+       missed posts, posts coined after For You showed them, his "Not a meme" taps): holding AD, FANDOM,
+       SHOWBIZ, POLITICS and NOT_MEME_MATCH turned away as many memes as junk ("how is this not a meme
+       yet", a star's quote about being memed, "Vegeta is not Algerian"). The rules' recall-first section
+       and `cutoffs.primary` 0.80 keep junk down instead.
+       POLITICS held again from policy.v202 (the owner, 2026-10-28: "the brazilian election has happened dont
+       need these political exception posts on our tl"): a defeated candidate landing in Miami, a Cuban
+       official's scuffle at the UN and Putin on Musk were judged yes and sat on For You. */
+    heldKinds: ['SPORT', 'POLITICS'],
     pairMaxOutputTokens: 64,
     /* Typical English runs about four characters a token; three makes the estimate the
        meter checks against run high, which is the safe direction. */
@@ -5833,6 +6449,7 @@ const POLICY_V1: Policy = {
     /* A ~1.15 megapixel image is about 1,600 input tokens (width × height / 750). */
     tokensPerFrame: 1_600,
     maxFrameBytes: 5_000_000,
+    linkPictures: true,
     maxTextsPerStory: 8,
     maxCharsPerText: 400,
     /* Half again as many members. A story of 4 is asked again at 6, a story of 20 at 30. */
@@ -5847,11 +6464,16 @@ const POLICY_V1: Policy = {
          "not" labels. 0.80 would hold 20, 0.92 five. A first cut on the owner's labels alone: a live
          post is not one of them, so expect some meme posts near a "not" — measure the holds. */
       holdNotSimilarity: 0.891,
+      /* policy.v184: a post with no words is its picture alone; held only at `group.image.nearIdentical`'s
+         0.945, a near-copy of the labelled picture, not another animal photo (two @twaniimals posts, 26 Oct). */
+      holdNotSimilarityNoWords: 0.945,
       labelsPerPass: 40,
       /* Off until the owner switches it on. On 2026-10-16 the labels held 34 short-video taps (33
          "not") and the coined-video training set's captions; 5 of 10 lets them lead for a short
          video while a text post's ten stay almost all text posts, as now. */
       sameSourceFirst: 0,
+      /* Off until tested: the 10-example trim lost 2 of 53 missed posts without it (2026-10-31). */
+      ownerFirst: { reserve: 0, within: 40 },
       /* 40, the middle of the owner's 30 to 50. Ten posts a call share many neighbours, so a call
          carries a few hundred labelled posts, not 400. The cost is the open model's input price:
          about $0.0003 a post against $0.00012 at ten (measured on the re-tune's test posts).
@@ -5881,7 +6503,10 @@ const POLICY_V1: Policy = {
        a meme" calls; Gemma 3 at the block's 0.90 passes 78, 8, 27 and 24. The fallback's 0.90 is
        that block's cutoff, written here rather than left null: the next re-tune grades with the
        primary and stores a cutoff chosen on its answers, which Gemma's must not inherit. */
-    cutoffs: { primary: 0.7, fallback: 0.9 },
+    /* `primary` 0.70 → 0.80 from policy.v197, with the rules' recall-first section: on the bench, the
+       primary model at 0.80 passed 67% of hand gold and 51% of the owner's missed posts against 55% and
+       49% for the rules before it at 0.70, at the same 17% of his "Not a meme" taps. */
+    cutoffs: { primary: 0.8, fallback: 0.9 },
     /* 90 s: above the open model's slowest tenth of ten-post calls (77 s, 2026-10-15) and far above
        the live judge's (about 8 s), so a slow but working call is not taken for a dead one. Five
        minutes' rest is a few scoring passes; half an hour after a billing refusal, which waits for
@@ -5978,6 +6603,42 @@ const POLICY_V1: Policy = {
       maxPerPass: 10,
       dailyUsd: 0.25,
     },
+    /* See JudgePolicy.viral. 500k at 8k a minute (the measurement there); OTHER passes as well as the
+       two lifted kinds, since a "no" post never met the kind question. The cap is ten times a busy
+       day's two questions, so it holds only a runaway. */
+    viral: {
+      on: true,
+      /* 500k → 100k from policy.v201 (the owner, 2026-10-28: "we are trying to get the posts before they go
+         viral … make the second bar 100k"). Still one ask a post under its own moment question and the same
+         $0.30 a day, so a lower bar asks about more posts, never spends more. */
+      minReach: 100_000,
+      minReachPerMinute: 8_000,
+      maxAgeMs: 21_600_000, // six hours, For You's own
+      /* POLITICS stays lifted while For You holds it (policy.v202, the owner 2026-10-28: "viral exception for
+         politics should be fine like nicki minaj trump"): a held political post comes back only huge and fast. */
+      liftsKinds: ['POLITICS', 'SHOWBIZ'],
+      passKinds: ['POLITICS', 'SHOWBIZ', 'OTHER'],
+      minConfidence: 0.7,
+      maxPerPass: 10,
+      /* Three: on 2026-10-26 the kind question's reply about the Nicki Minaj post ran on inside its
+         confidence number twice in two asks and named no kind it could be read by. */
+      maxKindAsks: 3,
+      dailyUsd: 0.3,
+      /* From policy.v188 (see JudgePolicy.viral.early): 10k a minute, on a reading inside the first 30 minutes. */
+      early: { on: true, minReachPerMinute: 10_000, withinMs: 1_800_000 },
+    },
+    /* See JudgePolicy.resurface. 10M, and the usual bar: the measurement there. Two hours of
+       shares, so a restart, or an original stored a little after its share (the "hello, world"
+       video was stored 19 minutes after the quote), is still seen. The cap is ten times a busy day's. */
+    resurface: {
+      on: true,
+      minFollowers: 10_000_000,
+      windowMs: 7_200_000, // two hours
+      maxPerPass: 5,
+      dailyUsd: 0.1,
+      keyAccountsOn: true,
+    },
+    creditJudged: { on: true, judgedWithinMs: 3_600_000, maxAgeMs: 21_600_000, perPass: 200 },
   },
 
   resolve: {
@@ -6140,7 +6801,16 @@ const POLICY_V1: Policy = {
        the bands' bill does not move; the new languages are paid by the other languages' floors. A
        new language starts at the shared floor and climbs 20% an ask to its own, so its first hour
        or two buys more than its share — inside the bands' own day caps (`paging`). */
-    langs: ['en', 'zxx', 'pt', 'qme', 'ja', 'fr', 'es', 'ko', 'zh', 'tr'],
+    /* 'ar' from policy.v185 (the owner's missed @thevibesofme post of 25 Oct, 73k likes and 671k
+       views, in Arabic, which no catch-all search asked; the supplier returns it for `lang:ar`).
+       Value: 5 of the 1,066 coined X posts of 500k views in the 7 days to 26 Oct that we hold are
+       Arabic (0.5%, Korean 8, Indonesian 7), an undercount since only a coin's link brought them in.
+       Cost: none on the day; its share (`langSplit.shares`, Korean's) comes out of the same
+       `bandsDailyUsd`, and its first ask an hour per band is ~48 one-post minimums a day, $0.007. */
+    /* 'in' (Indonesian) from policy.v203 (the owner's missed @dellunera video of 29 Oct, 72k views and 6.8k
+       likes in three hours, which no search asked: Indonesian was never searched). At Korean's and Arabic's
+       share, taken from English's (`langSplit.shares`), so `bandsDailyUsd` does not move. */
+    langs: ['en', 'zxx', 'pt', 'qme', 'ja', 'fr', 'es', 'ko', 'zh', 'tr', 'ar', 'in'],
     /* The owner's watch words, chosen 2026-10-14 by what the newest-first search returns for each
        (every run from 17:30 UTC on 2026-10-13, videos a run, median age, under two hours a run):
        cute 25.8, 1.3 h, 23.7; meme 18.8, 1.6 h, 15.3; dog 25.6, 2.0 h, 13.6; pet 22.3, 2.0 h, 12.2;
@@ -6248,7 +6918,11 @@ const POLICY_V1: Policy = {
          from ~7,000 likes to ~3,500. Same money (`dailyUsd`, the `paging` day); what is given up is
          the slowest English and Portuguese posts between today's floor and 1.5 times it at six
          hours, past For You's age limit already. */
-      ageScaledFloor: true,
+      /* Off again from policy.v183 (2026-10-26, the owner): scaled, the slow lane stored ~6,900 posts a day from v181's start (25 Oct 17:20 UTC) to 26 Oct 09:20, against
+         ~2,670 a day over the two days before; mostly judged no, and each one re-read on the cadence,
+         which spent the re-read day before the yeses were read. One floor for every slice, as before
+         v181; the rest of v181 (gapless slices, the waited-longest language, band_50 paced) stays. */
+      ageScaledFloor: false,
     },
     /* Off until the owner has seen the cost (FeedPolicy.fresh). Bands at 6, 25 and 50 minutes:
        6 is today's median find age for the posts the main lanes catch; 25 and 50 catch the ones
@@ -6282,7 +6956,36 @@ const POLICY_V1: Policy = {
       /* On 2026-10-15, the owner's approval: about +$0.07 a day of text search (2,000 posts a day over
          the band, less the five-hour slow slice it replaces) and about +$1.75 a day of judging (some
          200 more posts a day judged, an estimate from three windows). */
-      late: { on: true, bands: [{ ageMin: 300, minApproval: 6_500 }] },
+      /* Every ten minutes a language, and Arabic and Korean too, from policy.v185: the owner's four
+         never-stored viral posts of 25-26 Oct. Asked every pass, the band's one-post minimums were 63% of
+         its bill in a quiet hour (25 Oct 07:00-08:00 UTC: 3.9 posts and 9.4 pages an ask), and its $1.30
+         day ran out at 20:57 UTC on 25 Oct and is on course for ~14:00 on 26 Oct, so a post five hours
+         old in the evening (the Portuguese "gatinho acenando", 194k likes) was looked at by nothing.
+         Replayed on its own logs, the same posts at ten-minute asks: ~$0.58 a day in a quiet hour's mix
+         (was ~$1.15), ~$1.44 in 25 Oct 16:00-21:00's (was ~$1.80) and ~$1.87 in the election night of
+         26 Oct 00:00-09:00 (was ~$2.11). The two languages add ~150 asks a day each, ~$0.05 a day with
+         their few posts over 6,500 likes at five hours (Korean: the missed @snimtherock post, 7.8k
+         likes, never asked after 50 minutes; Arabic: `feed.langs`). Inside the same `late_300` day. */
+      late: {
+        on: true,
+        /* The 8-hour band from policy.v196 (2026-10-27, the owner: "catch almost every post"): past 6 hours no
+           search looked at a post again, and the posts that start slow and go viral later were lost there —
+           of 984 coined X posts over 5k likes in a week, 413 were coined more than 6 h after the post and
+           unfound before the coin. Replayed on that week, a look at 8 hours over 10k likes would have held
+           119–192 more of them before their coin (210 were), and 10–13 of the owner's 37 never-found
+           missed posts outside the "World War" wave. Its day is `paging.searches.late_480`. */
+        /* The 2-hour band from policy.v205 (2026-10-29, the owner: "catch the posts before the coins"): of the 1,771
+           judged-yes X posts past 100k views over 23-28 Oct, 959 were first found four or more hours in, most by
+           the five-hour band — the slow lane's one floor (about 12,400 likes) is far above what they had at two
+           hours. Posts tracked from their first hour had 66% of their five-hour likes at two hours (median of
+           1,709), so 4,000 likes at two hours is about 6,000 at five: replayed, it reaches 667 of the 690 posts
+           found at four to six hours three hours sooner. Its day is `paging.searches.late_120`. */
+        bands: [{ ageMin: 120, minApproval: 4_000 }, { ageMin: 300, minApproval: 6_500 }, { ageMin: 480, minApproval: 10_000 }],
+        everyMs: 600_000, // ten minutes
+        /* `zxx` (no words: a picture or a video alone) and `qme` (only emoji) from v196: two of the
+           never-found missed posts, 232k and 142k likes, were `zxx`. */
+        langs: ['en', 'fr', 'ja', 'tr', 'zh', 'es', 'pt', 'ar', 'ko', 'zxx', 'qme', 'in'],
+      },
     },
     /* On from 2026-10-16, the owner's approval ("the middle X search for posts 15 min to 3 h old with
        1,500-2,500 likes, ~$5-6/day").
@@ -6350,6 +7053,8 @@ const POLICY_V1: Policy = {
        get, kept so turning one on is one switch. */
     paging: {
       maxEmptyRun: 3, // an empty page is still billed $0.00015; three in a row ends a pass
+      /* On from policy.v185 (FeedPolicy.paging): a pace ends no ask between its pages. */
+      paceBeforeAskOnly: true,
       searches: {
         /* ★ ALL FOUR READ TO THE END FROM 2026-10-19, the owner's re-split. Measured on the 557 viral
            posts of 18 Oct 09:22 to 19 Oct 05:00 UTC found more than an hour after posting: 94% were over
@@ -6372,14 +7077,32 @@ const POLICY_V1: Policy = {
            1.4 → 1.2), the late band and slow lane take it (1.05 → 1.3, 0.9 → 1.05). Still $5.10 together. */
         /* `paced` from policy.v158 (the owner, 2026-10-24: "spread it"): the same $1.55, spread over the
            whole UTC day instead of spent by mid-afternoon. */
-        band_6: { full: true, maxPages: 15, passDeadlineMs: 60_000, dailyUsd: 1.55, paced: true },
+        /* Back to $1.55 in policy.v198 (2026-10-28): v196 cut it to $1.05 to pay for `late_480`, but this is the
+           lane that finds posts in their first minutes, and For You's freshness had already fallen since 24 Oct
+           (median age at first showing 52–71 min on 20–23 Oct, 137–232 min on 24–27 Oct). Early beats late. */
+        /* $2.20 from policy.v199 (the owner, 2026-10-28: "6-minute search about $2.20 a day … do it", +$0.65 a
+           day): the rate of 20–21 Oct, the freshest days (42% of For You shown within 30 minutes on the 21st),
+           when this band spent $2.20 and $2.00 and lasted almost the whole day. Still paced, so it covers all
+           24 hours rather than running out mid-afternoon as on 22–23 Oct. */
+        band_6: { full: true, maxPages: 15, passDeadlineMs: 60_000, dailyUsd: 2.2, paced: true },
         /* `paced` from policy.v181 (2026-10-25): unpaced, the 50-minute band spent its $1.20 by 20:55 UTC on
            23 Oct and 19:22 on 24 Oct, and asked nothing for the rest of each day (its ledger, internal.
            lane_spend); 25 Oct 05:00–12:00 it spent at $1.48 a day. The same $1.20, spread; the language
            floors rise to fit it (a language cut short by a day raises its floor, core `nextFloor`). */
         band_50: { full: true, maxPages: 15, passDeadlineMs: 60_000, dailyUsd: 1.2, paced: true },
-        late_300: { full: true, maxPages: 9, passDeadlineMs: 60_000, dailyUsd: 1.3 },
-        slow: { full: true, maxPages: 3, passDeadlineMs: 60_000, dailyUsd: 1.05 },
+        /* `paced` from policy.v185: the same $1.30 spread over the UTC day instead of spent by the evening
+           (20:57 UTC on 25 Oct), now that a held-back ask is bought on the next one (`fresh.late.everyMs`)
+           and a pace no longer ends an ask between its pages (`paceBeforeAskOnly`). */
+        late_300: { full: true, maxPages: 9, passDeadlineMs: 60_000, dailyUsd: 1.3, paced: true },
+        /* The 8-hour band (policy.v196, `fresh.late`): $0.17 a day from policy.v198, exactly what fight words off
+           saves, so search spend is unchanged; `band_6` keeps its full day. */
+        /* $0.17 → $0.50 (policy.v212): it ran dry by 21:30 on 29 Oct; the late bands are For You's cheapest route (~$0.015 a post). */
+        late_480: { full: true, maxPages: 9, passDeadlineMs: 60_000, dailyUsd: 0.5, paced: true },
+        /* The 2-hour band (policy.v205): $0.45 a day, paced, taken from the slow lane, whose two-hour slice it
+           replaces (core `sliceCoveredByLateBand`): the search day does not move. */
+        /* $0.45 → $0.70 (policy.v212): spent $0.447 of $0.45 on 29 Oct, the day it missed @nakkkkkan (~10k likes at two hours). */
+        late_120: { full: true, maxPages: 9, passDeadlineMs: 60_000, dailyUsd: 0.7, paced: true },
+        slow: { full: true, maxPages: 3, passDeadlineMs: 60_000, dailyUsd: 0.6 },
       },
     },
     /* On from 2026-10-19, the owner's "hard daily total for X search, spread evenly". The search bill
@@ -6421,7 +7144,8 @@ const POLICY_V1: Policy = {
        not grow either. */
     langSplit: {
       on: true,
-      shares: { en: 0.7, ja: 0.1, zxx: 0.063, fr: 0.054, es: 0.024, pt: 0.019, tr: 0.015, zh: 0.012, qme: 0.008, ko: 0.005 },
+      /* Arabic 0.005 from policy.v185 (`feed.langs`), Korean's share, taken from English (0.7 → 0.695). */
+      shares: { en: 0.69, ja: 0.1, zxx: 0.063, fr: 0.054, es: 0.024, pt: 0.019, tr: 0.015, zh: 0.012, qme: 0.008, ko: 0.005, ar: 0.005, in: 0.005 },
       bandsDailyUsd: 2.85, // 3.65 → 3.25 (Turkish, Chinese) → 2.85 (Spanish, Portuguese, 2026-10-24) in the older search (slow.langs)
       minPostsPerAsk: 2,
       maxEveryMs: 3_600_000, // an hour
@@ -6490,6 +7214,8 @@ const POLICY_V1: Policy = {
          $0.63), so Most viewed's two lists keep their top 7 short videos fresh and Trending its 10: about
          +$0.33 a day (8 would be +$0.49). */
       sortTop: { on: true, topN: 20, everyMs: 1_500_000, recomputeMs: 300_000, maxPerPass: 20, shortVideoTopN: 10, shortVideoMaxPerPass: 10, shortVideoViewedTopN: 7 },
+      /* 0.5% an hour is about 12% a day still to come; 300 posts a day at $0.00015 is ~$0.05 a day, in the lane's $3.75. */
+      gaining: { on: true, minGainPerHour: 0.005, everyMs: 86_400_000, maxSet: 300, maxPerPass: 10 },
     },
     /* The owner, 2026-10-18: "build the narrative-name search ... its own daily $ cap at your top
        estimate: $0.35". 52 of the 95-99 shown narratives had a safe name on 2026-10-18; one ask an hour
@@ -6541,7 +7267,8 @@ const POLICY_V1: Policy = {
        likes returned about 3 times (~10 to 40 a side a day), ~$0.02 to $0.07; about $0.03 a war a day,
        ~$1 a month. $0.10 a day caps it whatever a busy war brings. */
     fightWords: {
-      on: true,
+      /* Off from policy.v196 (the owner, 2026-10-27: the "World War" narrative has passed). */
+      on: false,
       everyMs: 1_800_000, // half an hour
       lookbackMs: 5_400_000, // ninety minutes
       minApproval: 300,
@@ -6973,7 +7700,18 @@ const POLICY_V1: Policy = {
          (checked with three calls on Together, 2026-10-17). */
       /* The catchphrase rule (2026-10-17) was dropped by the owner on 2026-10-18: with it the candidate
          did worse twice. */
-      ownerRules: [],
+      /* The owner, 2026-10-27, after tapping "Not a meme" on 114 For You posts in one sitting: what was
+         coined from tragedies and politics (animals, famous people, world leaders, the absurd; one
+         world figure's striking line or object) against what was tapped (ordinary victims of crime and
+         accidents; election day, chants, crowds), and the kinds tapped most besides. */
+      ownerRules: [
+        "A tragedy is a meme only if an animal, a famous person, a world leader or something absurd is at its centre; ordinary people killed, hurt or arrested in crime, accidents, fires, attacks or disasters: no.",
+        "Politics is a meme only when one world-famous figure says or does one striking, repeatable thing (a line, an object, a nickname); election day, voting, chants, hand signs, crowds or partisan jokes: no.",
+        "Promotions are not memes: a game, film, show, toy or brand announcement, a #pr post, an artist promoting their own work, a crypto post pushing a coin, a meta or its poster's own trades.",
+        "Sport is not a meme: a match moment, an injury, a substitution, a team or league account's post, fans reacting to a result.",
+        "An ordinary pet, baby, zoo animal, kid or kind stranger doing something sweet is not a meme without a name, a catchphrase or something strange about it.",
+        "Fans of existing characters are not memes: a VTuber, an original character or sona, an anime, game or monster-collecting character, a celebrity posting about their own role.",
+      ],
       maxRules: 25, maxRuleChars: 220, maxChars: 3_000, maxOutputTokens: 1_500, maxNotes: 30, minNoteUses: 2, maxNoteChars: 60 },
     shortVideo: {
       barAgesMin: [30, 60, 120],
@@ -7046,6 +7784,8 @@ const POLICY_V1: Policy = {
        like the one I just sent get coined, so do my friends"). On 23 Oct a person with a phone was
        sent ~21 coin pushes and six reached them, all by 16:50 London; the rest only listed. */
     launch: {
+      /* Replayed 19-31 Oct: about 2 pushes a day more; 9 runners never pushed before (Peekhole, ZI among them). */
+      switchPush: { on: true, minCapUsd: 25_000 },
       perDay: 15,
       dayMs: 86_400_000,
       maxLaunchAgeMs: 10_800_000, // three hours
@@ -7119,7 +7859,10 @@ const POLICY_V1: Policy = {
      every update, the rug floor at 30% of the peak; 15 buyers is provisional, no buyer data existed. */
   oneCoin: {
     mode: 'live',
-    everyMs: 5_000,
+    /* 5 s → 15 s from policy.v200 (2026-10-28): each pass re-reads every candidate coin's market history
+       (store one-coin.ts `marketFacts`), the database's single biggest user of time on a disk-bound
+       morning when For You's rebuilds were timing out; ten seconds later on a pick changes nothing. */
+    everyMs: 15_000,
     postWindowMs: 21_600_000, // six hours
     /* Two days, the owner's word (20 Oct): unbounded, links reopened 16-18 Oct posts a day or two on
        with copycats of the viral post and moved their pick. HI's quote link was 24 h. */
@@ -7141,11 +7884,30 @@ const POLICY_V1: Policy = {
        Laura's $12k; 20 minutes kept the same coins but two fewer were right at +30 min. */
     rugFloorUsd: 10_000,
     rugGraceMs: 1_800_000, // half an hour
+    rugKeepAboveUsd: 50_000,
+    creatorDumpShareOfPeak: 0.5,
+    crashCapRatio: 2,
+    /* The owner's "earliest entry" (2026-10-26). tools/race-replay.ts --readings, 19-26 Oct, 1,585 posts:
+       $10k / 1.5x showed the real coin earlier than the pick on 20 posts (median 9.8 min after launch,
+       $42k), with 40 PvPs of which 9 never held the real coin and 4 were on posts where nothing ran;
+       $20k / 3x: 10 posts earlier, 16 PvPs; top three from $5k: 15 earlier, 30 PvPs. */
+    race: { on: true, windowMs: 1_800_000, minCapUsd: 10_000, gapRatio: 1.5, size: 2 },
     /* pump's opening cap in 15-19 Oct's first readings, the median. */
     openingCapUsd: 2_900,
     /* 17-19 Oct, readings at $15k or more: 469 readings of 213 coins had a pool under $1 (the most
        $0.27; "Kim" 5pwu…ZAV6 held $381,537 on $0.01 for three hours), and the next lowest was $473. */
     minLiquidityUsd: 100,
+    /* policy.v208. 22-29 Oct, readings of $15k or more on a pool of $100 or more: launchpad coins stood a
+       median 4.6 times their pool and two of 17,647 passed 100 times; coins off the curve stood near 31
+       times, and 103 readings at 1,000 times or more (HPpMiM read $8.9B on a $105k pool; up to six million
+       times), each holding a post's pick over its real runner ($8TJ1uh, $160M on our candles). Replayed on
+       186 runner posts: three more runners picked, no dud more. */
+    maxCapToPool: 1_000,
+    /* policy.v209. Replayed over 22-29 Oct on 186 posts whose launchpad coin passed $25k, beside v208's
+       rules: runner picked 49% -> 52%, before take-off 17% -> 19%, dud picks unchanged (32 on runner
+       posts, 8 of 186 posts where nothing ran). Half an hour: the replay's bar; a staler close falls back
+       to the reading. */
+    candles: { on: true, freshMs: 1_800_000, readEveryMs: 60_000 },
     tradeFeedFreshMs: 120_000,
     /* 10 bits is postCoin's same picture; 0.82 is the replay's "likely" picture. */
     picture: { maxHashDistance: 10, minSimilarity: 0.86 },
@@ -7155,6 +7917,13 @@ const POLICY_V1: Policy = {
        on the 40 coinable posts the owner called on 16-19 Oct, the lookback added 4.6 a post. 50 of
        the market pass's 300 reads go to them, so the newest coins keep most of the bound. */
     existing: { readingWithinMs: 1_800_000, minCapUsd: 15_000, lookbackMs: 172_800_000, lookbackCoins: 5, readsPerPass: 50 },
+    /* policy.v194, measured over 986 picked feed posts on 23-27 Oct: 599 older coins carried a name
+       two or more tied coins carry; $15k in a $10k pool let in 12, every one the post's subject (both
+       Himmels on "*paws at you*", maxxing on four posts, Chada on two). The judge's names alone let in
+       a GTA VI on eight posts and an old ELON on five, so they are not a carrier. A $5k-a-day volume
+       bar on top let in the same 12, so there is none. Two days of picks: 344 such coins, about 40 a
+       pass reads the never-read ones within the hour. */
+    olderTrading: { on: true, minCarriers: 2, minCapUsd: 15_000, minLiquidityUsd: 10_000, withinMs: 172_800_000, readsPerPass: 40, recheckMs: 21_600_000 },
     /* policy.v165 (the owner, 2026-10-24: "make sure I would've caught the right baldcat coin early
        before it took off"). The bar is the read-only replay's best under $20K (tools/sub20k-replay.ts,
        21-24 Oct, "climb 5x cap≥12K ≤30m link"): 12.7 picks a day, 9.3 on posts on For You before the
@@ -7208,6 +7977,11 @@ const POLICY_V1: Policy = {
       reportEveryMs: 600_000, // ten minutes
       callTimeoutMs: 10_000,
     },
+    /* 2,000 a day: the replay's 64 pairs cost $0.014, so the cap is about $0.45 a day at the most. Six a
+       pass every 20 s is 1,080 an hour, far over the feed's new name-only ties; the cap is the brake. */
+    postCheck: { on: true, perDay: 2_000, perPass: 6, everyMs: 20_000, withinMs: 86_400_000 },
+    /* An hour, and $5K: the 31 Oct replay's line that cut no owner-confirmed coin and no coin past $100K. */
+    deadCopies: { on: true, minAgeMs: 3_600_000, underCapUsd: 5_000 },
   },
 
   search: {
@@ -7228,7 +8002,7 @@ const POLICY_V1: Policy = {
     windowMs: 86_400_000, // a day
     /* 60: the rows on each feed, and so the posts on it that are re-read. */
     maxRows: 60,
-    scrollKeepMs: 259_200_000, // three days
+    scrollKeepMs: 604_800_000, // seven days (v204, the owner 2026-10-29: "see a week's worth of posts on fyp"); three days before
     postsPerPass: 200,
     maxNameWords: 3,
     fypMinReach: 40_000,
@@ -7336,6 +8110,7 @@ const POLICY_V1: Policy = {
        Sizeyon...); at 50,000 they took in accounts that post their own work (Sauers_, aizendyor).
        Reads: about 9 originals a day we do not hold, and for the first two days after deploy the held
        posts stored before their links were kept — 115 a day replayed, $0.02, well inside 200. */
+    coinListNeedsReach: true,
     coinFirst: {
       on: true, fetchesPerDay: 200, judgementsPerDay: 200, perPass: 10, lookbackMs: 3_600_000, admitWithinMs: 7_200_000,
       origin: { maxDepth: 3, rereadLinks: true, launcherLookbackMs: 604_800_000, launcherMinLinkedPosts: 5, launcherMinLinkedShare: 0.5, launcherMaxFollowers: 15_000 },
@@ -7345,7 +8120,7 @@ const POLICY_V1: Policy = {
        five minutes apart that evening; a quick frame over 2, 5 and 30 minutes of changes (50, 84 and
        311 posts) took 1.1, 2.1 and 2.5 s, and its probe 20 ms. The answers came in 121 bursts in six
        hours and were quiet 92% of the time, so a ten-second settle seldom waits. */
-    quickFrame: { on: true, checkEveryMs: 5_000, minGapMs: 20_000, settleMs: 10_000, kindsInSkipsWait: true },
+    quickFrame: { on: true, checkEveryMs: 5_000, minGapMs: 20_000, settleMs: 10_000, kindsInSkipsWait: true, barCross: { on: true, maxPosts: 40 }, pickChange: true },
     /* policy.v167, replayed read-only over 21-24 Oct: 24 For You posts (2 Popular) would have left
        (the @Infinitidigits promotion of @prtygal777's 6-day-old "Light Baby" among them); of 784 posts
        picked a coin, 239 were promotions: 136 originals take the coin, 19 older ones wait for it to run,
@@ -7588,6 +8363,8 @@ const POLICY_V1: Policy = {
     maxGapMs: 86_400_000, // a day: an old story and a new one with the same word stay apart
     maxSpanMs: 172_800_000, // two days
     minLinkShare: 0.5,
+    /* Two days, the span a narrative may cover: further apart, the newer post joins through the live narrative's own path. */
+    sameVideo: { on: true, maxGapMs: 172_800_000 },
     /* Measured 2026-10-16 on the first dry run's 51 groups, each part's posts against the other part's
        average: the parts of one story 0.55 to 0.79 (the Roadster's dozen parts 0.65–0.73 from its
        biggest, GTA 6's 0.55–0.75, the Bend shooting hero's two 0.60); different stories at most 0.49
@@ -8067,6 +8844,13 @@ const POLICY_V1: Policy = {
       storageUsdPerGbMonth: 0.0213,
       alertOverUsd: 90,
     },
+    transfer: {
+      on: true,
+      includedGb: 250,
+      alertShare: 0.7,
+      bytesPerRow: 100,
+      recentHours: 24,
+    },
   },
 
   /* policy.v148 adds `runningCoins`. Twelve is about two screen-widths of the strip at 390 points,
@@ -8077,8 +8861,14 @@ const POLICY_V1: Policy = {
      For You's frame moves about once a minute. */
   runningCoins: {
     maxCoins: 12,
-    freshMs: 600_000, // 10 minutes
+    /* An hour since 2026-10-26: the strip reads the coins of every viral post, and a picked coin off
+       For You is read every few passes (services/market pickedCoins), not every minute. */
+    freshMs: 3_600_000,
     keepMs: 30_000,
+    minCapUsd: 20_000,
+    minVolume24hUsd: 24_000,
+    maxDrop24hPct: -50,
+    maxCapUsd: 50_000_000,
     /* policy.v150 (the owner, 2026-10-23: "coins that have volume right now — I don't want to see
        few-day-old dead coins"): only coins trading in the last hour, most dollars traded first.
        Measured 23 Oct ~22:50 UTC on 590 launchpad coins we read: 91 had no trade in the hour; of
@@ -8103,6 +8893,7 @@ const POLICY_V1: Policy = {
     on: true,
     maxPostAgeMs: 259_200_000, // 72 hours
     nearBar: true,
+    foundAfterMs: 14_400_000, // four hours: every post the five-hour late search finds (v203)
   },
 
   /* policy.v155 adds `runnerLink` (RunnerLinkPolicy above), after v152's `lateNoCoin`, v153's saved-post push and v154's meme wars. The miss: on
@@ -8126,6 +8917,33 @@ const POLICY_V1: Policy = {
        the $15K cap bar 9, seven of them $3-6K coins churned past $20K in an hour by bots that never
        reached $17K. A minute: the market reader lands a reading about every five. */
     handover: { on: true, everyMs: 60_000, push: true },
+  },
+
+  /* policy.v214, recorded only: the research's own cuts (reports/signals/stage1.md §5). On 29–30 Oct the
+     stream saw about 46,000 launches a day with 2.6 first-second buyers on average, so the listed buyers
+     add about 120 bytes to an average row. */
+  launchSignals: {
+    openWindowMs: 1_000,
+    blockWindowMs: 400,
+    supplyTokens: 1_000_000_000,
+    firstBuyersKept: 20,
+    devSellWindowMs: 60_000,
+    keepMs: 1_209_600_000,
+    keepGraduatesMs: 2_592_000_000,
+    smart: { withinMs: 2_592_000_000, minGraduates: 2, maxAccounts: 5, keepListsMs: 2_592_000_000 },
+  },
+  launchOdds: {
+    on: true,
+    multiples: [2, 3, 5, 10],
+    rugRise: 0.5,
+    rugGiveBack: 0.9,
+    neverMovedBelow: 1.1,
+    firstHourMs: 3_600_000,
+    signalAfterMs: { minute_1: 60_000, minute_5: 300_000 },
+    /* A share out of fewer launches than this moves by more than its own size from one month to the next. */
+    minLaunches: 100,
+    lift: { green: 1.5, red: 1.5, dead: 1.25 },
+    keepMs: 600_000,
   },
 
   scorers: {

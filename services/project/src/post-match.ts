@@ -49,10 +49,14 @@
  * bar set here alone ships a rule nobody measured.
  */
 
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy, type PostCoinWeights } from '@insidor/contracts/policy.ts';
 import { bioAddresses, compactName, guessesFirst, matchPostCoin, nameIdeas, nameMatch, postPictureVerdict, type CoinSide, type MatchBars, type NameIdea, type PostCoinMatch } from '@insidor/core';
-import { missingTable, PgAuthorRepo, PgCryptoAttentionRepo, PgImageHashRepo, PgNameGuessRepo, type Db } from '@insidor/store';
+import { missingTable, PgAuthorRepo, PgCoinPostCheckRepo, PgCryptoAttentionRepo, PgImageHashRepo, PgNameGuessRepo, type Db } from '@insidor/store';
 
 import { pictureOf } from './db.ts';
 import type { WireCoinEvidence } from './wire.ts';
@@ -64,6 +68,17 @@ export const MAX_TICKER = 10;
 export const MAX_NAME_IDEAS = 5;
 /** The hash the runner writes (services/runner picture-hash.ts HASH_VERSION); another is never compared. */
 const HASH_VERSION = 'dct64-1';
+
+/**
+ * Where the picture search keeps the coin logos it holds by mint hour between frames (store
+ * image-hash.ts `#logosBetween`). Each frame is its own process, so without a file every frame read
+ * the whole three-day window again. Set only by the frames' entries (main.ts, quick-main.ts), one
+ * file per database; tests and tools hold the hours in memory, so no run sees another's logos.
+ */
+let logoHoldFile: string | null = null;
+export function holdLogoHoursIn(databaseUrl: string): void {
+  logoHoldFile = join(tmpdir(), `insidor-logo-hours-${createHash('sha256').update(databaseUrl).digest('hex').slice(0, 16)}.json`);
+}
 
 /** The match's bars from the policy, with the re-tune's weights and likely bar when it has refitted. */
 export function matchBars(p: Policy = DEFAULT_POLICY, fit: { readonly weights: PostCoinWeights; readonly likelyMinShare: number } | null = null): MatchBars {
@@ -207,7 +222,21 @@ async function loadPosts(db: Db, itemIds: readonly string[]): Promise<ReadonlyMa
  * the metadata document's links, the picture similarity on the coin's current picture, and
  * the judge's answer on that pair.
  */
+/**
+ * ★ IN BATCHES OF `COIN_PAIRS_PER_READ` (2026-10-29): one statement over every pair took 135 s for 8,313
+ * pairs once the late route's four hours (policy.v203) added late posts, and the full frame failed on the
+ * statement limit — For You froze for hours. Same rows, same order within each batch; only each statement is
+ * short.
+ */
+const COIN_PAIRS_PER_READ = 1_000;
+
 async function loadCoins(db: Db, pairs: readonly { itemId: string; address: string }[], space: string): Promise<readonly CoinRow[]> {
+  const out: CoinRow[] = [];
+  for (let i = 0; i < pairs.length; i += COIN_PAIRS_PER_READ) out.push(...(await loadCoinsBatch(db, pairs.slice(i, i + COIN_PAIRS_PER_READ), space)));
+  return out;
+}
+
+async function loadCoinsBatch(db: Db, pairs: readonly { itemId: string; address: string }[], space: string): Promise<readonly CoinRow[]> {
   if (pairs.length === 0) return [];
   return db.query<CoinRow>(
     `select p.item_id, p.address, coalesce(n.name, a.name) as name, coalesce(n.ticker, a.symbol) as ticker,
@@ -384,7 +413,7 @@ export async function weighPostCoins(
 
   /* Widen: addresses posted under the post, coins with its picture, the mint stream's names. */
   const replies = await new PgCryptoAttentionRepo(db).addressesFor(ids);
-  const hashes = new PgImageHashRepo(db);
+  const hashes = new PgImageHashRepo(db, { file: logoHoldFile });
   const pictured = timed.flatMap(({ post, at }) => {
     const uri = pictureOf(post.media)?.uri ?? null;
     return uri === null ? [] : [{ itemId: post.item_id, uri, postedAt: at }];
@@ -410,7 +439,15 @@ export async function weighPostCoins(
 
   const pairs = [...wide].flatMap(([itemId, addresses]) => [...addresses].map((address) => ({ itemId, address })));
   /* An address posted under a post that is no coin we hold has no row: it is dropped here. */
-  const coins = (await loadCoins(db, pairs, p.group.image.space)).filter((c) => c.launched_at !== null || c.name !== null || c.ticker !== null);
+  const held = (await loadCoins(db, pairs, p.group.image.space)).filter((c) => c.launched_at !== null || c.name !== null || c.ticker !== null);
+  /* ★ THE JUDGE'S "NO" ON A NAME-ONLY COIN (Policy.oneCoin.postCheck, services/runner coin-post-check.ts):
+     a coin the judge, shown both sides' words and pictures, called about something else is out of the
+     match and of "See N coins" — @AFP's "vanilla" coins on a post about a dog called Vanilla. Never a coin
+     the poster posted or profiled the address of, or whose picture hash found it: that is more than a name. */
+  const proved = (c: CoinRow): boolean =>
+    replies.get(c.item_id)?.some((a) => a.address === c.address) === true || hashFound.get(c.item_id)?.has(c.address) === true || bioNamed.get(posts.get(c.item_id)?.author_key ?? '')?.has(c.address) === true;
+  const refused = p.oneCoin.postCheck.on ? await new PgCoinPostCheckRepo(db).refused(held.map((c) => ({ itemId: c.item_id, address: c.address }))) : new Set<string>();
+  const coins = held.filter((c) => !refused.has(`${c.item_id}|${c.address}`) || proved(c));
   const pictureHashes = await hashes.hashesOf([...new Set([...pictured.map((x) => x.uri), ...coins.flatMap((c) => (c.image_uri === null ? [] : [c.image_uri]))])], HASH_VERSION);
   /* The bot-coin filter's count, asked only while it is on. A linking coin of its own counts itself:
      a lone launch is 1, not 0, so the bar reads as "this many launches". */

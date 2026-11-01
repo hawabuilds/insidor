@@ -36,6 +36,7 @@
     'title spark views'
     'trans trans views'
     'byline byline views'
+    'shared shared shared'
     'gone gone gone'
     'sortline sortline sortline';
   column-gap: 8px;
@@ -145,6 +146,26 @@
   color: var(--text-3);
 }
 
+/* A huge account that just shared the post (RisingPost.sharedBy): "Quoted by @elonmusk · 2h", one
+   line under the byline at its size, with that account's face like every @handle. A fact about the
+   post, in the byline's colour; the share's age beside it in the age's weight. */
+.shared {
+  grid-area: shared;
+  margin-top: 3px;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  line-height: 1.3;
+}
+
+.shared > :first-child {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
 /* A post deleted from its source (RisingPost.deletedAt): one quiet line under the byline, the
    byline's own size and colour — a fact about the post, not an alarm. */
 .gone {
@@ -170,23 +191,6 @@
   color: var(--text-2);
 }
 
-/* Across the bottom of the card: the coin status, and its buttons (two only on an unsure post). */
-.foot {
-  margin-top: 16px;
-  min-height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.status {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-3);
-  line-height: 1.35;
-}
-
 /* A single post's own words, in the title's place. Up to three lines and then cut: a post is
    read by its text, and one truncated line of somebody else's sentence says nothing. */
 /* A translated post's "Translated from …" line, under its words across the words' and the
@@ -210,63 +214,103 @@
   letter-spacing: -0.01em;
 }
 
-/* An unsure post's two buttons, side by side and never shrunk under the line beside them. */
+/* ★ THE CARD'S ONE ROW (PostRow, coin-status.ts `cardRow`): no divider, the card stays one smooth
+   surface as before; the coin or a few grey words at the left and the buttons and star at the right,
+   every button 40px with one corner. */
+.row {
+  margin-top: 16px;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.coin {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ticker {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cap {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.note {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
 .actions {
+  margin-left: auto;
   display: flex;
   gap: 8px;
   flex-shrink: 0;
 }
 
-/* Buy on a card is the post sheet's Buy, the same size and the same purple (post-sheet.module.css
-   `.buy`), and says only "Buy": the ticker and the market cap are already on the line to its left.
-   The owner asked for it this way; a green, ticker-carrying Buy here read as a different button
-   from the one the sheet then shows. */
-.buy {
-  min-width: 96px;
-  height: 52px;
-  padding: 0 18px;
-  border-radius: 16px;
-  background: var(--sheet-action);
-  color: #fff;
-  font-weight: 800;
-  font-size: 16px;
+.buy,
+.create,
+.ghost {
+  height: 40px;
+  border-radius: 12px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: var(--shadow-brand);
+  gap: 6px;
+  white-space: nowrap;
   transition: transform 0.12s ease;
 }
 
-.buy:active {
+.buy:active,
+.create:active,
+.ghost:active {
   transform: scale(0.97);
 }
 
-/* With two buttons the sentence takes the full width and the buttons go under it, at the right,
-   rather than squeezing a two-line sentence into a third of a phone. */
-.footWrap {
-  flex-wrap: wrap;
-  justify-content: flex-end;
+/* Buy says only "Buy": the ticker and the cap are already on the row to its left. */
+.buy {
+  padding: 0 20px;
+  background: var(--sheet-action);
+  color: #fff;
+  font-weight: 800;
+  font-size: 15px;
 }
 
-.footWrap .status {
-  flex: 1 1 100%;
+.create {
+  padding: 0 16px;
+  background: var(--sheet-action);
+  color: #fff;
+  font-weight: 800;
+  font-size: 14px;
 }
 
-/* The coin's logo at the head of its line, when the card names one coin (shared/ui/CoinLogo.tsx). */
-.statusLogo {
-  display: inline-flex;
-  vertical-align: middle;
-  margin-right: 8px;
+/* The quiet buttons: See N coins, View coins, and the PvP +N with its amber "PvP". */
+.ghost {
+  padding: 0 14px;
+  background: #22222a;
+  color: var(--text-1);
+  font-weight: 700;
+  font-size: 13px;
 }
 
-/* Why a post's own coin is its coin, as facts, on the line under the ticker (coin-status.ts). */
-.facts {
-  display: block;
-  font-size: var(--type-caption);
-  font-weight: 400;
-  color: var(--text-3);
-  margin-top: 2px;
+.pvpTag {
+  color: var(--amber);
+  font-weight: 800;
 }
 
 /* The narrative a post is part of (PostRow StoryTag): a small grey pill under the card's words, one

@@ -35,10 +35,10 @@ import { BudgetRefused, VendorUnavailable } from '@insidor/vendor-kit';
 import type { PriceBook } from '@insidor/meter';
 
 import type { BatchAnswer, Frame, JudgeClient, JudgeRequest, JudgeResponse, Usage } from './client.ts';
-import { VENDOR, precedentsOf } from './client.ts';
+import { VENDOR, precedentsOf, sharedLine } from './client.ts';
 import { createHash } from 'node:crypto';
 
-import { POST_PROMPT_SET_SHA, PRECEDENTS_PROMPT, PROMPT_SET_SHA, PROMPTS, SAME_SUBJECT_PROMPT, VETO_PROMPT_SET_SHA } from './prompts.ts';
+import { POST_PROMPT_SET_SHA, PRECEDENTS_PROMPT, PROMPT_SET_SHA, PROMPTS, SAME_SUBJECT_PROMPT, VETO_PROMPT_SET_SHA, VIRAL_PROMPT_SET_SHA } from './prompts.ts';
 import { BATCH_PRICE_FRACTION, priceFor, usdForTokens, type ModelPrice } from './prices.ts';
 import { NO_FRAME, allUnavailable, frameUriFor, lookedAtFor, pictureUriFor, toOutcomes } from './to-judgement.ts';
 
@@ -56,7 +56,7 @@ const INSTRUCTIONS = `${PROMPTS['coinability-core'].text}\n\n${PROMPTS['subject-
  * QUALIFY's question about a narrative. `post`: could people make a coin about this ONE post — the
  * feed's question, with its own prompt set and ids (POST_PROMPT_SET_SHA), so the two never mix.
  */
-export type JudgeQuestion = 'story' | 'post' | 'kind';
+export type JudgeQuestion = 'story' | 'post' | 'kind' | 'viral';
 const QUESTION: Readonly<Record<JudgeQuestion, { system: string; instructions: string; sha: () => string; label: string }>> = {
   story: { system: SYSTEM, instructions: INSTRUCTIONS, sha: () => PROMPT_SET_SHA, label: 'coinability' },
   post: { system: PROMPTS['post-system'].text, instructions: PROMPTS['post-coinability'].text, sha: () => POST_PROMPT_SET_SHA, label: 'post-coinability' },
@@ -65,6 +65,11 @@ const QUESTION: Readonly<Record<JudgeQuestion, { system: string; instructions: s
      the same fields — coinable is "kind is OTHER", proposedName is the kind. Its prompt id carries
      the prompt files' hash, so a wording change files every answer after it under a new id. */
   kind: { system: PROMPTS['post-veto-system'].text, instructions: PROMPTS['post-veto'].text, sha: () => VETO_PROMPT_SET_SHA, label: 'post-kind' },
+  /* The viral-moment question (Policy.judge.viral): is a huge, fast post the first answer turned down
+     itself a moment people coin? The same fields — coinable is "a moment", proposedName its name. Its
+     answers live in their own table (0138), never in post_judgement, so no reader of a post's
+     newest answer can mistake one for the post question's. */
+  viral: { system: PROMPTS['post-viral-system'].text, instructions: PROMPTS['post-viral'].text, sha: () => VIRAL_PROMPT_SET_SHA, label: 'post-viral' },
 };
 
 /**
@@ -162,7 +167,8 @@ export function estimateTokens(policy: JudgePolicy, subjects: readonly JudgeSubj
   /* The precedents as sent (each once a call, with their intro), when they are on. */
   const shown = set.precedents ? precedentsOf({ subjects, precedentsIntro: PRECEDENTS_PROMPT.text }) : null;
   const precedentChars = shown === null ? 0 : PRECEDENTS_PROMPT.text.length + JSON.stringify(shown.list).length + subjects.reduce((n, s) => n + JSON.stringify(s.precedents ?? []).length, 0);
-  const chars = JSON.stringify(subjects.map((s) => s.texts)).length + precedentChars;
+  const sharedChars = subjects.reduce((n, s) => n + (s.sharedBy === undefined ? 0 : sharedLine(s.sharedBy).length), 0);
+  const chars = JSON.stringify(subjects.map((s) => s.texts)).length + precedentChars + sharedChars;
   const frames = subjects.filter((s) => lookedAtFor(s) === 'videoFrame' || pictureUriFor(s) !== null).length;
   return {
     inputTokens: Math.ceil(chars / policy.charsPerToken) + frames * policy.tokensPerFrame,
@@ -415,9 +421,9 @@ export function anthropicJudge(deps: AnthropicJudgeDeps): JudgePort {
 
 export { NO_FRAME, allUnavailable, frameUriFor, lookedAtFor, pictureUriFor, toJudgement, toOutcomes } from './to-judgement.ts';
 export type { JudgementContext } from './to-judgement.ts';
-export { PRECEDENTS_PROMPT, PROMPTS, PROMPT_NAMES, PROMPT_SET_SHA } from './prompts.ts';
+export { PRECEDENTS_PROMPT, PROMPTS, PROMPT_NAMES, PROMPT_SET_SHA, SHARED_PROMPT } from './prompts.ts';
 export type { Prompt, PromptName } from './prompts.ts';
-export { ANSWER_SCHEMA, JudgeNotConfigured, buildRequestBody, decodeReply, httpClient, precedentsOf, usageOf } from './client.ts';
+export { ANSWER_SCHEMA, JudgeNotConfigured, buildRequestBody, decodeReply, httpClient, precedentsOf, sharedField, sharedLine, usageOf } from './client.ts';
 export type { BatchAnswer, Frame, JudgeClient, JudgeClientConfig, JudgeRequest, JudgeResponse, Usage } from './client.ts';
 export { sizedPictureUri } from './pictures.ts';
 export type { PictureSize } from './pictures.ts';

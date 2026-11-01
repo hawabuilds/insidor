@@ -77,12 +77,25 @@ export interface ReadConfig {
    */
   readonly allowedOrigins: readonly string[];
   /**
+   * The coin watcher's live feed on Railway's private network (LIVE_UPSTREAM_URL, e.g.
+   * `http://chainwatch.railway.internal:8080/live`): every trade of the coins phones have open
+   * (live-coins.ts). OPTIONAL: unset, GET /live/coins answers and stays quiet, and the screens show
+   * the age of the numbers they read. Only an `http(s)://` address is taken.
+   */
+  readonly liveUpstreamUrl: string | null;
+  /**
    * Where a coin's price history and trades are read from (market.ts). With
    * `COINGECKO_API_KEY`, CoinGecko's on-chain API — the pro host, or the public one when
    * `COINGECKO_API_PLAN=demo` — under that plan's request cap; without it, GeckoTerminal's
    * free API under the free cap. `MARKET_DATA_URL` overrides the host.
    */
   readonly marketData: { readonly plan: 'free' | 'demo' | 'pro'; readonly apiKey: string | null; readonly baseUrl: string };
+  /**
+   * `MARKET_OLDER_CANDLES=free`: an older coin's chart — one our own candles do not cover, so the market
+   * source draws it (market.ts) — is read from the keyless public market API, not the paid key (the owner,
+   * 2026-10-29: "only for older coin candles"). Everything else keeps `marketData`. Unset: the paid key, as before.
+   */
+  readonly olderCandlesFree: boolean;
   /**
    * The Solana RPC a coin's bonding curve is read through, built from `HELIUS_API_KEY`. Null
    * when unset: the token page then shows curve progress as a dash, never a guess.
@@ -194,7 +207,9 @@ export function loadReadConfig(env: Env): ReadConfig {
     listenUrl: listenUrl ?? '',
     port,
     allowedOrigins,
+    liveUpstreamUrl: ((u) => (u !== null && /^https?:\/\//.test(u) ? u : null))(trimmed(env, 'LIVE_UPSTREAM_URL')),
     marketData: marketDataFrom(env),
+    olderCandlesFree: trimmed(env, 'MARKET_OLDER_CANDLES') === 'free',
     rpcUrl: heliusKey === null ? null : `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`,
     parseUrl: heliusKey === null ? null : `https://api.helius.xyz/v0/transactions?api-key=${heliusKey}`,
   };

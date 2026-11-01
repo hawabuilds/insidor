@@ -200,6 +200,10 @@ test('the disk alerts say the size against the inferred disk; the bill says its 
     title: 'Database bill heading for $75.00 this month',
     body: 'Over your $40 line. Plan $25.00, compute $50.00 (assumed, please confirm), disk $0.00, files unknown. Egress is not counted.',
   });
+  assert.deepEqual(alertText('outage', { what: 'transfer', projectedGb: 212.4, includedGb: 250, percent: 85, gbPerDay: 6.1 }), {
+    title: 'Database transfer heading for about 212.4 GB this month',
+    body: "That is 85% of the plan's 250 GB, at about 6.1 GB a day now. The host restricts the project when it runs out and the spend cap is on. Estimated from the rows read, not the host's own count.",
+  });
 });
 
 test('the judge cost alert says the hour\'s cost a call against the median, from the ledger', () => {
@@ -267,4 +271,22 @@ test('★ a launch from the post that started a narrative says so, in place of t
   for (const started of [undefined, null, '', '   ', 42]) {
     assert.equal(alertText('coin_launched', { symbol: 'KIM', started }).title, '$KIM launched for a post you may have seen', `no title (${String(started)}): the normal wording`);
   }
+});
+
+test('★ a PvP push names every coin of the post with its cap (the owner, 2026-10-26, $Marvin)', () => {
+  const t = alertText('coin_launched', { symbol: 'Marvin', mcUsd: 132_000, author: '@cb_doge', excerpt: 'I don\'t ever give up.', pvp: [{ symbol: 'Marvin', mcUsd: 35_000 }] });
+  assert.equal(t.title, "PvP on @cb_doge's post: 2 coins");
+  assert.match(t.body, /^\$Marvin \$132K vs \$Marvin \$35K\. Tap to see both\.$/);
+});
+
+test('★ a held coin passed in a PvP says which coin passed it and both caps', () => {
+  const t = alertText('holding_down', { pvp: true, symbol: 'Marvin', heldCapUsd: 58_000, rivalSymbol: 'Marvin', rivalCapUsd: 75_000 });
+  assert.equal(t.title, 'PvP: the other $Marvin for this post just passed yours');
+  assert.equal(t.body, '$Marvin $75K, yours $Marvin $58K.');
+});
+
+test('★ a PvP on a post already pushed: the new coin passed the first, both caps, tap to see both (31 Oct)', () => {
+  const t = alertText('coin_launched', { pvpSwitch: true, symbol: 'KJI', mcUsd: 51_000, firstSymbol: 'KIJ', firstMcUsd: 12_000, author: '@cb_doge', excerpt: 'kim jong un just said this' });
+  assert.equal(t.title, "PvP on @cb_doge's post: $KJI just passed $KIJ");
+  assert.equal(t.body, '$KJI $51K, $KIJ $12K. Tap to see both.');
 });

@@ -18,6 +18,7 @@
 
 import { notImplemented } from '../not-implemented.ts';
 import { decodeCoinAbout, type CoinAbout } from './about.ts';
+import { decodeCoinOdds, type CoinOdds } from './odds.ts';
 import { decodeCatches, type Catches } from './catches.ts';
 import { decodeRunningCoins, type RunningCoin } from './running.ts';
 import { decodeSellCard, type SellCard } from './sell-card.ts';
@@ -198,6 +199,26 @@ const LIVE_BASE: string | null =
   ((import.meta.env?.['VITE_READ_URL'] as string | undefined) ?? '').trim().replace(/\/+$/, '') ||
   (import.meta.env?.DEV === true ? '/api/read' : null);
 
+/**
+ * The live trades of `coins` (shared/live-coins.ts, the read service's GET /live/coins): `onReady`
+ * with whether the line is delivering, `onData` with each message's text. Returns the close, or null
+ * when this build has nowhere to listen.
+ */
+export function openLiveCoins(coins: readonly string[], handlers: { readonly onReady: (live: boolean) => void; readonly onData: (data: string) => void; readonly onError: () => void }): (() => void) | null {
+  if (LIVE_BASE === null || coins.length === 0 || typeof EventSource === 'undefined') return null;
+  const es = new EventSource(`${LIVE_BASE}/live/coins?c=${coins.map(encodeURIComponent).join(',')}`);
+  es.addEventListener('ready', (e) => {
+    try {
+      handlers.onReady((JSON.parse((e as MessageEvent).data) as { live?: boolean }).live === true);
+    } catch {
+      handlers.onReady(false);
+    }
+  });
+  es.onerror = handlers.onError;
+  es.onmessage = (e) => handlers.onData(String(e.data));
+  return () => es.close();
+}
+
 /** The feed's number alone; it moves with every frame the projector commits. Null when it could not be read. */
 export async function fetchRisingTick(feed: RisingFeedId, signal?: AbortSignal): Promise<number | null> {
   try {
@@ -238,6 +259,11 @@ export async function fetchCoinMarket(coinId: string, timeframe: MarketTimeframe
 /** A coin's links, day numbers, holders, creator and the feed posts naming it: the token page's Info tab. */
 export async function fetchCoinAbout(coinId: string, signal?: AbortSignal): Promise<CoinAbout> {
   return decodeCoinAbout(await read(`/coin/${encodeURIComponent(coinId)}/about`, signal));
+}
+
+/** What happened to past launches that opened like this coin, beside all launches: the Info tab's odds block. */
+export async function fetchCoinOdds(coinId: string, signal?: AbortSignal): Promise<CoinOdds> {
+  return decodeCoinOdds(await read(`/coin/${encodeURIComponent(coinId)}/odds`, signal));
 }
 
 /** One feed post as its post sheet shows it: the post, its author, its media and every coin with its name. */

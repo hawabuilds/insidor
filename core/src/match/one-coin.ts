@@ -32,6 +32,10 @@
  * came back had fallen to $2-6k, and every one held over $10k was still trading. A coin not yet
  * held keeps the bare rule: a fall before we ever showed it is evidence against it.
  *
+ * Two more for a held coin (25 Oct, $Marvin): one still worth `rugKeepAboveUsd` is never dropped for
+ * time under the share alone, and one under the share loses the pick at once to a rival made for
+ * the post worth `crashCapRatio` times its cap (the crash switch, beside `pickOneCoin`).
+ *
  * ★ A SHORT TICKER NEEDS THE POST'S OWN WORDS. An exact name or ticker ties a launch; a looser
  * spelling does not, and a ticker under `minVariantLength` letters never counts as one. So "Rip Kim
  * Jong-Un" ($KIM) met none of 19 Oct's "KIMJONGUN" posts. `namedInText` ties it when the coin's
@@ -79,6 +83,8 @@
  * ★ A QUOTE WITH NO POOL IS NOT A PRICE. On readings, a coin whose newest reading's pool is under
  * `minLiquidityUsd` climbs nothing and clears nothing: that same "Kim" read $381,537 for three hours
  * on a $0.01 pool, and on the readings rule that frozen quote out-climbed every coin people bought.
+ * Nor is a cap over `maxCapToPool` times its pool (policy.v208): HPpMiM, off the launchpad's curve,
+ * read $8.9B on a $105k pool and held a post's pick over a $160M runner.
  * A reading with no liquidity figure (a coin on its curve) is unknown, and judged on its cap.
  *
  * ★ NOTHING HERE REACHES A SCREEN. The standings (net buying, buyers, why a coin is out) are kept
@@ -196,6 +202,37 @@ export function namedInText(p: MatchPost, coin: { readonly name: string | null; 
   return said && nameMatch(names, { name: coin.name, ticker: null }, bars) !== 'none';
 }
 
+/**
+ * Words that say nothing of a subject: a coin name's filler, a promotion's trading talk, and the common
+ * words a headline and a launch blurb share whatever they are about. Lower case, accents folded.
+ */
+const EMPTY_WORDS: ReadonlySet<string> = new Set((
+  'coin token official the this that with from have just will what when they their there about your been were would could should which into than then them only also more most some very like dont doesnt cant https http even make made being over after before because still while where here these those first going want need know does said says other every really much many ever time today people news breaking update '
+  + 'paired pair holders holder runner runners pump pumping launch launched ticker chart send sending moon community dev devs buy buying sell market cap supply wallet created deployed using'
+).split(' '));
+
+/** Each word of `text` worth comparing: `minVariantLength` letters or more, or a run of Han or kana; never an empty word. */
+function subjectWords(text: string, bars: Pick<LaunchMatchBars, 'minVariantLength'>): ReadonlySet<string> {
+  return new Set(nameKey(text).split(' ').filter((w) => (w.length >= bars.minVariantLength || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(w)) && !EMPTY_WORDS.has(w)));
+}
+
+/**
+ * Whether the coin's own side backs a namer's guess on a post (the owner, 2026-10-28: "what if promotion
+ * post mentions words similar to post"). With a promotion on file — the posts its metadata links and its
+ * description, `promo` — it must share a subject word with the post: the Mbappe Zedong blurb and every
+ * Mbappé headline share "kylian, mbappe", SI's "if its a shiba inu it should be paired" and the Akita
+ * post share nothing. With none on file, a word of the coin's own name must stand in the post's words.
+ */
+export function guessBacked(p: Pick<MatchPost, 'text'>, coin: { readonly name: string | null; readonly promo?: string | null }, bars: Pick<LaunchMatchBars, 'minVariantLength'>): boolean {
+  if (p.text === undefined || p.text === null) return false;
+  const post = subjectWords(p.text, bars);
+  if (coin.promo !== undefined && coin.promo !== null && coin.promo.trim() !== '') {
+    for (const w of subjectWords(coin.promo, bars)) if (post.has(w)) return true;
+    return false;
+  }
+  return coin.name !== null && [...subjectWords(coin.name, bars)].some((w) => post.has(w));
+}
+
 /** Every name the post states: the judge's, the namer's, and what its own words call it (stated-name.ts). */
 export function statedNamesOf(p: Pick<MatchPost, 'judgeNames' | 'guessNames' | 'text'>): readonly string[] {
   return [...p.judgeNames, ...p.guessNames, ...statedInText(p.text)];
@@ -240,24 +277,31 @@ export interface ExistingCoin {
   readonly ticker: string | null;
   readonly capUsd: number | null;
   readonly readAtMs: number | null;
+  /** The coin's promotion: the posts its metadata links and its description, joined; null or absent when none is on file. */
+  readonly promo?: string | null;
 }
 
 export function biggestOfName<C extends ExistingCoin>(
-  post: Pick<MatchPost, 'judgeNames' | 'guessNames' | 'postedAtMs'>,
+  post: Pick<MatchPost, 'judgeNames' | 'guessNames' | 'postedAtMs' | 'text'>,
   coins: readonly C[],
   bars: Pick<LaunchMatchBars, 'minVariantLength'> & { readonly readingWithinMs: number; readonly minCapUsd: number },
   nowMs: number,
 ): C | null {
   const names = [...post.judgeNames, ...post.guessNames];
   if (names.length === 0) return null;
-  const live = coins.filter((c) => c.capUsd !== null && c.capUsd >= bars.minCapUsd && c.readAtMs !== null && nowMs - c.readAtMs <= bars.readingWithinMs && nameMatch(names, c, bars) === 'exact');
+  /* A guess alone names an older coin only when the coin's promotion backs it (`guessBacked`). */
+  const named = (c: C): boolean =>
+    (post.judgeNames.length > 0 && nameMatch(post.judgeNames, c, bars) === 'exact') ||
+    (post.guessNames.length > 0 && nameMatch(post.guessNames, c, bars) === 'exact' && guessBacked(post, c, bars));
+  const live = coins.filter((c) => c.capUsd !== null && c.capUsd >= bars.minCapUsd && c.readAtMs !== null && nowMs - c.readAtMs <= bars.readingWithinMs && named(c));
   return live.sort((a, b) => (b.capUsd ?? 0) - (a.capUsd ?? 0) || a.address.localeCompare(b.address))[0] ?? null;
 }
 
 /**
  * The second path's lookback: coins launched up to `lookbackMs` before the post (and more than
- * `launchLeadMs`, where the launch path takes over) that its names tie exactly or its own words tie
- * (`namedInText`), the `lookbackCoins` most traded first. No reading bar: a coin read sixteen hours
+ * `launchLeadMs`, where the launch path takes over) that the judge's names tie exactly or its own words
+ * tie (`namedInText`) — a namer's guess counts only beside one of those — the `lookbackCoins` most
+ * traded first. No reading bar: a coin read sixteen hours
  * ago under the cap bar is still the coin the post is about, and the rule judges its trading from
  * now on. Traded is the newest reading's cap; a reading on a pool under `minLiquidityUsd` is a
  * frozen quote and counts as none; a coin never read ranks after every read one, never as zero.
@@ -279,9 +323,19 @@ export function priorCoins<C extends PriorCoin>(post: MatchPost, coins: readonly
   const tied = coins.flatMap((c) => {
     if (c.launchedAtMs === null || c.launchedAtMs < post.postedAtMs - bars.lookbackMs || c.launchedAtMs >= post.postedAtMs - bars.launchLeadMs) return [];
     const ties: MatchEvidence[] = [];
-    if (post.judgeNames.length > 0 && nameMatch(post.judgeNames, c, bars) === 'exact') ties.push('name_judge');
-    if (post.guessNames.length > 0 && nameMatch(post.guessNames, c, bars) === 'exact') ties.push('name_guess');
-    if (ties.length === 0 && namedInText(post, c, bars)) ties.push('name_text');
+    const byJudge = post.judgeNames.length > 0 && nameMatch(post.judgeNames, c, bars) === 'exact';
+    const byGuess = post.guessNames.length > 0 && nameMatch(post.guessNames, c, bars) === 'exact';
+    const inText = !byJudge && namedInText(post, c, bars);
+    if (byJudge) ties.push('name_judge');
+    /* ★ A GUESS ALONE NEVER TIES AN OLDER COIN (the owner, 2026-10-28). The namer guessed "Shiba Inu" for
+       "The Akita dog just switched into filming mode!", and SI, launched eighteen hours before the post
+       from a trader's "Shiba Inu = SI" plan, was picked as its coin. A coin older than the post was not
+       made from it: a guess ties one only beside the judge's own name, or when the coin's own promotion
+       backs it (`guessBacked`). Replayed over 14-28 Oct: 45 older-coin picks stood on a guess alone; the
+       Akita, CATECOIN, McDouble and G.O.A.T mismatches drop, the Mbappé, moustache-baby, Kim Jong Un and
+       toddler-soccer stories keep their coin. */
+    if (byGuess && (byJudge || inText || guessBacked(post, c, bars))) ties.push('name_guess');
+    else if (!byJudge && inText) ties.push('name_text');
     return ties.length === 0 ? [] : [{ coin: c, ties }];
   });
   const traded = (c: PriorCoin): number | null => (c.capUsd === null ? null : c.liquidityUsd !== null && c.liquidityUsd < bars.minLiquidityUsd ? 0 : c.capUsd);
@@ -303,8 +357,16 @@ export interface OneCoinBars {
   readonly rugFloorUsd: number;
   /** …or it has stayed under the share this long, or a rival clears the bars and leads it. */
   readonly rugGraceMs: number;
+  /** …but never for time alone while it is still worth this many USD. */
+  readonly rugKeepAboveUsd: number;
+  /** The creator selling puts a coin out only while its cap is under this share of its peak. */
+  readonly creatorDumpShareOfPeak: number;
+  /** Under the share, a rival made for the post worth this many times its cap takes it (the crash switch). */
+  readonly crashCapRatio: number;
   readonly openingCapUsd: number;
   readonly minLiquidityUsd: number;
+  /** A reading whose cap is over this many times its pool is a frozen quote too. */
+  readonly maxCapToPool: number;
 }
 
 /** A candidate's trading over its life so far (internal.coin_trade_minute and _state). */
@@ -364,6 +426,8 @@ export type OneCoinOutcome =
       readonly sinceMs: number;
       readonly confirmed: boolean;
       readonly handedOverFrom: string | null;
+      /** The hand-over was the crash switch (the held coin crashed under a rival made for the post): pushed like a runner's. */
+      readonly crash?: true;
       /** The held coin has been under `rugShareOfPeak` of its peak since then, and is kept on grace; null: it is not under. */
       readonly underShareSinceMs: number | null;
       readonly basis: Basis;
@@ -390,7 +454,9 @@ function standingOf(c: Contender, basis: Basis, nowMs: number, bars: OneCoinBars
     const t = c.trades;
     if (t === null) return { address: c.address, evidence: c.evidence, visible, measured: false, strength: null, uniqueBuyers: null, capUsd: c.market?.capUsd ?? null, out: null, clears: false };
     const f: TradeFacts = t === 'quiet' ? { uniqueBuyers: 0, netBuy: 0, capUsd: null, cap: null, peakCap: null, creatorSold: false } : t;
-    const out: OutReason | null = f.creatorSold ? 'creator_sold' : f.cap !== null && f.peakCap !== null && f.peakCap > 0 && f.cap < bars.rugShareOfPeak * f.peakCap ? 'fell_from_peak' : null;
+    const under = (share: number): boolean => f.cap !== null && f.peakCap !== null && f.peakCap > 0 && f.cap < share * f.peakCap;
+    /* ★ A creator's sale counts only with the coin down under `creatorDumpShareOfPeak` of its peak: profit-taking on a runner is not a rug. */
+    const out: OutReason | null = f.creatorSold && under(bars.creatorDumpShareOfPeak) ? 'creator_sold' : under(bars.rugShareOfPeak) ? 'fell_from_peak' : null;
     const capUsd = f.capUsd ?? c.market?.capUsd ?? null;
     const clears = out === null && capUsd !== null && capUsd >= bars.minCapUsd && f.uniqueBuyers >= bars.minUniqueBuyers && f.netBuy > 0;
     return { address: c.address, evidence: c.evidence, visible, measured: true, strength: f.netBuy, uniqueBuyers: f.uniqueBuyers, capUsd, out, clears };
@@ -398,7 +464,7 @@ function standingOf(c: Contender, basis: Basis, nowMs: number, bars: OneCoinBars
   const m = c.market;
   if (m === null) return { address: c.address, evidence: c.evidence, visible, measured: false, strength: null, uniqueBuyers: null, capUsd: null, out: null, clears: false };
   const out: OutReason | null = m.peakCapUsd > 0 && m.capUsd < bars.rugShareOfPeak * m.peakCapUsd ? 'fell_from_peak' : null;
-  const noPool = m.liquidityUsd !== undefined && m.liquidityUsd !== null && m.liquidityUsd < bars.minLiquidityUsd;
+  const noPool = m.liquidityUsd !== undefined && m.liquidityUsd !== null && (m.liquidityUsd < bars.minLiquidityUsd || m.capUsd > bars.maxCapToPool * m.liquidityUsd);
   return { address: c.address, evidence: c.evidence, visible, measured: true, strength: noPool ? 0 : Math.max(0, m.capUsd - bars.openingCapUsd), uniqueBuyers: null, capUsd: m.capUsd, out, clears: !noPool && out === null && m.capUsd >= bars.minCapUsd };
 }
 
@@ -471,11 +537,40 @@ export function pickOneCoin(contenders: readonly Contender[], holder: Holder | n
     return { kind: 'picked', address, sinceMs, confirmed: nowMs >= confirmAt, handedOverFrom: from, underShareSinceMs, basis, standings };
   };
 
+  /* ★ A coin the trades already put out stays out on the readings fallback (2026-10-26, $DOUPI): a
+     curve's reading can stand still for an hour after the curve is emptied, and $41,293 on readings
+     picked again — fresh, as the leader — a coin the trades read at $1,985. Only the coins the
+     trades could not read are judged on readings; the ones they ruled out are not judged at all.
+     ★ BEFORE THE HELD COIN, NOT AFTER IT (policy.v208, 29 Oct). Judged after, a held coin measured on
+     trades met only the measured rivals: an unmeasured one has no net buying to lead it by, so the
+     held coin was never handed over, however far the unmeasured one ran. Replayed over 22-29 Oct on
+     186 posts whose launchpad coin passed $25k, 19 runners sat behind a held coin this way; judged
+     first, the post is weighed on readings, held coin included, and the pick moves at the hand-over
+     bar. A held coin the trades put out is dropped here, as it always was on this path. */
+  if (basis === 'trades' && unmeasured) {
+    const outOnTrades = new Set(standings.filter((s) => s.measured && s.out !== null).map((s) => s.address));
+    return pickOneCoin(contenders.filter((c) => !outOnTrades.has(c.address)), holder !== null && outOnTrades.has(holder.address) ? null : holder, nowMs, false, bars);
+  }
   const held = holder === null ? null : standings.find((s) => s.address === holder.address) ?? null;
   /* A held coin under the share stays on grace: not under the floor, not under for `rugGraceMs`. */
   const under = held?.out === 'fell_from_peak' ? holder?.underShareSinceMs ?? nowMs : null;
-  const onGrace = held !== null && under !== null && !(held.capUsd !== null && held.capUsd < bars.rugFloorUsd) && nowMs - under < bars.rugGraceMs;
+  const keptByCap = held !== null && held.capUsd !== null && held.capUsd >= bars.rugKeepAboveUsd;
+  const onGrace = held !== null && under !== null && !(held.capUsd !== null && held.capUsd < bars.rugFloorUsd) && (nowMs - under < bars.rugGraceMs || keptByCap);
   if (holder !== null && held !== null && (held.out === null || onGrace)) {
+    /* ★ THE CRASH SWITCH. Under the share, a rival the creators made for the post that is now worth
+       `crashCapRatio` times the held coin takes it on caps alone: a crash says nothing about net
+       buying, which a pump and its dump leave flat on both coins. */
+    if (onGrace && held.capUsd !== null) {
+      const heldCap = held.capUsd;
+      const crashTo = standings
+        .filter((s) => s.address !== holder.address && s.visible && s.out === null && s.capUsd !== null && s.capUsd >= bars.minCapUsd && s.capUsd >= bars.crashCapRatio * heldCap)
+        .filter((s) => { const c = contender(s.address); return c !== undefined && madeForPost(c); })
+        .sort((a, b) => (b.capUsd ?? 0) - (a.capUsd ?? 0))[0];
+      if (crashTo !== undefined) {
+        const o = picked(crashTo.address, nowMs, holder.address);
+        return o.kind === 'picked' ? { ...o, crash: true } : o;
+      }
+    }
     const challenger = ranked.find((s) => s.address !== holder.address);
     const holdStrength = Math.max(held.strength ?? 0, floor);
     /* On grace a rival takes it on the bar of a fresh pick against it; standing, only at the hand-over bar. */
@@ -487,7 +582,6 @@ export function pickOneCoin(contenders: readonly Contender[], holder: Holder | n
   const wait = (reason: WaitingReason): OneCoinOutcome => ({ kind: 'waiting', reason, droppedHolder: dropped, basis, standings });
   if (standings.every((s) => !s.visible)) return wait('too_early');
   if (live.length === 0) return wait('all_out');
-  if (basis === 'trades' && unmeasured) return pickOneCoin(contenders, holder, nowMs, false, bars);
   const top = ranked[0];
   if (top === undefined) return wait('too_early');
   if (!top.clears) return wait('under_bars');
@@ -501,7 +595,7 @@ export function pickOneCoin(contenders: readonly Contender[], holder: Holder | n
  * (internal.one_coin_fit, 0113). Every bar not in the refit stays the policy's.
  */
 export function oneCoinBars(
-  p: { readonly judgeFromMs: number; readonly confirmByMs: number; readonly minCapUsd: number; readonly leadRatio: number; readonly minUniqueBuyers: number; readonly handOverRatio: number; readonly rugShareOfPeak: number; readonly rugFloorUsd: number; readonly rugGraceMs: number; readonly openingCapUsd: number; readonly minLiquidityUsd: number },
+  p: { readonly judgeFromMs: number; readonly confirmByMs: number; readonly minCapUsd: number; readonly leadRatio: number; readonly minUniqueBuyers: number; readonly handOverRatio: number; readonly rugShareOfPeak: number; readonly rugFloorUsd: number; readonly rugGraceMs: number; readonly rugKeepAboveUsd: number; readonly creatorDumpShareOfPeak: number; readonly crashCapRatio: number; readonly openingCapUsd: number; readonly minLiquidityUsd: number; readonly maxCapToPool: number },
   fit: Partial<Pick<OneCoinBars, 'minCapUsd' | 'leadRatio' | 'handOverRatio' | 'minUniqueBuyers'>> | null = null,
 ): OneCoinBars {
   return {
@@ -514,7 +608,11 @@ export function oneCoinBars(
     rugShareOfPeak: p.rugShareOfPeak,
     rugFloorUsd: p.rugFloorUsd,
     rugGraceMs: p.rugGraceMs,
+    rugKeepAboveUsd: p.rugKeepAboveUsd,
+    creatorDumpShareOfPeak: p.creatorDumpShareOfPeak,
+    crashCapRatio: p.crashCapRatio,
     openingCapUsd: p.openingCapUsd,
     minLiquidityUsd: p.minLiquidityUsd,
+    maxCapToPool: p.maxCapToPool,
   };
 }

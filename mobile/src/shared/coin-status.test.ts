@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { decodeCoin, decodeCoinLink } from './api/decode.ts';
-import { coinStatus, evidenceFacts, oneCoinLine, postCoinStatus, seeCoinsLabel, settledCoins } from './coin-status.ts';
+import { decodeCoin, decodeCoinEvidence, decodeCoinLink } from './api/decode.ts';
+import { cardCoinProven, cardRow, coinStatus, evidenceFacts, oneCoinLine, postCoinStatus, seeCoinsLabel, settledCoins } from './coin-status.ts';
 
 const coin = (over: Record<string, unknown> = {}) =>
   decodeCoin({
@@ -128,4 +128,59 @@ test('★ one post, one coin: no pick is Create for everyone, and the same-name 
   assert.deepEqual(postCoinStatus(link, true).actions.map((a) => a.kind), ['see', 'create']);
   /* Without the mark (shadow, as today) the list is everyone's. */
   assert.deepEqual(postCoinStatus(decodeCoinLink({ kind: 'unsure', claimCount: 5 })).actions.map((a) => a.kind), ['see', 'create']);
+});
+
+test('★ a race says so: "Leading", the race as a fact, Buy and See 2 coins (the owner, 2026-10-26, $Marvin)', () => {
+  const s = postCoinStatus({ kind: 'matched', coin: coin({ marketCapUsd: { v: 53_000 } }), evidence: { linksPost: true, samePicture: null, launchedAfterMs: 120_000, picked: true, racing: 2 } });
+  assert.match(s.line, /^Leading: /);
+  assert.equal(s.facts?.[0], 'PvP: 2 coins for this post');
+  assert.deepEqual(s.actions.map((a) => a.kind), ['buy', 'see']);
+  /* No race: the card is as before. */
+  const calm = postCoinStatus({ kind: 'matched', coin: coin(), evidence: { linksPost: true, samePicture: null, launchedAfterMs: 120_000, picked: true } });
+  assert.match(calm.line, /^Coin for this post: /);
+  assert.deepEqual(calm.actions.map((a) => a.kind), ['buy']);
+});
+
+test('★ the post\'s trading coins (paws at you): the highest with Buy, "See 3 coins" beside it, no race said', () => {
+  const coins = { kind: 'matched' as const, coin: coin({ marketCapUsd: { v: 75_000 } }), evidence: { linksPost: null, samePicture: null, launchedAfterMs: -224_640_000, tradingCoins: ['HIM1', 'FP4', 'HIM2'] } };
+  const s = postCoinStatus(coins);
+  assert.deepEqual(s.actions.map((a) => a.kind), ['buy', 'see']);
+  assert.deepEqual(s.actions[1], { kind: 'see', count: 3, more: false });
+  assert.ok(!(s.facts ?? []).some((f) => f.startsWith('PvP')));
+  assert.equal(cardCoinProven(coins), false, 'an older coin nothing ties to the post opens as any coin');
+  assert.equal(cardCoinProven({ ...coins, evidence: { ...coins.evidence, picked: true as const } }), true);
+  assert.deepEqual(decodeCoinEvidence({ linksPost: null, samePicture: null, launchedAfterMs: null, tradingCoins: ['X', 'X', 'Y', 7] }).tradingCoins, ['X', 'Y']);
+  assert.equal(decodeCoinEvidence({ linksPost: null, samePicture: null, launchedAfterMs: null, tradingCoins: ['X'] }).tradingCoins, undefined);
+});
+
+/* ── the For You card's one row (cardRow, the owner's cards-clean, 2026-10-31) ── */
+
+test('★ one row: a coin is the coin and Buy, never a sentence; the ties are not on the card', () => {
+  const c = coin({ marketCapUsd: { v: 1_900 } });
+  const r = cardRow({ kind: 'matched', coin: c, evidence: { linksPost: true, samePicture: true, launchedAfterMs: 900_000, picked: true } });
+  assert.equal(r.coin, c);
+  assert.equal(r.note, null);
+  assert.deepEqual(r.actions.map((a) => a.kind), ['buy']);
+  const stuck = cardRow({ kind: 'one', coin: coin({ tradable: false }) });
+  assert.deepEqual([stuck.note, stuck.actions.length], ["Can't be traded yet", 0]);
+});
+
+test('★ one row: a PvP is "PvP +N" before Buy; trading coins are See N coins', () => {
+  const pvp = cardRow({ kind: 'matched', coin: coin(), evidence: { linksPost: true, samePicture: null, launchedAfterMs: 1, picked: true, racing: 3 } });
+  assert.deepEqual(pvp.actions.map((a) => (a.kind === 'pvp' ? `pvp+${a.others}` : a.kind)), ['pvp+2', 'buy']);
+  const trading = cardRow({ kind: 'matched', coin: coin(), evidence: { linksPost: null, samePicture: null, launchedAfterMs: -1, tradingCoins: ['A', 'B'] } });
+  assert.deepEqual(trading.actions.map((a) => a.kind), ['see', 'buy']);
+});
+
+test('★ one row: the other states in short words, each absence with its reason, no disabled button', () => {
+  assert.deepEqual(cardRow({ kind: 'unsure', claimCount: 3 }), { coin: null, note: '3 coins use this name', actions: [{ kind: 'see', count: 3, more: false }] });
+  assert.equal(cardRow(decodeCoinLink({ kind: 'unsure', claimCount: 10, more: true })).note, '10+ coins use this name');
+  assert.equal(cardRow({ kind: 'unsure', claimCount: 1 }).note, '1 coin uses this name');
+  assert.deepEqual(cardRow({ kind: 'unsure', claimCount: 0 }), { coin: null, note: 'No coin yet', actions: [{ kind: 'create' }] });
+  assert.deepEqual(cardRow({ kind: 'none' }), { coin: null, note: 'No coin yet', actions: [{ kind: 'create' }] });
+  assert.deepEqual(cardRow({ kind: 'pending' }), { coin: null, note: '— still checking', actions: [] });
+  assert.deepEqual(cardRow({ kind: 'unchecked' }), { coin: null, note: "Couldn't check", actions: [] });
+  /* An owner-only list is "No coin yet" for everyone else. */
+  assert.equal(cardRow(decodeCoinLink({ kind: 'unsure', claimCount: 4, ownerList: true })).note, 'No coin yet');
+  assert.equal(cardRow(decodeCoinLink({ kind: 'unsure', claimCount: 4, ownerList: true }), true).note, '4 coins use this name');
 });

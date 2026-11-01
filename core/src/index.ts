@@ -59,7 +59,7 @@ export { NO_PICTURE_INPUTS, nameKey } from './group/picture.ts';
 export { NAME_SPAN_PREFIX, nameCarriers, nameSpanKey, withNameCarriers } from './group/name-span.ts';
 export type { PictureInputs } from './group/picture.ts';
 /* Narratives: the posts the judge passed, grouped by meaning and one shared detail (group/narrative.ts). */
-export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries, groupable, groupNarratives, hiddenByOwner, hugeAndClimbing, narrativeCoin, narrativeReach, narrativeShown, narrativeStanding, pairKey, reachGained, sharedDetail } from './group/narrative.ts';
+export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries, totalReachSeries, groupable, groupNarratives, hiddenByOwner, hugeAndClimbing, narrativeCoin, narrativeReach, narrativeShown, narrativeStanding, pairKey, reachGained, sharedDetail } from './group/narrative.ts';
 /* The early posts: stored posts the regroup could not see, matched back into its narratives (group/narrative-early.ts). */
 export { earlyMatches, earlyShortlist } from './group/narrative-early.ts';
 export type { EarlyInput, EarlyNarrative } from './group/narrative-early.ts';
@@ -84,10 +84,11 @@ export { qualify, worthJudging } from './qualify/stage.ts';
 export { presentationFor } from './qualify/presentation.ts';
 export { answerCutoff, answerPolicies, couldPassWithBoost, passesWithSignal, postScore, postScoreReason, withJudgeCutoff } from './qualify/post-score.ts';
 export { KIND_LABELS, NEVER_SHOWN_KINDS, NEWS_KINDS, NOT_MEME_MATCH, heldKind, isNewsKind } from './qualify/kinds.ts';
-export { closestNot, embedInput, heldAsNotMeme, nearestLabelled, ownSourceFirst, postPicture, precedentsFor, precedentsWanted, sourceOfItemId, type LabelledVector, type Neighbour } from './qualify/precedents.ts';
+export { closestNot, embedInput, hasWords, heldAsNotMeme, nearestLabelled, ownSourceFirst, postPicture, precedentsFor, precedentsWanted, sourceOfItemId, type LabelledVector, type Neighbour } from './qualify/precedents.ts';
 export type { HeldKind, NeverShownKind, NewsKind } from './qualify/kinds.ts';
 export type { AnswerSide, BlockCutoff, CryptoSignal, PassRoute, PostScoreReason } from './qualify/post-score.ts';
 export { clearsReachBar } from './qualify/reach-bar.ts';
+export { clearsEarlyViralBar, clearsViralBar, earlyPace, passesAsViral, viralEligible, type ViralAnswer } from './qualify/viral.ts';
 export { coinVouches, type CoinVouchFacts } from './qualify/coin-vouch.ts';
 export { forYouJunkBar, junkProbability, junkVerdict, underJunkBar } from './qualify/junk-filter.ts';
 export type { HeldOutRow, JunkFit, JunkVerdict } from './qualify/junk-filter.ts';
@@ -162,10 +163,10 @@ export type { HourGain, NarrativePostReadings, NarrativeSpeeds, SteadyNarrative,
  * The catch-all search's approval floor: what is sent, what each lane aims at, how a pass
  * moves it. Not a stage; a budget lever with policy thresholds, so it lives here.
  */
-export { bandFloor, bandWindow, effectiveFloor, langBandWindow, langEveryMs, langPostsPerDay, langShare, langSplitOn, langTarget, laneTargets, laneWindowMin, lateBandFloor, lateBands, middleLaneDue, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLaneDue, slowLangs, startFloors } from './sources/feed-floor.ts';
+export { bandFloor, bandWindow, effectiveFloor, langBandWindow, langEveryMs, langPostsPerDay, langShare, langSplitOn, langTarget, laneTargets, laneWindowMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleLaneDue, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLaneDue, slowLangs, startFloors } from './sources/feed-floor.ts';
 export type { FloorMove, LaneFloors } from './sources/feed-floor.ts';
 /** A search lane's own daily cap (Policy LaneCapPolicy): whether an ask fits, and its judging. */
-export { laneJudgeUsd, laneMayAsk, pacedDailyUsd, rereadAllowanceUsd, searchDayAllowanceUsd, searchDayMayAsk, searchDayStart } from './sources/lane-cap.ts';
+export { laneJudgeUsd, laneMayAsk, paceBetweenPages, pacedDailyUsd, rereadAllowanceUsd, searchDayAllowanceUsd, searchDayMayAsk, searchDayMayFinish, searchDayStart } from './sources/lane-cap.ts';
 export { approvalsAt, crossingAgeMin, fitGrowthTau, inSearch, missReasonBefore, searchFilter, verdict } from './sources/recall.ts';
 export type { DiscoverySettings, LaneSetting, PostFacts as RecallPostFacts, Verdict } from './sources/recall.ts';
 export { MISSED_DIAGNOSES, MISSED_FAILURES, crossedBarAt, diagnoseMissed, missedSuggestion } from './learning/missed.ts';
@@ -194,14 +195,20 @@ export { olderCoinRun } from './match/older-coin.ts';
 export type { OlderRun, OlderRunBars, VolumeBucket } from './match/older-coin.ts';
 /* One post, one coin: the launch-time matcher and the pick by who is buying (match/one-coin.ts),
    and the same rule replayed over stored trade minutes for the replay tool and the weekly refit. */
-export { biggestOfName, hashGap, launchMatches, namedInText, oneCoinBars, pickOneCoin, priorCoins, statedNamesOf } from './match/one-coin.ts';
+export { biggestOfName, guessBacked, hashGap, launchMatches, namedInText, oneCoinBars, pickOneCoin, priorCoins, statedNamesOf } from './match/one-coin.ts';
 export { statedInText, statesName, type StatedBars } from './match/stated-name.ts';
 export { rankRunnerPosts, runnerTies, type RunnerBars, type RunnerCoin, type RunnerMatch, type RunnerPost } from './match/missed-runner.ts';
 export { runnerHandover, runsAt, type CoinHour, type HandoverBars, type HandoverCoin, type HandoverHeld, type HandoverOutcome } from './match/runner-handover.ts';
 /* The early pick under $20K, on the launch wave's market readings (match/early-pick.ts, Policy.oneCoin.early). */
 export { earlyPick, riseOf, type EarlyBars, type EarlyCoin, type EarlyPick } from './match/early-pick.ts';
 export type { Basis as OneCoinBasis, Contender, ExistingCoin, Holder as OneCoinHolder, LaunchMatch, LaunchMatchBars, LaunchSide, MarketFacts, MatchEvidence, MatchPost, OneCoinBars, OneCoinOutcome, OutReason, PriorBars, PriorCoin, Standing as OneCoinStanding, TradeFacts, WaitingReason } from './match/one-coin.ts';
-export { coinAt, replayMerit, replayTimeline, scoreReplay, tradesAt } from './match/one-coin-replay.ts';
+export { coinAt, contendersAt, replayMerit, replayTimeline, scoreReplay, tradesAt } from './match/one-coin-replay.ts';
+/* The race: coins made for one post that broke away together, shown together (match/coin-race.ts). */
+export { racingCoins } from './match/coin-race.ts';
+export type { RaceBars } from './match/coin-race.ts';
+/* An older coin the post's own coins name, still trading: listed with the post's coins (match/older-trading.ts). */
+export { carriedNames, olderTradingCoins } from './match/older-trading.ts';
+export type { OlderCoin, OlderTradingBars, TiedCoin } from './match/older-trading.ts';
 /* The coin-first route onto For You: what the runner does for a post a running coin links, and whether it joins (match/coin-first.ts). */
 export { coinFirstAdmits, coinFirstBars, coinFirstStep, firstTie, inRouteAge } from './match/coin-first.ts';
 export type { CoinFirstAdmitFacts, CoinFirstBars, CoinFirstStep, CoinFirstTarget, CoinFirstTie } from './match/coin-first.ts';

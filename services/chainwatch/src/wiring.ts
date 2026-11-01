@@ -54,6 +54,7 @@ import { createHash } from 'node:crypto';
 import {
   DB_ROLE,
   PgAssetRepo,
+  PgChartRepo,
   PgStageRunRepo,
   PgTradeFeedRepo,
   createPool,
@@ -65,6 +66,7 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import { BASE_URLS, geckoterminal } from '@insidor/market-geckoterminal';
 import { curveAddress, curvePlaces, launchOpening, transactionLogs } from '@insidor/venue-solana-pumpfun/curve-rpc.ts';
 import { curveEvents } from '@insidor/venue-solana-pumpfun/events.ts';
+import { createRelayTradeSocket } from '@insidor/venue-solana-pumpfun/relay-trade-socket.ts';
 import { createTradeSocket } from '@insidor/venue-solana-pumpfun/trade-socket.ts';
 import {
   ACCOUNTS_PER_CALL,
@@ -87,6 +89,8 @@ import { NotImplemented } from './not-implemented.ts';
 import type { StageRunRecorder } from './run-record.ts';
 import { createStreamFeed } from './stream-feed.ts';
 import { createTradeWatch, type ChainPort, type TradeWatch } from './trade-watch.ts';
+import { createLiveHub, type LiveHub } from './live.ts';
+import { createCharts, type Charts } from './chart.ts';
 
 export interface Runtime {
   readonly feed: MintFeed;
@@ -97,6 +101,10 @@ export interface Runtime {
   readonly stageRuns: StageRunRecorder;
   /** The trade feed (trade-watch.ts) and how to stop its socket. Null when off or keyless. */
   readonly trades: { readonly watch: TradeWatch; readonly stop: () => void } | null;
+  /** The live feed (live.ts): every trade of a coin someone has open, on the relay only. */
+  readonly live: LiveHub;
+  /** Our own candles and latest trades (chart.ts): fed by the relay only; idle on the billed socket. */
+  readonly charts: Charts;
 }
 
 /**
@@ -301,33 +309,58 @@ const TRADE_RPC_URL = 'https://mainnet.helius-rpc.com/?api-key=';
  * The trade feed, and the third place this service names a vendor. Off when the policy says so
  * or no key is set: every watched coin then stays unmeasured, and the rule judges on readings.
  */
-function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime['trades'] {
+function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger, live: LiveHub, charts: Charts): Runtime['trades'] {
   const tf = DEFAULT_POLICY.oneCoin.tradeFeed;
   const tradeLog = log.child({ part: 'trade-feed' });
   if (!tf.on || cfg.tradeFeedKey === null) {
     tradeLog.warn('trade feed off: watched coins stay unmeasured', { policyOn: tf.on, keySet: cfg.tradeFeedKey !== null });
     return null;
   }
-  const socket = createTradeSocket({
-    url: TRADE_SOCKET_URL + cfg.tradeFeedKey,
-    accountOf: curveAddress,
-    staleAfterMs: tf.staleAfterMs,
-    probeEveryMs: tf.probeEveryMs,
-    // The same answer to "how long must a connection last" as the launch stream's.
-    healthyAfterMs: cfg.backoffMaxMs,
-    now: () => Date.now() as Millis,
-    reconnectDelayMs: (attempt) => backoffDelayMs(attempt, { baseMs: cfg.backoffBaseMs, maxMs: cfg.backoffMaxMs }, Math.random()),
-    open: openWebSocket,
-    schedule: (fn, ms) => {
-      const timer = setTimeout(fn, ms);
-      timer.unref();
-      return () => clearTimeout(timer);
-    },
-    note: (msg, fields) => tradeLog.warn(msg, fields),
-  });
+  const reconnectDelayMs = (attempt: number): number => backoffDelayMs(attempt, { baseMs: cfg.backoffBaseMs, maxMs: cfg.backoffMaxMs }, Math.random());
+  const schedule = (fn: () => void, ms: number): (() => void) => {
+    const timer = setTimeout(fn, ms);
+    timer.unref();
+    return () => clearTimeout(timer);
+  };
+  /* The free relay when its address is set (the owner's switch, 2026-10-26: the billed socket hit
+     its day cap by 06:00 UTC daily); the keyed chain socket otherwise. */
+  const socket =
+    cfg.tradeRelayUrl !== null
+      ? createRelayTradeSocket({
+          url: cfg.tradeRelayUrl,
+          staleAfterMs: tf.staleAfterMs,
+          healthyAfterMs: cfg.backoffMaxMs,
+          now: () => Date.now() as Millis,
+          reconnectDelayMs,
+          open: openWebSocket,
+          schedule,
+          note: (msg, fields) => tradeLog.warn(msg, fields),
+          live: live.hooks,
+          chart: charts.hooks,
+        })
+      : createTradeSocket({
+          url: TRADE_SOCKET_URL + cfg.tradeFeedKey,
+          accountOf: curveAddress,
+          staleAfterMs: tf.staleAfterMs,
+          probeEveryMs: tf.probeEveryMs,
+          // The same answer to "how long must a connection last" as the launch stream's.
+          healthyAfterMs: cfg.backoffMaxMs,
+          now: () => Date.now() as Millis,
+          reconnectDelayMs,
+          open: openWebSocket,
+          schedule,
+          note: (msg, fields) => tradeLog.warn(msg, fields),
+        });
+  tradeLog.info('trade feed source', { relay: cfg.tradeRelayUrl !== null });
   const rpc = { rpcUrl: TRADE_RPC_URL + cfg.tradeFeedKey, fetch: globalThis.fetch, timeoutMs: tf.callTimeoutMs };
   const chain: ChainPort = {
-    places: (coins) => curvePlaces(rpc, coins),
+    /* On the relay a graduated coin is still measured: its pool's trades come on the same stream
+       (relay-trade-socket.ts), so only a coin with no curve at all is set aside. */
+    places: async (coins) => {
+      const r = await curvePlaces(rpc, coins);
+      if (cfg.tradeRelayUrl === null) return r;
+      return { ...r, places: new Map([...r.places].map(([a, p]) => [a, p === 'graduated' ? 'curve' : p] as const)) };
+    },
     transactionTrades: async (signature, coin) => {
       const logs = await transactionLogs(rpc, signature);
       if (logs === null) return null;
@@ -346,7 +379,13 @@ function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime['trade
     socket,
     chain,
     store: new PgTradeFeedRepo(db, cfg.chain),
-    policy: DEFAULT_POLICY.oneCoin,
+    /* On the relay nothing is billed by the byte, so the day's credit cap would only replay the
+       billed socket's spend from earlier in the same UTC day (the switch day opened capped at
+       20,006). The chain calls left are bounded by their own per-day lookup counts. */
+    policy:
+      cfg.tradeRelayUrl === null
+        ? DEFAULT_POLICY.oneCoin
+        : { ...DEFAULT_POLICY.oneCoin, tradeFeed: { ...tf, dayCapCredits: Number.POSITIVE_INFINITY } },
     now: () => Date.now(),
     note: (level, msg, fields) => tradeLog[level](msg, fields),
   });
@@ -355,7 +394,24 @@ function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime['trade
 }
 
 function buildRuntime(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime {
+  const live = createLiveHub();
   const assets = new PgAssetRepo(db);
+  const chartLog = log.child({ part: 'charts' });
+  const charts = createCharts({
+    store: new PgChartRepo(db),
+    solUsd: () => live.solUsdNow(),
+    now: () => Date.now(),
+    note: (level, msg, fields) => chartLog[level](msg, fields),
+    sleep: (ms, signal) =>
+      new Promise((resolve) => {
+        if (signal.aborted) return resolve();
+        const timer = setTimeout(resolve, ms);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      }),
+  });
 
   /*
    * ★ The one place in this service where a contract is narrower than the column
@@ -377,7 +433,9 @@ function buildRuntime(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime {
   return {
     feed: createFeed(cfg, log),
     listing: buildListing(cfg, assets, log),
-    trades: buildTrades(cfg, db, log),
+    trades: buildTrades(cfg, db, log, live, charts),
+    live,
+    charts,
 
     sink: {
       // A MintEvent already carries a whole Asset — the feed's job is to have

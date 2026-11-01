@@ -210,6 +210,13 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
     case 'watchlist_multiple':
       return { title: `${ticker(f)} is up ${n(f['multiple']) ?? '?'}x`, body: `Since you started watching ${s(f['title'], 'its narrative')}.` };
     case 'holding_down': {
+      /* ★ PvP (pvp.ts): "PvP: the other $MARVIN just passed yours" / "$MARVIN $75K, yours $58K." */
+      if (f['pvp'] === true) {
+        const rival = typeof f['rivalSymbol'] === 'string' && f['rivalSymbol'].trim() !== '' ? `$${f['rivalSymbol'].trim().replace(/^\$/, '')}` : 'another coin';
+        const rv = n(f['rivalCapUsd']);
+        const mv = n(f['heldCapUsd']);
+        return { title: `PvP: the other ${rival} for this post just passed yours`, body: `${rival}${rv === null ? '' : ` $${compact(rv)}`}, yours ${ticker(f)}${mv === null ? '' : ` $${compact(mv)}`}.` };
+      }
       /* "$GOLIATH is down 50% since you bought" / "Your position is worth $42". */
       const value = n(f['positionUsd']);
       const pct = n(f['downPercent']);
@@ -296,6 +303,29 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
         const from = who === '' ? 'a post on For You' : `${possessive(who)} post`;
         const said = words !== null ? `"${words}".` : who === '' ? 'A post on For You.' : `A post by ${who}.`;
         return { title: `A new coin from ${from} is running: ${ticker(f)}${v === null || v <= 0 ? '' : `, $${compact(v)} cap`}`, body: said };
+      }
+      /* ★ PvP on a post already pushed (launch.ts queuePvpSwitches): "PvP on @cb_doge's post: $KJI just passed $KIJ" / "$KJI $51K, $KIJ $12K. Tap to see both." */
+      if (f['pvpSwitch'] === true) {
+        const from = who === '' ? 'a post on For You' : `${possessive(who)} post`;
+        const sym = (v: unknown, other: string): string => (typeof v === 'string' && v.trim() !== '' ? `$${v.trim().replace(/^\$/, '')}` : other);
+        const now = sym(f['symbol'], 'A new coin');
+        const first = sym(f['firstSymbol'], 'the first coin');
+        const at = (usd: unknown): string => {
+          const v = n(usd);
+          return v === null || v <= 0 ? '' : ` $${compact(v)}`;
+        };
+        return { title: `PvP on ${from}: ${now} just passed ${first}`, body: `${now}${at(f['mcUsd'])}, ${first}${at(f['firstMcUsd'])}. Tap to see both.` };
+      }
+      /* ★ PvP (launch.ts pvpRivals): "PvP on @cb_doge's post: 2 coins" / "$Marvin $132K vs $Marvin the Martian $35K. Tap to see both." */
+      if (Array.isArray(f['pvp']) && f['pvp'].length > 0) {
+        const from = who === '' ? 'a post on For You' : `${possessive(who)} post`;
+        const named = (sym: unknown, usd: unknown): string => {
+          const v = n(usd);
+          const t = typeof sym === 'string' && sym.trim() !== '' ? `$${sym.trim().replace(/^\$/, '')}` : 'another coin';
+          return v === null || v <= 0 ? t : `${t} $${compact(v)}`;
+        };
+        const others = (f['pvp'] as unknown[]).map((x) => (x !== null && typeof x === 'object' ? named((x as Record<string, unknown>)['symbol'], (x as Record<string, unknown>)['mcUsd']) : 'another coin'));
+        return { title: `PvP on ${from}: ${others.length + 1} coins`, body: `${named(f['symbol'], f['mcUsd'])} vs ${others.join(' vs ')}. Tap to see ${others.length === 1 ? 'both' : 'all'}.` };
       }
       /* The post that started a narrative (launch.ts, starting-post.ts): "$DOGZILLA launched from the post that started Dogzilla". */
       const started = cutWords(f['started'], STARTED_CHARS);
@@ -424,6 +454,54 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
         if (back) return { title: 'The database answers again', body: long === null ? 'The alert service read the database again.' : `The alert service read the database again after ${long}.` };
         return { title: 'Insidor cannot read its database', body: `Every read by the alert service has failed${long === null ? '' : ` for ${long}`}. The feed, the judge and alerts all need it.` };
       }
+      /* The round-the-clock health check (health-alarm.ts): pictures, coin-logo copies, the Tape, judging. */
+      if (f['what'] === 'pictures') {
+        if (back) return { title: 'Coin pictures load again', body: long === null ? 'Picture storage answers again.' : `Picture storage answers again after ${long}.` };
+        const status = n(f['status']);
+        return {
+          title: 'Coin pictures are not loading',
+          body: `Picture storage ${status === null || status === 0 ? 'does not answer' : `answers ${status}`} for a stored coin logo${at === null ? '' : ` since ${at}`}. Coin logos, poster and post pictures are blank in the app.`,
+        };
+      }
+      if (f['what'] === 'logos') {
+        if (back) return { title: 'Coin logos are copied again', body: long === null ? 'New coin logos are copied again.' : `New coin logos are copied again after ${long}.` };
+        const failed = n(f['failed']);
+        const copies = n(f['copies']);
+        return {
+          title: 'Coin logos are not being copied',
+          body: `${failed === null || copies === null ? 'Most' : `${failed} of ${copies}`} coin-logo copies in the last ${n(f['windowMinutes']) ?? 60} minutes failed. New coins show without their picture.`,
+        };
+      }
+      if (f['what'] === 'tape') {
+        if (back) return { title: 'The Tape shows coins again', body: long === null ? 'The running coins strip has coins again.' : `The running coins strip has coins again after ${long}.` };
+        const unreachable = f['coins'] === null;
+        return {
+          title: unreachable ? 'The Tape cannot be read' : `The Tape has been empty for ${long ?? 'a while'}`,
+          body: unreachable
+            ? `The read service has not answered for the running coins strip${at === null ? '' : ` since ${at}`}. The app hides the strip.`
+            : `No coin has been on the running coins strip${at === null ? '' : ` since ${at}`}. The app hides the strip.`,
+        };
+      }
+      if (f['what'] === 'judged') {
+        if (back) return { title: 'Posts are judged again', body: long === null ? 'Posts are being judged again.' : `Posts are being judged again after ${long}.` };
+        const judged = n(f['judged']);
+        return {
+          title: 'Judging has stopped',
+          body: `${judged ?? 'Few'} ${judged === 1 ? 'post' : 'posts'} judged in the last ${n(f['windowMinutes']) ?? 30} minutes. New posts are not judged, so nothing new reaches For You.`,
+        };
+      }
+      if (f['what'] === 'names' || f['what'] === 'matching') {
+        /* health-alarm.ts's output bars: a step that still runs but has stopped producing. */
+        const names = f['what'] === 'names';
+        const recent = n(f['recent']);
+        const usual = n(f['usual']);
+        const hours = n(f['windowHours']) ?? 3;
+        if (back) return { title: names ? 'Posts are named again' : 'Coins are matched to posts again', body: long === null ? 'Back to its usual output.' : `Back to its usual output after ${long}.` };
+        return {
+          title: names ? 'Posts are not being named' : 'Coins are not being matched to posts',
+          body: `${recent ?? 'Few'} ${names ? 'name guesses' : 'coin matches'} in the last ${hours} hours, against ${usual ?? 'many more'} in the same hours the day before. ${names ? 'Coins are matched by name less, and alerts come later.' : 'Fewer coins reach posts, and alerts come later.'}`,
+        };
+      }
       if (f['what'] === 'lang') {
         /* The runner's language-drop alarm (services/runner language-alarm.ts): one source's finds in
            one language (or every language, `language` null) over the last few hours, against the same
@@ -504,6 +582,16 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
         return {
           title: `Database bill heading for ${usd('projectedUsd') ?? 'over the line'} this month`,
           body: `Over your $${n(f['overUsd']) ?? 40} line. Plan ${usd('planUsd') ?? '–'}, compute ${usd('computeUsd') ?? '–'}${f['computeConfirmed'] === true ? '' : ' (assumed, please confirm)'}, disk ${usd('diskUsd') ?? '–'}, files ${files ?? 'unknown'}. Egress is not counted.`,
+        };
+      }
+      if (f['what'] === 'transfer') {
+        /* The runner's transfer estimate (services/runner transfer-model.ts): rows read times a measured row size, so "about". */
+        const gb = n(f['projectedGb']);
+        const plan = n(f['includedGb']) ?? 250;
+        const perDay = n(f['gbPerDay']);
+        return {
+          title: `Database transfer heading for about ${gb ?? 'over'} GB this month`,
+          body: `That is ${n(f['percent']) ?? '–'}% of the plan's ${plan} GB${perDay === null ? '' : `, at about ${perDay} GB a day now`}. The host restricts the project when it runs out and the spend cap is on. Estimated from the rows read, not the host's own count.`,
         };
       }
       if (f['what'] === 'junk') {

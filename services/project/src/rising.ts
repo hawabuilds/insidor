@@ -123,14 +123,16 @@
 
 import type { Millis } from '@insidor/contracts';
 import { COIN_MODEL_TARGETS, DEFAULT_POLICY, type CoinModelTarget } from '@insidor/contracts/policy.ts';
-import { clearsReachBar, coinVouches, heldKind, type PostCoinCalls, type StoryCoin, isShillText, passesWithSignal, postRankScore, postScoreReason, postSignals, type CryptoSignal, type HeldKind, type PassRoute, type ReachLevel, type ScoreFit } from '@insidor/core';
+import { clearsReachBar, coinVouches, heldKind, passesAsViral, viralEligible, type ViralAnswer, type PostCoinCalls, type StoryCoin, isShillText, passesWithSignal, postRankScore, postScoreReason, postSignals, type CryptoSignal, type HeldKind, type PassRoute, type ReachLevel, type ScoreFit } from '@insidor/core';
 import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.ts';
 import { freshForYou, recentGrowthPerMinute } from './fyp-freshness.ts';
 import { overJunkBar } from './junk-bar.ts';
 import { loadMembership, writeMembership, type Membership } from './feed-members.ts';
 import { changedPosts, frameCursor, lockForYou, type QuickCursor } from './for-you-lock.ts';
-import { PgFeedRejectionRepo, PgFinderRepo, type CoinVouchRow, type Db, type FeedRejectionReason } from '@insidor/store';
+import type { BarCheck } from './bar-cross.ts';
+import { PgCoinPostCheckRepo, PgFeedRejectionRepo, PgFinderRepo, PgViralMomentRepo, type CoinVouchRow, type Db, type FeedRejectionReason } from '@insidor/store';
 import { PgScoreModelRepo } from '@insidor/store/repo/score-model.ts';
+import { KEY_ACCOUNTS } from '@insidor/platform-x/key-accounts.ts';
 
 import { loadCoinFactsByAddress, loadReach, pictureOf, sourceLabel } from './db.ts';
 import { loadQuotedPosts, mainPicture, type QuotedRow } from './quoted.ts';
@@ -148,8 +150,11 @@ import { loadStoryCoins } from './story-coins.ts';
 import { withPlausibleLists } from './coin-list.ts';
 import { liveCoinLine, loadPostPicks, type CardPick } from './one-coin-cards.ts';
 import { writeSameNameCoins } from './same-name.ts';
+import { copyCandidates, loadCopyFacts, withoutDeadCopies } from './dead-copies.ts';
 import { loadRunningOlder, type WireOlderCoin } from './older-coins.ts';
+import { loadOlderTrading, olderTradingLine } from './older-trading.ts';
 import { permalinkFor } from './permalinks.ts';
+import { forYouTime, loadShares, projectShare, type WireSharedBy } from './resurfaced.ts';
 import { accountKey, loadTopicLinks, topicsOf, withVariety, type ShareRule } from './variety.ts';
 import { projectReach, projectSpark } from './project.ts';
 import type { ReachReading } from './project.ts';
@@ -204,6 +209,12 @@ export interface WireRisingPost {
    * answer) carries nothing, because "we cannot tell" is not "deleted". The card keeps what we stored.
    */
   readonly deletedAt?: number;
+  /**
+   * ★ A huge account just shared this post (resurfaced.ts, Policy.judge.resurface): who, how, when,
+   * and a link to the share. Absent for every other post. When present, For You counted the post's
+   * age from `sharedBy.at`; `postedAt` above is still the post's own time.
+   */
+  readonly sharedBy?: WireSharedBy;
 }
 
 /**
@@ -288,8 +299,31 @@ export interface RisingRow {
   net_add?: boolean | null;
   /** A catch-all lane credited the post (internal.item_found_by); false for a late post loaded by id alone. Absent on a row built by hand. */
   credited?: boolean;
+  /**
+   * No search found the post: only a coin's link did (the coin_link lane) or the judge's own credit
+   * (the judged lane, 0142: it re-reads a post, it is no search — a launcher's "we need a runner, this
+   * is LITERALLY JENNY" at 34 views reached the top of For You by its coin the hour 0142 went on), or
+   * nothing credited it and
+   * a coin route loaded it by id (`rising.coinListNeedsReach`; a launcher's "could be the next Moo
+   * Deng" post with 605 views came in by its running coin alone on 2026-10-27). Absent on a row built
+   * by hand: read as found some other way.
+   */
+  coin_list_only?: boolean | null;
+  /**
+   * The coin-first walk recorded this post only as a `pointer` (0118): a launcher's post that points at
+   * the viral original, never the original itself. Absent on a row built by hand: not a pointer.
+   */
+  pointer_only?: boolean | null;
+  /**
+   * The view count the source gave when the post was last fetched (public.item.counters), for a post
+   * loaded by id that has no series of re-reads: a six-day-old original at 69M views is seen, though
+   * no re-read of it is on file. Read only by the coin-list hold.
+   */
+  stored_reach?: string | number | null;
   /** When the post was found deleted from its source (0131, `loadDeleted`); absent or null when it is not known to be. */
   deleted_at?: Date | string | null;
+  /** The viral exception's stored answers (0138, `loadViral`), read only while Policy.judge.viral.on; absent or null: never asked. */
+  viral?: ViralAnswer | null;
 }
 
 /**
@@ -303,6 +337,52 @@ const toMs = (value: Date | string | null): Millis | null => {
   const ms = value instanceof Date ? value.getTime() : Date.parse(value);
   return Number.isFinite(ms) ? (ms as Millis) : null;
 };
+
+/**
+ * ★ EACH CANDIDATE'S WORDS AND PICTURES, HELD BY THEIR DIGEST. Every For You frame (the minute
+ * frame, the quick frame, the newer-cards catch-up) reads every candidate in the window, and its body and media
+ * were nearly all of each row's bytes (~1.7 GB a day of database egress, 2026-10-29) though almost
+ * none had changed since the last frame. The candidate read now carries a digest of the two
+ * (`WORDS_VERSION`) and they are read whole only for a post not held at that digest. A digest and
+ * not the row version: a re-seen post's counters rewrite its row many times a day while its words
+ * stay the same.
+ *
+ * Held in the process, not on the Db: each frame runs in its own transaction with its own Db. A
+ * post edited at the source has a new digest and is read again, so a frame shows what a full read
+ * shows. A post unused for an hour is dropped (the window moves on).
+ */
+const WORDS_VERSION = `md5(coalesce(i.body, '') || '|' || coalesce(i.media::text, ''))`;
+const HELD_WORDS_IDLE_MS = 60 * 60_000;
+const HELD_WORDS = new Map<string, { readonly v: string; readonly body: string; readonly media: unknown; usedAt: number }>();
+let heldWordsSweptAt = 0;
+
+/** `rows` with each post's body and media from what is held or read now; a post gone between the reads is left out. */
+export async function withWords<R extends { readonly item_id: string; readonly words_v: string }>(
+  db: Db,
+  rows: readonly R[],
+): Promise<(Omit<R, 'words_v'> & { body: string; media: unknown })[]> {
+  const now = Date.now();
+  const stale = [...new Set(rows.filter((r) => HELD_WORDS.get(r.item_id)?.v !== r.words_v).map((r) => r.item_id))];
+  if (stale.length > 0) {
+    const read = await db.query<{ item_id: string; v: string; body: string; media: unknown }>(
+      `select i.item_id, ${WORDS_VERSION} as v, i.body, i.media from public.item i where i.item_id = any($1::text[])`,
+      [stale],
+    );
+    for (const r of read) HELD_WORDS.set(r.item_id, { v: r.v, body: r.body, media: r.media, usedAt: now });
+  }
+  const out: (Omit<R, 'words_v'> & { body: string; media: unknown })[] = [];
+  for (const { words_v: _v, ...row } of rows) {
+    const held = HELD_WORDS.get(row.item_id);
+    if (held === undefined) continue;
+    held.usedAt = now;
+    out.push({ ...row, body: held.body, media: held.media });
+  }
+  if (now - heldWordsSweptAt >= HELD_WORDS_IDLE_MS) {
+    heldWordsSweptAt = now;
+    for (const [k, h] of HELD_WORDS) if (now - h.usedAt >= HELD_WORDS_IDLE_MS) HELD_WORDS.delete(k);
+  }
+  return out;
+}
 
 /**
  * Every catch-all post inside the window with its newest per-post score and the promoted
@@ -329,39 +409,59 @@ export async function loadCandidates(
      (Policy.judge.coinModel.liveTarget, 0099): a shadowed target never lets a post through. The
      target is one of COIN_MODEL_TARGETS, so it is spelled into the query rather than bound. */
   const netColumn = net !== null && COIN_MODEL_TARGETS.includes(net) ? `exists (select 1 from internal.coin_model_score cms where cms.item_id = i.item_id and cms.would_add and cms.target = '${net}') as net_add` : `null::boolean as net_add`;
-  const rows = await db.query<RisingRow>(
-    `select i.item_id, i.source, i.source_item_id, i.posted_at, i.first_seen_at, i.body, i.media, i.reproduction_of,
+  const bare = await db.query<Omit<RisingRow, 'body' | 'media'> & { words_v: string }>(
+    `select i.item_id, i.source, i.source_item_id, i.posted_at, i.first_seen_at, ${WORDS_VERSION} as words_v, i.reproduction_of,
             a.handle, a.display_name, a.source_author_id,
             j.coinable, j.confidence, j.looked_at, j.proposed_name, j.judge_id,
             k.kind_label, ${netColumn},
             pic.similarity as picture_similarity,
             s.story_id,
             oc.verdict as owner_call,
-            f.credited
+            f.credited,
+            not exists (select 1 from internal.item_found_by c2 where c2.item_id = i.item_id and c2.lane not in ('coin_link', 'judged')) as coin_list_only,
+            (exists (select 1 from internal.coin_first_post cp where cp.item_id = i.item_id and cp.role = 'pointer')
+             and not exists (select 1 from internal.coin_first_post co where co.item_id = i.item_id and co.role = 'original')) as pointer_only,
+            i.counters -> 'reach' ->> 'value' as stored_reach
        from (select fb.item_id, true as credited from internal.item_found_by fb
              union all
              select u.item_id, false from unnest($4::text[]) as u(item_id)
-              where not exists (select 1 from internal.item_found_by g where g.item_id = u.item_id)) f
+              where not exists (select 1 from internal.item_found_by g where g.item_id = u.item_id)
+             /* ★ The owner's "meme" call makes a post a candidate whether or not a lane found it (the
+                owner, 2026-10-27: a post he pasted and called a meme never reached For You, because
+                only found posts were ever asked). Inside the frame's window, like every other. */
+             union all
+             select distinct o.item_id, false from internal.owner_feedback o
+              where o.subject_kind = 'post' and o.verdict = 'meme' and o.created_at >= $1
+                and not exists (select 1 from internal.item_found_by g where g.item_id = o.item_id)
+                and not exists (select 1 from unnest($4::text[]) as u(item_id) where u.item_id = o.item_id)) f
        join public.item i on i.item_id = f.item_id
        join public.author a on a.author_key = i.author_key
        /* ★ The first question's newest answer, never a kind answer: a kind label is not a name, and
           its yes/no is not the judge's verdict on the post (two OTHER answers filed as "no" hid two
           posts on 2026-10-13). The kind is read beside it, below. */
        left join lateral (
-              select pj.coinable, pj.confidence, pj.looked_at, pj.proposed_name, pj.judge_id
+              select pj.coinable, pj.confidence, pj.looked_at, pj.proposed_name, pj.judge_id, pj.judged_at
                 from internal.post_judgement pj
                where pj.item_id = i.item_id and pj.prompt_id not like 'post-kind%'
                order by pj.judged_at desc, pj.id desc
                limit 1
             ) j on true
        /* The kind label, only when the newest answer of all is a kind answer: a re-score after it
-          (a new prompt) asks the kind again, and until then the old label no longer holds. */
+          (a new prompt) asks the kind again, and until then the old label no longer holds.
+          ★ Or, with no kind row, the kind the question named for that very answer (internal.kind_asked,
+          0095): the runner files a row only for a kind held when it asked, so a kind held later
+          (POLITICS from policy.v202, the owner 2026-10-28) holds the posts already asked as well. */
        left join lateral (
-              select case when pj.prompt_id like 'post-kind%' then pj.proposed_name end as kind_label
-                from internal.post_judgement pj
-               where pj.item_id = i.item_id
-               order by pj.judged_at desc, pj.id desc
-               limit 1
+              select coalesce(
+                       (select case when pj.prompt_id like 'post-kind%' then pj.proposed_name end
+                          from internal.post_judgement pj
+                         where pj.item_id = i.item_id
+                         order by pj.judged_at desc, pj.id desc
+                         limit 1),
+                       (select ka.kind from internal.kind_asked ka
+                         where ka.item_id = i.item_id and ka.answer_judged_at = j.judged_at
+                         order by ka.asked_at desc
+                         limit 1)) as kind_label
             ) k on true
        /* The owner's newest call (0054): it outranks the judge's answer, either way. */
        left join lateral (
@@ -394,9 +494,26 @@ export async function loadCandidates(
         and ($3::text[] is null or f.item_id = any($3::text[]))`,
     [new Date(sinceMs).toISOString(), [...members], only === null ? null : [...only], [...uncredited], DEFAULT_POLICY.group.image.space],
   );
+  const rows = await withWords(db, bare);
   const gone = await loadDeleted(db, rows.map((r) => r.item_id));
   return gone.size === 0 ? rows : rows.map((r) => (gone.has(r.item_id) ? { ...r, deleted_at: gone.get(r.item_id) ?? null } : r));
 }
+
+/**
+ * The viral exception's stored answers for these posts (0138, PgViralMomentRepo). Its own query, so a
+ * database without 0138 projects every frame as before — no post passes this way — rather than failing.
+ */
+export async function loadViral(db: Db, itemIds: readonly string[]): Promise<ReadonlyMap<string, ViralAnswer>> {
+  try {
+    return await new PgViralMomentRepo(db).answers(itemIds);
+  } catch (e: unknown) {
+    /* Said once a process: the quick frame runs every few seconds. */
+    if (!viralUnreadSaid) console.warn(`the viral exception's answers could not be read; no post passes that way until they can: ${e instanceof Error ? e.message : String(e)}`);
+    viralUnreadSaid = true;
+    return new Map();
+  }
+}
+let viralUnreadSaid = false;
 
 /**
  * The posts among these known to be deleted from their source (0131 `public.item.deleted_at`, set by
@@ -458,6 +575,8 @@ export async function loadPostLookups(
  */
 /** How long before a post a coin may launch and still be counted as made from it (mobile shared/coins-made.ts COIN_LEAD_MS). */
 export const COIN_LEAD_MS = 10 * 60_000;
+/** A post's "See N coins" is its top three made after it, by market cap (mobile shared/coins-made.ts POST_COINS_SHOWN). */
+export const POST_COINS_SHOWN = 3;
 
 /** Each address's launch time in ms, where the asset row has one. */
 async function loadLaunches(db: Db, addresses: readonly string[]): Promise<ReadonlyMap<string, number>> {
@@ -525,6 +644,14 @@ export function withoutWrong(link: WireCoinLink | undefined, check: CoinCheck | 
 export function lookupWithoutWrong(lookup: PostLookup, check: CoinCheck | undefined): PostLookup {
   if (check === undefined || check.wrong.size === 0 || !('coins' in lookup)) return lookup;
   return { ...lookup, coins: lookup.coins.filter((a) => !check.wrong.has(a)) };
+}
+
+/** Each post's searched coins without the ones the judge answered "no" for (store `PgCoinPostCheckRepo.refused`). */
+async function withoutRefusedCoins(db: Db, lookups: ReadonlyMap<string, PostLookup>): Promise<ReadonlyMap<string, PostLookup>> {
+  const pairs = [...lookups].flatMap(([itemId, l]) => ('coins' in l ? l.coins.map((address) => ({ itemId, address })) : []));
+  const refused = await new PgCoinPostCheckRepo(db).refused(pairs);
+  if (refused.size === 0) return lookups;
+  return new Map([...lookups].map(([id, l]) => [id, 'coins' in l ? { ...l, coins: l.coins.filter((a) => !refused.has(`${id}|${a}`)) } : l] as const));
 }
 
 /** The row's coin line and the story it came from, by the rule in the header. */
@@ -751,7 +878,7 @@ export function barReadings(readings: readonly ReachReading[], policy = DEFAULT_
  * How a post passed: core's routes, or `net` — the judge said no and our own coin model's stored
  * score would let it through (Policy.judge.coinModel.on). A `net` post is For You's only.
  */
-export type RisingRoute = PassRoute | 'net';
+export type RisingRoute = PassRoute | 'net' | 'viral';
 
 export function postRoute(row: RisingRow, policy = DEFAULT_POLICY, signal: CryptoSignal | null = null): { readonly why: FeedRejectionReason | 'passes'; readonly route: RisingRoute | null } {
   const similarity = row.picture_similarity === null ? null : Number(row.picture_similarity);
@@ -773,9 +900,24 @@ export function postRoute(row: RisingRow, policy = DEFAULT_POLICY, signal: Crypt
   if (policy.judge.coinModel.on && row.net_add === true && answer !== null && !answer.coinable && heldKind(kind, policy.judge.heldKinds) === null && signal?.shill !== true) {
     return { why: 'passes', route: 'net' };
   }
+  /* ★ THE VIRAL EXCEPTION (Policy.judge.viral, core viral.ts): a "no", or a politics or showbiz hold,
+     that was huge and fast and that the moment and kind questions both let through. Never a shill,
+     another held kind or the owner's Not a meme (returned above); For You's only, and every later
+     gate but the junk bar still applies. */
+  if (answer !== null && signal?.shill !== true && viralEligible(answer.coinable, kind, policy) && passesAsViral(row.viral ?? null, policy)) {
+    return { why: 'passes', route: 'viral' };
+  }
   /* Not passed: the judge's own reason, or — when the judge passed it and a shill stopped it — not memeable. */
   return { why: judge === undefined ? 'not_scored' : judge === 'passes' ? 'not_memeable' : judge, route: null };
 }
+
+/**
+ * Whether For You holds a post back because only a coin's link found it and its own views have not
+ * cleared For You's bar (`rising.coinListNeedsReach`): no route may then put it on For You. `seen`
+ * is whether its views clear the bar.
+ */
+export const coinListHolds = (row: Pick<RisingRow, 'coin_list_only'>, seen: boolean, policy = DEFAULT_POLICY): boolean =>
+  policy.rising.coinListNeedsReach && row.coin_list_only === true && !seen;
 
 /** Whether one loaded post passes (`postRoute`'s answer without the route). */
 export function postStanding(row: RisingRow, policy = DEFAULT_POLICY, signal: CryptoSignal | null = null): FeedRejectionReason | 'passes' {
@@ -887,6 +1029,20 @@ export function forYouBarPolicy<P extends typeof DEFAULT_POLICY>(policy: P): P {
   return { ...policy, rising: { ...policy.rising, speedBar: { ...s, minAgeMs: s.forYouMinAgeMs } } };
 }
 
+/**
+ * Whether a post's own view readings clear For You's views bar: `barReadings` held to `forYouBarPolicy`,
+ * a short video at its own scale — the readings half of `byViews` below. The quick frame asks it of a
+ * judged post with a new reading (bar-cross.ts), so a post crossing the bar between full frames is held
+ * to the very bar the full frame would hold it to.
+ */
+export function clearsForYouBar(readings: readonly ReachReading[], postedAtMs: number | null, source: string, policy = DEFAULT_POLICY): boolean {
+  const scale = source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoReachScale : 1;
+  return clearsReachBar('fyp', barReadings(readings, policy), postedAtMs, forYouBarPolicy(policy), scale);
+}
+
+/** For You's bar as both frames hand it to `changedPosts` (for-you-lock.ts, bar-cross.ts). */
+export const forYouBarCheck = (policy = DEFAULT_POLICY): BarCheck => ({ clears: (readings, postedAtMs, source) => clearsForYouBar(readings, postedAtMs, source, policy), policy });
+
 /** Load, filter by the per-post score and each feed's view bar, project, and order both feeds. Writes nothing. */
 export async function buildRising(
   db: Db,
@@ -912,15 +1068,26 @@ export async function buildRising(
   const promoted = promotionOn(policy) ? await loadPromotedPicks(db, nowMs, ownReachOf, policy) : NO_PROMOTED_PICKS;
   /* ★ THE RUNNING PICKS (running-picks.ts): loaded whatever their age, and whichever route stored them; a promotion's, as its original. */
   const running = await loadRunningPicks(db, nowMs, policy, only, promoted.byPromo);
-  const candidates = await loadCandidates(db, sinceMs, [...(membership?.refresh ?? []), ...coinFirst.records.keys(), ...late.keys(), ...running.keys()], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null, [...new Set([...late.keys(), ...running.keys()])]);
-  const crypto = await loadCryptoReads(db, candidates.map((row) => row.item_id));
-  const atOf = (row: RisingRow): number => toMs(row.posted_at) ?? toMs(row.first_seen_at) ?? 0;
+  /* ★ THE POSTS A HUGE ACCOUNT JUST SHARED (resurfaced.ts): loaded whatever their own age; For You counts them from the share. */
+  const shares = await loadShares(db, nowMs, policy, only);
+  const loaded = await loadCandidates(db, sinceMs, [...(membership?.refresh ?? []), ...coinFirst.records.keys(), ...late.keys(), ...running.keys(), ...shares.keys()], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null, [...new Set([...late.keys(), ...running.keys(), ...shares.keys()])]);
+  const crypto = await loadCryptoReads(db, loaded.map((row) => row.item_id));
+  /* ★ THE VIRAL EXCEPTION's answers (0138), only while it is on. */
+  const viralAnswers = policy.judge.viral.on ? await loadViral(db, loaded.map((row) => row.item_id)) : new Map<string, ViralAnswer>();
+  const candidates = viralAnswers.size === 0 ? loaded : loaded.map((row) => (viralAnswers.has(row.item_id) ? { ...row, viral: viralAnswers.get(row.item_id) ?? null } : row));
+  const ownAtOf = (row: RisingRow): number => toMs(row.posted_at) ?? toMs(row.first_seen_at) ?? 0;
+  /* For You's time for a post: its own, or its newest huge-account share's when later (resurfaced.ts). */
+  const atOf = (row: RisingRow): number => forYouTime(ownAtOf(row), shares.get(row.item_id));
+  /* On For You by a share alone (its own time outside the window): For You's, never Popular's. */
+  const sharedOnly = new Set(candidates.filter((row) => shares.has(row.item_id) && ownAtOf(row) < sinceMs).map((row) => row.item_id));
   /* Whether each loaded post passes now; a member that no longer does is still projected for its
      card (feed-members.ts), and is never in the frame. Only posts inside the window are given a
      reason: a member refreshed from outside it did not leave the frame for a reason. */
   const passing = new Set<string>();
   /* Passed only through the safety net: For You's, never Popular's. */
   const netOnly = new Set<string>();
+  /* Passed only through the viral exception: For You's, never Popular's, and not held to the junk bar. */
+  const viralOnly = new Set<string>();
   /* Passed only by the late route's near-the-bar yes (late-no-coin.ts `lateAnswerPolicy`): that route's alone. */
   const nearOnly = new Set<string>();
   const rows = candidates.filter((row) => {
@@ -928,7 +1095,7 @@ export async function buildRising(
     const own = postRoute(row, policyForAnswer(row.judge_id, answers), signal);
     const inWindow = atOf(row) >= sinceMs || coinFirst.records.has(row.item_id) || late.has(row.item_id) || running.has(row.item_id);
     const near = own.route === null && late.has(row.item_id) ? postRoute(row, lateAnswerPolicy(policyForAnswer(row.judge_id, answers), policy), signal) : null;
-    const nearYes = near !== null && near.route !== null && near.route !== 'net';
+    const nearYes = near !== null && near.route !== null && near.route !== 'net' && near.route !== 'viral';
     if (nearYes && inWindow) nearOnly.add(row.item_id);
     const { why, route } = nearYes && near !== null ? near : own;
     if (why !== 'passes' && inWindow) whyNot.set(row.item_id, why);
@@ -936,6 +1103,7 @@ export async function buildRising(
     if (why !== 'passes' && held !== null && inWindow) heldBy.set(row.item_id, held);
     if (why === 'passes' && inWindow) passing.add(row.item_id);
     if (route === 'net' && inWindow) netOnly.add(row.item_id);
+    if (route === 'viral' && inWindow) viralOnly.add(row.item_id);
     return passing.has(row.item_id) || membership?.all.has(row.item_id) === true || running.has(row.item_id);
   });
   /* A refreshed member's readings start before the window: read from its own time. */
@@ -947,10 +1115,14 @@ export async function buildRising(
   /* ★ THE OWNER'S COIN LABELS, LIVE: every coin call (the owner's own coin, the coins called wrong,
      "No coin is from this") and the coin the owner confirmed for each post's story. */
   const rowIds = rows.map((row) => row.item_id);
-  const calls = await loadCoinCalls(db, null);
+  const calls = await loadCoinCalls(db, null, nowMs);
   const stories = await loadStoryCoins(db, rowIds, calls, policy);
   const checks = coinChecks(rowIds, calls, stories);
-  const searched = new Map([...(await loadPostLookups(db, rowIds))].map(([id, l]) => [id, lookupWithoutWrong(l, checks.get(id))] as const));
+  const searched0 = new Map([...(await loadPostLookups(db, rowIds))].map(([id, l]) => [id, lookupWithoutWrong(l, checks.get(id))] as const));
+  /* ★ AND THE JUDGE'S "NO" (Policy.oneCoin.postCheck, store 0151): a coin the name search found that the
+     judge, shown both sides' words and pictures, called about something else is off the list before it is
+     counted, so "See N coins" and its N stay the same coins. */
+  const searched = policy.oneCoin.postCheck.on ? await withoutRefusedCoins(db, searched0) : searched0;
   const weighed = await withMatches(db, rows, searched, coinsByStory, nowMs, sparkWindowMs, policy, calls, stories, checks);
   /* ★ THE COIN THAT BROUGHT THE POST IN, ON ITS LIST (`withVouchingCoin`), after the weighing so it is listed and never proven. */
   const lookups = new Map(weighed);
@@ -958,6 +1130,12 @@ export async function buildRising(
     if (!coinVouchesFor(facts, policy) || facts.firstCoinAddress === null || facts.firstCoinAddress === undefined) continue;
     const listed = withVouchingCoin(lookups.get(id), facts.firstCoinAddress, checks.get(id));
     if (listed !== undefined) lookups.set(id, listed);
+  }
+  /* ★ A COPY THAT NEVER TOOK OFF IS OFF THE LIST (dead-copies.ts, Policy.oneCoin.deadCopies): after the
+     weighing, which supplies each coin's picture verdict, and before anything counts the list. */
+  if (policy.oneCoin.deadCopies.on) {
+    const trimmed = withoutDeadCopies(lookups, await loadCopyFacts(db, copyCandidates(lookups), nowMs), nowMs, policy.oneCoin.deadCopies);
+    for (const [id, l] of trimmed) lookups.set(id, l);
   }
   const older = await loadRunningOlder(db, rows.map((row) => row.item_id));
   /* The posts these quote (quoted.ts): the card draws each inside it. */
@@ -969,8 +1147,11 @@ export async function buildRising(
   const picks: ReadonlyMap<string, CardPick> = live ? withCarried(await loadPostPicks(db, rowIds), promoted.byOriginal, rowIds) : new Map();
   /* ★ THE PROMOTIONS (promotions.ts): a post only pointing at another account's bigger post is on neither feed, by any route. */
   const promotions = promotionOn(policy) ? await loadPromotions(db, rowIds, ownReachOf) : new Map();
-  const pickedFacts = live ? await loadCoinFactsByAddress(db, [...new Set([...picks.values()].flatMap((p) => (p.outcome === 'picked' && p.address !== null ? [p.address] : [])))]) : new Map();
+  /* ★ And the race's coins (PvP, the owner 2026-10-31): the card lists each with its cap, so each is projected too. */
+  const pickedFacts = live ? await loadCoinFactsByAddress(db, [...new Set([...picks.values()].flatMap((p) => (p.outcome === 'picked' && p.address !== null ? [p.address, ...(p.racing ?? [])] : [])))]) : new Map();
   const pickOptions = { nowMs, sparkWindowMs, marketFreshnessMs: policy.market.readingFreshnessMs, feedFreshnessMs: policy.assets.feedFreshnessMs };
+  /* ★ AN OLDER COIN THE POST'S OWN COINS NAME, STILL TRADING (older-trading.ts, Policy.oneCoin.olderTrading). */
+  const olderTrading = live ? await loadOlderTrading(db, rows.map((row) => ({ itemId: row.item_id, postedAtMs: toMs(row.posted_at) })), policy, pickOptions) : new Map();
   /* ★ THE OWNER'S "SEE N COINS" COUNTS ONLY COINS MADE AFTER THE POST (the owner, 2026-10-24: the
      count said 5 and the list, which leaves out older same-name coins — mobile shared/coins-made.ts —
      was empty). Launched no earlier than COIN_LEAD_MS before the post; a coin of unknown launch is
@@ -984,6 +1165,15 @@ export async function buildRising(
       return at !== undefined && at >= posted - COIN_LEAD_MS;
     }).length;
   };
+  /* ★ The huge account's share on the card (resurfaced.ts): a fact, and the reason an older post is here. */
+  const withShared = (row: RisingRow, post: WireRisingPost): WireRisingPost => {
+    const share = shares.get(row.item_id);
+    const sharedBy = share === undefined ? null : projectShare(share);
+    if (sharedBy === null) return post;
+    const out: WireRisingPost = { ...post, sharedBy };
+    assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
+    return out;
+  };
   const withPick = (row: RisingRow, post: WireRisingPost, lookup: PostLookup | null): WireRisingPost => {
     if (!live) return post;
     const check = checks.get(row.item_id);
@@ -991,8 +1181,19 @@ export async function buildRising(
     if (check?.none === true || owners) return post;
     const pick = picks.get(row.item_id);
     const f = pick?.address === null || pick?.address === undefined ? undefined : pickedFacts.get(pick.address);
-    const listed = lookup !== null && 'coins' in lookup ? { count: madeAfter(row, lookup.coins), more: false } : { count: 0, more: false };
-    const coins = liveCoinLine(post.coins, pick, f === undefined ? null : projectCoin(f, pickOptions), listed, check?.wrong ?? new Set());
+    const trading = olderTrading.get(row.item_id);
+    const tradingLine = trading === undefined ? null : olderTradingLine(trading, pick, f === undefined ? null : projectCoin(f, pickOptions), check?.wrong ?? new Set(), POST_COINS_SHOWN);
+    if (tradingLine !== null) {
+      const out: WireRisingPost = { ...post, coins: tradingLine, storyId: null };
+      assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
+      return out;
+    }
+    const listed = lookup !== null && 'coins' in lookup ? { count: Math.min(madeAfter(row, lookup.coins), POST_COINS_SHOWN), more: false } : { count: 0, more: false };
+    const racers = (pick?.racing ?? []).flatMap((a) => {
+      const rf = pickedFacts.get(a);
+      return rf === undefined ? [] : [projectCoin(rf, pickOptions)];
+    });
+    const coins = liveCoinLine(post.coins, pick, f === undefined ? null : projectCoin(f, pickOptions), listed, check?.wrong ?? new Set(), racers);
     const out: WireRisingPost = { ...post, coins, storyId: coins === post.coins ? post.storyId : null };
     assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
     return out;
@@ -1030,35 +1231,55 @@ export async function buildRising(
     const byCoin = coinFirst.records.has(row.item_id) && coinFirstLets({
       itemId: row.item_id,
       postedAtMs: postedAt,
-      judgedYes: passing.has(row.item_id) && !netOnly.has(row.item_id) && !nearOnly.has(row.item_id),
+      judgedYes: passing.has(row.item_id) && !netOnly.has(row.item_id) && !viralOnly.has(row.item_id) && !nearOnly.has(row.item_id),
       pick: pick === undefined ? null : { outcome: pick.outcome, address: pick.address },
       member,
       ownerNone: check?.none === true,
       wrong: check?.wrong ?? new Set(),
     }, coinFirst, nowMs, policy);
-    const byViews = !underBar && (clearsReachBar('fyp', barViews, postedAt, fypBar, scale) || coinVouchesFor(vouch.get(row.item_id), policy));
-    /* ★ THE LATE ROUTE: the judge's own yes, the views bar, and no coin on the card or in the owner's word. */
+    /* ★ FOUND ONLY BY A COIN'S LINK, IT MUST HAVE BEEN SEEN (`rising.coinListNeedsReach`, the owner
+       2026-10-27: "unless the post gotten from coinlist has viral post origin do not add it to fyp").
+       Such a post — the original the coin-first walk reached, or a launcher's post that points at
+       nothing — joins For You only once its own views clear For You's bar: no route stands in for
+       them, the coin's vouch and a running coin included. Found by any other lane too, the routes
+       decide as before. */
+    /* A post a key account shared (the Dandy route below) is loaded by id with no lane too: the share stands in for its views. */
+    const storedReach = row.stored_reach === null || row.stored_reach === undefined ? null : Number(row.stored_reach);
+    const seen = clearsReachBar('fyp', barViews, postedAt, fypBar, scale) || (storedReach !== null && Number.isFinite(storedReach) && storedReach >= policy.rising.fypMinReach * scale);
+    /* ★ A POINTER NEVER JOINS (the owner, 2026-10-28: "if post quotes or mentions the link the viral narrative
+       was from push that link to fyp not the promotion post"). A post the coin-first walk recorded only as a
+       pointer is the launcher's promotion; the original it points at is the route's, and no route — views,
+       the coin's vouch, a running coin — puts the pointer on For You. */
+    const coinListHeld = row.pointer_only === true || (!shares.has(row.item_id) && coinListHolds(row, seen, policy));
+    const byViews = !coinListHeld && !underBar && (clearsReachBar('fyp', barViews, postedAt, fypBar, scale) || coinVouchesFor(vouch.get(row.item_id), policy));
+    /* ★ THE LATE ROUTE: the judge's own yes, the views bar, and no coin picked on the card (the owner naming one never blocks it). */
     const byLate = lateLets({
       itemId: row.item_id,
-      judgedYes: passing.has(row.item_id) && !netOnly.has(row.item_id),
+      judgedYes: passing.has(row.item_id) && !netOnly.has(row.item_id) && !viralOnly.has(row.item_id),
       byViews,
       picked: pick?.outcome === 'picked',
-      ownerCoin: calls.get(row.item_id)?.own !== null && calls.get(row.item_id)?.own !== undefined,
     }, late);
+    /* ★ A KEY ACCOUNT'S SHARE (Policy.judge.resurface.keyAccounts, the owner 2026-10-26, Dandy): the
+       judge's own yes with the share in view stands in for the views — a repost by @solana of a post
+       minutes old is the moment, long before its own views can clear the bar. */
+    const share = shares.get(row.item_id);
+    const byKeyShare = share !== undefined && share.handle !== null && policy.judge.resurface.keyAccountsOn && KEY_ACCOUNTS.includes(share.handle.toLowerCase())
+      && passing.has(row.item_id) && !netOnly.has(row.item_id) && !viralOnly.has(row.item_id) && !nearOnly.has(row.item_id);
     /* ★ THE RUNNING PICK: the post's coin is trading now, the judge said yes once, the owner did not say no. */
     const byRunning = runningLets(running.get(row.item_id), { ownerNotMeme: row.owner_call === 'not', ownerNone: check?.none === true, wrong: check?.wrong ?? new Set() }, nowMs, policy);
     return {
       passes: passing.has(row.item_id),
-      byCoin,
-      byLate,
-      byRunning,
+      byCoin: byCoin && !coinListHeld,
+      byKeyShare: byKeyShare && !coinListHeld,
+      byLate: byLate && !coinListHeld,
+      byRunning: byRunning && !coinListHeld,
       /* Loaded by the running route alone, no lane credited it: For You's, never Popular's. */
       runningOnly: running.has(row.item_id) && row.credited === false,
       /* Loaded by the late route alone: For You's, never Popular's. */
       lateOnly: late.has(row.item_id) && (row.credited === false || atOf(row) < sinceMs),
       score,
       underBar,
-      post: withPick(row, projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
+      post: withShared(row, withPick(row, projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
         views: views.map((v) => ({ atMs: v.atMs, value: v.reach })),
         counts: readings.map((x) => ({ atMs: x.atMs, value: x.rate.kind === 'measured' ? x.rate.level : firstCount(x) })),
         perMinute: (() => {
@@ -1066,14 +1287,14 @@ export async function buildRising(
           return g === null ? null : Math.round(g);
         })(),
         tickersInReplies: crypto.get(row.item_id)?.othersTickers ?? null,
-      }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup),
+      }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup)),
       sameName: postCoins(row.story_id === null ? undefined : coinsByStory.get(row.story_id), lookup, checks.get(row.item_id) ?? null).sameName,
-      at: postedAt ?? toMs(row.first_seen_at) ?? 0,
-      fyp: byViews || byCoin || byRunning,
+      at: atOf(row),
+      fyp: !coinListHeld && (byViews || byCoin || byRunning || byKeyShare),
       byViews,
       /* Six hours, unless still climbing fast (fyp-freshness.ts), with `rising.fypMaxAgeOn`. For
          You only: Popular keeps old posts. Ageing out is not a rejection, so it records no reason. */
-      fresh: !policy.rising.fypMaxAgeOn || freshForYou(views, postedAt ?? toMs(row.first_seen_at) ?? 0, nowMs, policy, scale),
+      fresh: !policy.rising.fypMaxAgeOn || freshForYou(views, atOf(row), nowMs, policy, scale),
       /* ★ The six hours only stop a post JOINING For You late (the owner, 2026-10-14): a post already
          on it (feed-members.ts) stays while it is inside the window and passes. */
       member,
@@ -1100,17 +1321,20 @@ export async function buildRising(
   /* ★ FOR YOU'S JUNK BAR (junk-bar.ts, `rising.junkBar`): of the posts about to JOIN For You, the ones
      the junk fit puts over its own held-out bar stay off. A member is never re-asked. Ageing out and
      this bar only stop a post joining, so neither records a reason. */
-  const junk = await overJunkBar(db, posts.filter((p) => p.passes && p.fyp && (p.fresh || p.byLate) && !p.member && !p.byCoin && !p.byRunning).map((p) => p.post.id), policy);
+  /* A viral-exception post is not asked: the junk fit learned the judge's "no"s, and the viral answers are the evidence against it. */
+  const junk = await overJunkBar(db, posts.filter((p) => p.passes && p.fyp && (p.fresh || p.byLate) && !p.member && !p.byCoin && !p.byRunning && !viralOnly.has(p.post.id)).map((p) => p.post.id), policy);
   /* By the views and the other gates, or by the coin-first route, which none of the six hours and the junk bar hold;
      or by the late route, which the six hours do not hold and the junk bar does. */
   const byGates = (p: (typeof posts)[number]): boolean => !nearOnly.has(p.post.id) && p.byViews && (p.member || (p.fresh && !junk.has(p.post.id)));
   const byLateRoute = (p: (typeof posts)[number]): boolean => p.byLate && (p.member || !junk.has(p.post.id));
-  const fypAll = posts.filter((p) => (p.passes && (byGates(p) || p.byCoin || byLateRoute(p))) || p.byRunning).sort((a, b) => forYouOrder({ at: a.at, id: a.post.id }, { at: b.at, id: b.post.id }));
+  /* By a key account's share: the six hours count from the share, and the junk bar holds. */
+  const byKeyShareRoute = (p: (typeof posts)[number]): boolean => p.byKeyShare && (p.member || (p.fresh && !junk.has(p.post.id)));
+  const fypAll = posts.filter((p) => (p.passes && (byGates(p) || p.byCoin || byLateRoute(p) || byKeyShareRoute(p))) || p.byRunning).sort((a, b) => forYouOrder({ at: a.at, id: a.post.id }, { at: b.at, id: b.post.id }));
   const coinFirstAlone = new Set(posts.filter((p) => p.passes && p.byCoin && !p.member && !byGates(p)).map((p) => p.post.id));
   /* ★ No one topic and no one account fills For You (variety.ts): only who is on it changes, never the order. */
   const fyp = await varied(db, fypAll, rows, policy);
   const views = (p: WireRisingPost): number | null => p.reach.v;
-  const popular = posts.filter((p) => p.passes && p.popular && !netOnly.has(p.post.id) && !nearOnly.has(p.post.id) && !p.lateOnly && !p.runningOnly).sort((a, b) => {
+  const popular = posts.filter((p) => p.passes && p.popular && !netOnly.has(p.post.id) && !viralOnly.has(p.post.id) && !sharedOnly.has(p.post.id) && !nearOnly.has(p.post.id) && !p.lateOnly && !p.runningOnly).sort((a, b) => {
     const va = views(a.post);
     const vb = views(b.post);
     if (va === null || vb === null) return va === null ? (vb === null ? b.at - a.at : 1) : -1;
@@ -1334,7 +1558,7 @@ export const kindDetail = (kind: HeldKind | undefined): string | null => (kind =
  * whose same-name list this frame must not rewrite. Nothing changed: the frame as built.
  */
 export async function withNewerCards(db: Db, frame: RisingFrame, began: QuickCursor, nowMs: Millis, policy = DEFAULT_POLICY): Promise<{ readonly frame: RisingFrame; readonly deferred: readonly string[] }> {
-  const changed = new Set(await changedPosts(db, began));
+  const changed = new Set(await changedPosts(db, began, forYouBarCheck(policy), policy.rising.quickFrame.pickChange));
   if (changed.size === 0) return { frame, deferred: [] };
   const committed = (await db.query<{ payload: WireRisingPost }>(
     `select payload from public.rising_row where feed_id = 'fyp' and item_id = any($1::text[]) order by position`,

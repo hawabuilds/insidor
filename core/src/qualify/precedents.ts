@@ -38,6 +38,8 @@ export interface LabelledVector {
   /** The picture embedded with the words, when there was one: a test tells a post from its own label by it. */
   readonly picture?: string | null;
   readonly values: ArrayLike<number>;
+  /** Where the label came from (internal.label_embedding.label_kind): 'missed', 'tap', 'gold', 'coined', 'labels'. */
+  readonly kind?: string;
 }
 
 /**
@@ -87,14 +89,32 @@ export function ownSourceFirst<T>(sorted: readonly T[], k: number, reserve: numb
  * The `k` labelled posts closest to `v`, closest first; never the post itself. With `own`, up to
  * `own.reserve` of them are the closest from the source `own.source`, first (`ownSourceFirst`).
  */
-export function nearestLabelled(v: ArrayLike<number>, labels: readonly LabelledVector[], k: number, isSelf: (l: LabelledVector) => boolean, own?: { readonly source: string; readonly reserve: number }): readonly Neighbour[] {
+export function nearestLabelled(
+  v: ArrayLike<number>,
+  labels: readonly LabelledVector[],
+  k: number,
+  isSelf: (l: LabelledVector) => boolean,
+  own?: { readonly source: string; readonly reserve: number },
+  owner?: { readonly reserve: number; readonly within: number },
+): readonly Neighbour[] {
   if (k <= 0) return [];
   const sorted = labels
     .filter((l) => !isSelf(l))
     .map((label) => ({ label, similarity: dot(v, label.values) }))
     .sort((a, b) => b.similarity - a.similarity || (a.label.itemId < b.label.itemId ? -1 : 1));
-  return own === undefined ? sorted.slice(0, k) : ownSourceFirst(sorted, k, own.reserve, (n) => sourceOfItemId(n.label.itemId) === own.source);
+  /* ★ THE OWNER'S OWN MEMES FIRST (the owner, 2026-10-31: "learn from the missed posts so we never miss
+     posts like them again"). Up to `owner.reserve` of the closest posts he pasted as missed or called a
+     meme, from among the `owner.within` closest of all, go first — so a judge sent fewer examples still
+     sees his look-alike, and an unrelated one is never forced in. Reserve 0 is the order as before. */
+  const firsts = owner === undefined || owner.reserve <= 0 ? [] : sorted.slice(0, owner.within).filter((n) => ownerMeme(n.label)).slice(0, Math.min(owner.reserve, k));
+  const taken = new Set(firsts);
+  const rest = firsts.length === 0 ? sorted : sorted.filter((n) => !taken.has(n));
+  const tail = own === undefined ? rest.slice(0, k - firsts.length) : ownSourceFirst(rest, k - firsts.length, own.reserve, (n) => sourceOfItemId(n.label.itemId) === own.source);
+  return [...firsts, ...tail];
 }
+
+/** A label the owner made himself saying "this is a meme": a post he pasted as missed, or his Meme tap. */
+export const ownerMeme = (l: LabelledVector): boolean => l.kind === 'missed' || (l.kind === 'tap' && l.label === 'meme');
 
 /**
  * How many closest labels to find for a post: the most either feed judge reads (Policy.judge.
@@ -114,8 +134,23 @@ export function closestNot(v: ArrayLike<number>, labels: readonly LabelledVector
   return best;
 }
 
-/** Held as NOT_MEME_MATCH: at or over the bar. No similarity (no vector, no "not" label) holds nothing. */
-export const heldAsNotMeme = (similarity: number | null, p: Policy): boolean => similarity !== null && similarity >= p.judge.precedents.holdNotSimilarity;
+/**
+ * Held as NOT_MEME_MATCH: at or over the bar. No similarity (no vector, no "not" label) holds nothing.
+ *
+ * ★ A POST WITH NO WORDS (`words` false) is held only at `holdNotSimilarityNoWords` (the owner,
+ * 2026-10-26): its vector is its picture alone, so "close" meant "another cute animal photo" — two
+ * @twaniimals posts (311k and 436k views, judged yes 0.85) were held at 0.891 and 0.924 beside a
+ * labelled animal post. Without words only a near-identical picture says it is the post the owner
+ * turned down. Unknown (`words` absent) is held at the ordinary bar, as before.
+ */
+export const heldAsNotMeme = (similarity: number | null, p: Policy, words?: boolean): boolean =>
+  similarity !== null && similarity >= (words === false ? p.judge.precedents.holdNotSimilarityNoWords : p.judge.precedents.holdNotSimilarity);
+
+/** Whether a post's texts hold any words once links, @handles, #tags, $tickers, digits and emoji are taken out. */
+export function hasWords(texts: readonly string[]): boolean {
+  const left = texts.join(' ').replace(/https?:\/\/\S+/gu, ' ').replace(/[@#$][\p{L}\p{N}_]+/gu, ' ');
+  return (left.match(/\p{L}/gu) ?? []).length >= 2;
+}
 
 /** The neighbours as the judge is shown them: words trimmed to Policy.judge.precedents.maxChars. */
 export function precedentsFor(neighbours: readonly Neighbour[], p: Policy): readonly JudgePrecedent[] {

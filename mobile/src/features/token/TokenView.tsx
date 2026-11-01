@@ -35,6 +35,9 @@
  * tagged "Stock"), the venue chip the pool's dex when that says something new, and "Liq" the pool's
  * depth. A SOL-paired coin on the launchpad looks as it did. See pair-view.ts.
  *
+ * ★ A PVP LINE UNDER THE ODDS LINE (PvpLine.tsx, the owner 2026-10-31): only while another coin made for
+ * the same post is ahead of this one; it opens the post.
+ *
  * What breaks if changed carelessly: liquidity is the chart's pool's when read, else the coin's own
  * read, else the market profile's; an absent one is a dash with its reason, and only once the
  * profile has answered.
@@ -42,7 +45,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import { fetchCoinAbout, fetchCoinMarket, fetchStory, type CoinAbout, type CoinMarket, type MarketTimeframe, type Story } from '../../shared/api/index.ts';
+import { fetchCoinAbout, fetchCoinMarket, fetchCoinOdds, fetchStory, type CoinAbout, type CoinMarket, type CoinOdds, type MarketTimeframe, type Story } from '../../shared/api/index.ts';
 import { LIVE_POLL_MS, noteMarket } from '../../shared/coin-cap.ts';
 import type { Measured } from '../../shared/format/measure.ts';
 import { useLoad, useNow } from '../../shared/hooks.ts';
@@ -54,9 +57,12 @@ import { BackIcon, CheckIcon, CopyIcon, ExternalIcon } from '../../shared/ui/ico
 import { useCopied } from '../../shared/useCopied.ts';
 import { Comments } from '../comments/Comments.tsx';
 import { TradeBar } from '../trade/TradeBar.tsx';
-import { defaultTimeframe } from './chart-data.ts';
+import { defaultView, fetchTimeframe, type ChartView } from './chart-view.ts';
 import { CoinChart } from './CoinChart.tsx';
 import { InfoPanel, latestPrice } from './InfoPanel.tsx';
+import { OddsLine } from './LaunchOdds.tsx';
+import { PvpLine } from './PvpLine.tsx';
+import { useIsOwner } from '../owner/hooks.ts';
 import { SocialRow } from './SocialRow.tsx';
 import { servedCap, type TokenFacts } from './token-facts.ts';
 import { TapeFilterMenu, TradesPanel, tapeFilterFor } from './TradesPanel.tsx';
@@ -68,6 +74,7 @@ import { pairChip, pairFrom, poolLiquidity, shownName, venueChip, type CoinListi
 
 export type { TokenFacts } from './token-facts.ts';
 import styles from './token.module.css';
+import { useLiveMarket } from './live-market.ts';
 import { tickerText } from '../../shared/format/ticker.ts';
 import { goBack } from '../../shared/nav.ts';
 import { useScreenActive } from '../../shared/screen-active.ts';
@@ -114,9 +121,11 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   const toast = useToast();
   const { state: walletState } = useWallet();
   const account = walletState.kind === 'connected' ? walletState.account : null;
-  const [tf, setTf] = useState<MarketTimeframe>(() =>
-    defaultTimeframe({ onCurve: facts.venue === 'curve', launchedAt: facts.launchedAt.known ? facts.launchedAt.at : null, now: Date.now() }),
-  );
+  /* ★ THE VIEW, NOT ONLY A TIMEFRAME (chart-view.ts): All, the coin's whole life, is a young coin's first view. */
+  const launchedAt = facts.launchedAt.known ? facts.launchedAt.at : null;
+  const [view, setView] = useState<ChartView>(() => defaultView({ onCurve: facts.venue === 'curve', launchedAt, now: Date.now() }));
+  const ageMs = launchedAt === null ? null : Date.now() - launchedAt;
+  const tf: MarketTimeframe = fetchTimeframe(view, ageMs);
   const [panel, setPanel] = useState<Panel>('trades');
   const [pickedTape, setTape] = useState<TapeFilter>('all');
   const tape = tapeFilterFor(pickedTape, account);
@@ -129,14 +138,26 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
     const timer = setInterval(reload, MARKET_POLL_MS);
     return () => clearInterval(timer);
   }, [reload, active]);
-  const market: CoinMarket | null = loaded.state === 'ready' ? loaded.value : null;
+  /* ★ NEVER BLANK BETWEEN VIEWS (the owner, 2026-10-27: "took a long time for the intervals to
+     load"): while a new view loads, the last one read stays drawn, and the Trades list with it. */
+  const lastRead = useRef<CoinMarket | null>(null);
+  if (loaded.state === 'ready') lastRead.current = loaded.value;
+  const readMarket: CoinMarket | null = loaded.state === 'ready' ? loaded.value : loaded.state === 'loading' ? lastRead.current : null;
   /* Every read's price goes to the shared store, so every screen showing this coin agrees. */
   useEffect(() => {
-    if (market !== null) noteMarket(facts.address, market, Date.now());
-  }, [market, facts.address]);
+    if (readMarket !== null) noteMarket(facts.address, readMarket, Date.now());
+  }, [readMarket, facts.address]);
+  /* ★ Every trade as it lands, laid over the last read (live-market.ts): the chart's last candle and the Trades list move with each fill. */
+  const market = useLiveMarket(facts.address, readMarket, tf, active);
   /* The links, day numbers, holders, creator and posts: read once when the page opens. */
   const [aboutLoad] = useLoad(`about:${facts.coinId}`, (signal) => fetchCoinAbout(facts.coinId, signal), 'phone');
   const about: CoinAbout | null = aboutLoad.state === 'ready' ? aboutLoad.value : null;
+  /* What happened to launches that opened like this one (LaunchOdds.tsx): read once when the page opens, like the about read.
+     ★ Owner only (the owner 2026-10-31): the odds line and the Info card are still being proven, so
+     everyone else never reads them and sees the page as it was before. */
+  const owner = useIsOwner();
+  const [oddsLoad] = useLoad(`odds:${owner ? facts.coinId : ''}`, (signal) => (owner ? fetchCoinOdds(facts.coinId, signal) : Promise.resolve(null)), 'memory');
+  const odds: CoinOdds | null = owner && oddsLoad.state === 'ready' ? oddsLoad.value : null;
   /* The coin's narrative (coin-narrative.ts): the one the page came from, else the one the read
      service names for the coin, else the most-viewed naming post's. Read once it is known. */
   const narrativeId = story !== null ? null : narrativeIdFor(about);
@@ -205,9 +226,14 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
         </span>
       </div>
 
+      {/* What similar launches did, one line (LaunchOdds.tsx); it opens Info. */}
+      <OddsLine odds={odds} onOpen={() => { setPanel('info'); tabs.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} />
+      {/* ★ Another coin for the same post ahead of this one (PvpLine.tsx): only while true; it opens the post. */}
+      {about !== null ? <PvpLine posts={about.posts} address={facts.address} cap={cap} /> : null}
+
       {venue === 'curve' && progress !== null ? <CurveProgress pct={progress} /> : null}
 
-      <CoinChart market={market} state={loaded.state} tf={tf} onTf={setTf} price={facts.price} change24h={facts.change24h} cap={capWaiting ? 'loading' : cap} liquidity={liquidity} />
+      <CoinChart market={market} state={loaded.state} view={view} onView={setView} ageMs={ageMs} notified={about?.notified ?? null} price={facts.price} change24h={facts.change24h} cap={capWaiting ? 'loading' : cap} liquidity={liquidity} />
 
       {narrative !== null ? <NarrativeCard story={narrative} coinAddress={facts.address} /> : noNarrative && about !== null ? <ViralPost posts={about.posts} /> : null}
 
@@ -231,7 +257,7 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
       <div className={styles['panel']}>
         {panel === 'trades' ? <TradesPanel ticker={ticker} trades={read?.trades != null && read.trades.length > 0 ? read.trades : null} note={tradesNote(loaded.state, market)} account={account} now={now} filter={tape} /> : null}
         {panel === 'comments' ? <Comments subject={`coin:${facts.coinId}`} holdersOf={named.ticker !== null ? tickerText(named.ticker) : 'this coin'} about={ticker} /> : null}
-        {panel === 'info' ? <InfoPanel facts={facts} market={market} about={about} tradable={facts.tradable} now={now} insidor={insidor} pair={pair} /> : null}
+        {panel === 'info' ? <InfoPanel facts={facts} market={market} about={about} odds={odds} tradable={facts.tradable} now={now} insidor={insidor} pair={pair} /> : null}
       </div>
 
       <TradeBar mint={facts.address} ticker={ticker} priceUsd={latestPrice(market) ?? facts.price} subline={pairShown.kind === 'token' && pairShown.stock ? `paired with ${pairShown.ticker}` : named.name} off={offBar} />

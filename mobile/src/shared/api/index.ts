@@ -4,12 +4,13 @@
  */
 
 export type { BoardProvenance, BoardRow, BoardTick, Spark, SparkPoint, Tone } from './wire/board.ts';
-export type { Coin, CoinEvidence, CoinLink, PostCoinLink } from './wire/coin.ts';
+export type { Coin, CoinEvidence, CoinLink, PostCoinLink, RacingCoin } from './wire/coin.ts';
 export type { Candle, CoinMarket, MarketPair, MarketTimeframe, MarketTrade, PairToken } from './wire/market.ts';
 export type { DiscussionPost, Evidence, InWindow, NarrativeStage, NarrativesList, NarrativesPage, PostViews, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
 export type { OlderCoin, PostSortBy, PostSortWindow, PostSpeeds, RisingFeed, RisingFeedId, RisingPage, RisingPost, RisingSorted } from './wire/rising.ts';
 export type { LaunchPreview, LaunchRules, NarrativeListSort } from './client.ts';
 export type { AboutLink, AboutLinkKind, AboutPost, CoinAbout } from './about.ts';
+export type { CoinOdds, MomentOdds, OddsLook, OddsMoment, OddsQualifier, OddsShares, OddsSignal, OddsTone, WalletCell } from './odds.ts';
 export type { PostSheetData, SheetCoin, SheetMedia, ViewReading } from './post-sheet.ts';
 export type { StoryMember, StorySheet } from './story-sheet.ts';
 export type { BuildResult, Holding as TradeHolding, TradeLimits, TradeQuote, TradeVenue } from './wire/trade.ts';
@@ -24,6 +25,7 @@ export {
   ReadError,
   fetchBoard,
   fetchCoinAbout,
+  fetchCoinOdds,
   fetchCoinMarket,
   fetchPostSheet,
   fetchNarratives,

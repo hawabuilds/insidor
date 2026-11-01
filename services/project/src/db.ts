@@ -864,11 +864,17 @@ interface MarketReadingRow {
 /**
  * The LATEST reading for each of these coins, and only the latest.
  *
- * `distinct on (asset_key) … order by asset_key, taken_at desc` walks
- * `market_reading_latest_idx` backwards and stops at the first row per key, so the cost
- * is one seek per coin rather than a scan of every reading a coin has ever had. The
- * index is declared descending for exactly this; an ascending one would make the
- * planner read the whole series and discard all but the last row of each.
+ * One `limit 1` per coin, walking `market_reading_latest_idx` (asset_key, taken_at desc)
+ * from its newest row: one seek per coin rather than a read of every reading a coin has
+ * ever had.
+ *
+ * ★ IT WAS `distinct on (asset_key) … order by asset_key, taken_at desc` (until 1 Nov 2026),
+ * on the belief that it stopped at each coin's first row. Postgres has no skip scan: it read
+ * every reading of every coin through the index and kept the newest. Measured 1 Nov, the
+ * evening For You's full frame took over 30 minutes on a disk-bound database: 62 coins took
+ * 4.8 s that way and 61 ms this way, with identical rows. A coin's readings are unique per
+ * instant (the table's key is chain, address, taken_at), so the newest row is the same row
+ * either way.
  *
  * ★ NOTE WHAT IS NOT IN THE COLUMN LIST. `source_vendor` and `source_endpoint` are
  * columns on this table and are not selected, deliberately: `source_vendor` names who
@@ -892,17 +898,21 @@ async function loadMarketReadings(
   if (assetKeys.length === 0) return byAsset;
 
   const rows = await db.query<MarketReadingRow>(
-    `select distinct on (asset_key)
-            asset_key, taken_at,
-            price_usd, price_absent,
-            market_cap_usd, market_cap_absent, market_cap_basis,
-            liquidity_usd, liquidity_absent,
-            price_change_24h_pct, price_change_24h_absent,
-            volume_1h_usd, buys_1h, sells_1h, last_hour_absent,
-            tradable
-       from public.market_reading
-      where asset_key = any($1::text[])
-      order by asset_key, taken_at desc`,
+    `select m.*
+       from unnest($1::text[]) as k(asset_key)
+       cross join lateral (
+         select asset_key, taken_at,
+                price_usd, price_absent,
+                market_cap_usd, market_cap_absent, market_cap_basis,
+                liquidity_usd, liquidity_absent,
+                price_change_24h_pct, price_change_24h_absent,
+                volume_1h_usd, buys_1h, sells_1h, last_hour_absent,
+                tradable
+           from public.market_reading r
+          where r.asset_key = k.asset_key
+          order by r.taken_at desc
+          limit 1
+       ) m`,
     [assetKeys],
   );
 
@@ -1894,27 +1904,33 @@ export interface PairWindow {
 }
 
 /**
- * The latest reading per asset, as a CTE both statements below share verbatim.
+ * The latest reading of ONE asset `a`, as a lateral subquery both statements below share verbatim.
  *
- * `distinct on (asset_key) … order by asset_key, taken_at desc` walks 0010's
- * `market_reading_latest_idx (asset_key, taken_at desc)` and stops at the first row per
- * key, so the cost is one seek per coin rather than a scan of the series.
+ * Each coin in the window seeks 0010's `market_reading_latest_idx (asset_key, taken_at desc)`
+ * once and takes its first row: the cost is one index probe per coin in the window.
+ *
+ * ★ IT WAS A CTE, `distinct on (asset_key) … order by asset_key, taken_at desc` over the whole
+ * table, and that is NOT one seek per coin: with no filter inside the CTE, Postgres walks every
+ * reading of every coin ever read to keep the first of each. On 2026-10-27 market_reading was
+ * 761 MB, the walk took ~30 s on a disk-bound evening, and both pairs statements hit the service
+ * role's 30 s statement timeout on every run. Lateral, the window bounds the work.
  *
  * ★ IT IS ONE STRING BECAUSE THE TWO STATEMENTS MUST NOT DRIFT. The listing and the counts
  * are two queries over one population, and the sentence on screen — "6 of 192 mints have a
  * market" — is only true while both mean the same thing by "has a market". A second copy of
- * this CTE with `taken_at desc` fixed in one place and not the other would make the ratio
+ * this subquery with `taken_at desc` fixed in one place and not the other would make the ratio
  * quietly wrong rather than loudly broken.
  */
-const LATEST_READING_CTE = `with latest as (
-       select distinct on (r.asset_key)
-              r.asset_key, r.taken_at,
+const LATEST_READING = `lateral (
+       select r.taken_at,
               r.price_usd, r.price_absent,
               r.market_cap_usd, r.market_cap_absent, r.market_cap_basis,
               r.liquidity_usd, r.liquidity_absent
          from public.market_reading r
-        order by r.asset_key, r.taken_at desc
-     )`;
+        where r.asset_key = a.asset_key
+        order by r.taken_at desc
+        limit 1
+     ) l`;
 
 /**
  * The mints that reached a market, newest MINT first.
@@ -1960,8 +1976,7 @@ const LATEST_READING_CTE = `with latest as (
  */
 async function loadPairs(db: Db, window: PairWindow): Promise<readonly PairRow[]> {
   return db.query<PairRow>(
-    `${LATEST_READING_CTE}
-     select a.asset_key,
+    `select a.asset_key,
             a.address,
             a.venue_id,
             left(a.symbol, $3::int) as symbol,
@@ -1974,7 +1989,7 @@ async function loadPairs(db: Db, window: PairWindow): Promise<readonly PairRow[]
             l.market_cap_usd, l.market_cap_absent, l.market_cap_basis,
             l.liquidity_usd, l.liquidity_absent
        from public.asset a
-       join latest l on l.asset_key = a.asset_key
+       join ${LATEST_READING} on true
       where a.minted_at is not null
         and a.minted_at_conf <> 'unknown'
         and a.minted_at >= to_timestamp($1::double precision / 1000.0)
@@ -2027,14 +2042,13 @@ export async function loadPairFacts(db: Db, window: PairWindow): Promise<readonl
  */
 export async function loadPairCounts(db: Db, window: PairWindow): Promise<PairCounts> {
   const rows = await db.query<{ minted: string; with_market: string; without_market: string }>(
-    `${LATEST_READING_CTE}
-     select count(*)::text as minted,
+    `select count(*)::text as minted,
             count(*) filter (where l.taken_at is not null and l.price_absent is null)::text
               as with_market,
             (count(*) - count(*) filter (where l.taken_at is not null and l.price_absent is null))::text
               as without_market
        from public.asset a
-       left join latest l on l.asset_key = a.asset_key
+       left join ${LATEST_READING} on true
       where a.minted_at is not null
         and a.minted_at_conf <> 'unknown'
         and a.minted_at >= to_timestamp($1::double precision / 1000.0)

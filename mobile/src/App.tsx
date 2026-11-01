@@ -60,9 +60,12 @@ import { ComingSoonProvider } from './shared/ui/ComingSoon.tsx';
 import { ScreenActive, ShownEntry } from './shared/screen-active.ts';
 import { preloadWhenQuiet } from './shared/preload.ts';
 import { later } from './shared/ui/later.ts';
+import { EdgeBack } from './shared/ui/EdgeBack.tsx';
+import { noteShown, pageWrapper, tabWrapper } from './shared/under-page.ts';
 import { TabBar } from './shared/ui/TabBar.tsx';
 import { deviceOf, noteTap, startTapSending } from './shared/tap-log.ts';
 import { LateFlex } from './features/trade/late-flex.tsx';
+import { scroller, scrollTopNow, scrollToY } from './shared/scroller.ts';
 
 /*
  * ★ For You and Narratives come with the app; every other screen is its own chunk, fetched ahead
@@ -127,7 +130,7 @@ function KeptTabs({ shown, entry, ...props }: ScreenProps & { shown: KeptTab | n
   return (
     <>
       {KEPT_TABS.filter((t) => opened.includes(t)).map((t) => (
-        <div key={t} style={{ display: t === shown ? 'contents' : 'none' }}>
+        <div key={t} data-kept={tabWrapper(t)} style={{ display: t === shown ? 'contents' : 'none' }}>
           <ScreenActive.Provider value={t === shown}>
             <ShownEntry.Provider value={t === shown ? entry : null}>
               <Suspense fallback={null}>
@@ -156,7 +159,7 @@ function KeptPages({ place, page, ...props }: ScreenProps & { place: Place; page
       {next.map((p) => {
         const on = page && p.id === place.id;
         return (
-          <div key={p.id} style={{ display: on ? 'contents' : 'none' }}>
+          <div key={p.id} data-kept={pageWrapper(p.id)} style={{ display: on ? 'contents' : 'none' }}>
             <ScreenActive.Provider value={on}>
               <ShownEntry.Provider value={on ? p.id : null}>
                 <Suspense fallback={null}>
@@ -184,18 +187,20 @@ function useScrollPerEntry(place: Place, shown: KeptTab | null): void {
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     const onScroll = (e: Event) => {
       const t = e.target;
-      if (t instanceof Element && t !== document.documentElement && t !== document.body) noteInner(t);
-      else noteWindow(window.scrollY);
+      /* The column (shared/scroller.ts) is the page's own scroll; anything else is an inner scroller. */
+      const column = scroller();
+      if (t instanceof Element && t !== document.documentElement && t !== document.body && t !== column) noteInner(t);
+      else noteWindow(scrollTopNow());
     };
     document.addEventListener('scroll', onScroll, { passive: true, capture: true });
     return () => document.removeEventListener('scroll', onScroll, { capture: true });
   }, []);
   useLayoutEffect(() => {
     const y = showEntry(place.id, shown);
-    window.scrollTo(0, y);
+    scrollToY(y);
     restoreInner();
     /* Only a page too short for its spot yet (still drawing) is tried again; one that got there is left alone. */
-    if (Math.abs(window.scrollY - y) < 1) return;
+    if (Math.abs(scrollTopNow() - y) < 1) return;
     let moved = false;
     const touched = () => {
       moved = true;
@@ -203,7 +208,7 @@ function useScrollPerEntry(place: Place, shown: KeptTab | null): void {
     window.addEventListener('touchstart', touched, { passive: true });
     window.addEventListener('wheel', touched, { passive: true });
     const frame = requestAnimationFrame(() => {
-      if (!moved && Math.abs(window.scrollY - y) >= 1) window.scrollTo(0, y);
+      if (!moved && Math.abs(scrollTopNow() - y) >= 1) scrollToY(y);
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -328,6 +333,8 @@ export function App() {
   /* The other screens' code and the chart library, fetched once the app is quiet. */
   useEffect(() => preloadWhenQuiet(Object.values(SCREENS).map((x) => x.load)), []);
   useScrollPerEntry(place, keptTab);
+  /* What is on screen at each step of history, for the back swipe's page underneath (shared/under-page.ts). */
+  useLayoutEffect(() => noteShown(place.at, keptTab !== null ? tabWrapper(keptTab) : pageWrapper(place.id), place.id), [place.at, place.id, keptTab]);
   const onAlertsSeen = useCallback(() => setUnread(0), []);
   /* After every hook, so the hooks run the same way whichever screen is shown. */
   const gate = gateFor({ configured: SIGN_IN_CONFIGURED, state, entered, access: access.access, signUp: signUp.signUp });
@@ -385,6 +392,8 @@ export function App() {
       </main>
       {route.screen === 'feed' ? <InstallPrompt /> : null}
       <TabBar current={tabOf(route)} />
+      {/* The iPhone back swipe from the left edge, in the home-screen app only (shared/ui/EdgeBack.tsx). */}
+      <EdgeBack />
       <RankUp signedIn={inside} />
       {/* Trador's ask for notifications, after sign-in, when push-ask.ts says this phone can and has not answered. */}
       <PushAsk signedIn={signedIn} />
