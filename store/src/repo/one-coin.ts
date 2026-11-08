@@ -130,6 +130,30 @@ const PROMO_OF = (alias: string): string => `
 const ms = (v: unknown): number | null => (v === null || v === undefined ? null : new Date(v as string).getTime());
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const hex = (v: unknown): string | null => (v === null || v === undefined ? null : fromBits(v as string));
+export interface MarketFact { readonly capUsd: number; readonly peakCapUsd: number; readonly readAtMs: number; readonly liquidityUsd: number | null }
+export interface LastHour { readonly volume1hUsd: number; readonly trades1h: number; readonly capUsd: number | null }
+
+/* One coin's row of each lookup, read the same whether it came alone or in `coinFacts`. */
+const marketFactOf = (r: { cap: unknown; liq: unknown; peak: unknown; at: unknown }): MarketFact => ({ capUsd: Number(r.cap), peakCapUsd: Number(r.peak), readAtMs: new Date(r.at as string).getTime(), liquidityUsd: num(r.liq) });
+const lastHourOf = (r: Record<string, unknown>): LastHour | null => {
+  const v = num(r['v']);
+  const b = num(r['b']);
+  const s = num(r['s']);
+  return v !== null && b !== null && s !== null && Number.isFinite(v + b + s) ? { volume1hUsd: v, trades1h: b + s, capUsd: num(r['cap']) } : null;
+};
+const truthy = (v: string | null): boolean => v !== null && (v === 'true' || v === 't' || (/^[0-9.eE+-]+$/.test(v) && Number(v) > 0));
+const tradeRollupOf = (r: { net: string | null; new_buyers: string | null; last_usd: string | null; last_cap: string | null; peak_minutes: string | null; creator_minutes: string | null; unique_buyers: string | null; peak: string | null; state_cap: string | null; creator_flag: string | null }): TradeRollup => {
+  const peak = [num(r.peak), num(r.peak_minutes)].filter((x): x is number => x !== null);
+  return {
+    uniqueBuyers: num(r.unique_buyers) ?? num(r.new_buyers) ?? 0,
+    netBuy: num(r.net) ?? 0,
+    capUsd: num(r.last_usd),
+    cap: num(r.state_cap) ?? num(r.last_cap),
+    peakCap: peak.length === 0 ? null : Math.max(...peak),
+    creatorSold: truthy(r.creator_flag) || truthy(r.creator_minutes),
+  };
+};
+
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : []);
 
 interface PostRow {
@@ -208,6 +232,11 @@ interface CandidateMirror {
 }
 const toCandidate = (r: CandidateDbRow): CandidateRow => ({ itemId: r.item_id, address: r.address, path: r.path, evidence: r.evidence, launchedAtMs: ms(r.launched_at), foundAtMs: new Date(r.found_at).getTime() });
 
+/** A stored pick's digest: every field `picks` returns, so the same digest is the same answer. */
+const PICK_DIGEST = `md5(coalesce(address, '') || '|' || outcome || '|' || decided_at::text || '|' || evidence::text)`;
+/** Past this many picks held a kind, `picks` starts over (each holds its evidence, ~1–5 KB). */
+const HELD_PICKS_MAX = 20_000;
+
 /** Past this many coins `watched` holds, it starts over: a coin leaves the sweeps when its watch ends. */
 const HELD_WATCH_MAX = 50_000;
 
@@ -227,6 +256,8 @@ export class PgOneCoinRepo {
   readonly #waitingEvidence = new Map<string, { readonly v: string; readonly evidence: Record<string, unknown> }>();
   /** The same for `heldPostPicks`. */
   readonly #heldEvidence = new Map<string, { readonly v: string; readonly evidence: Record<string, unknown> }>();
+  /** `picks`' rows by subject with the digest each was read at: see `picks`. */
+  readonly #heldPicks: Record<PickKind, Map<string, { readonly v: string; readonly pick: StoredPick }>> = { post: new Map(), narrative: new Map() };
   /**
    * `watched`'s last answer by coin. The sweeps ask about the same ~2,500 coins ~11,000 times a day
    * (~1.5 GB a day of database egress when each read sent every watched coin back), and almost every
@@ -498,7 +529,8 @@ export class PgOneCoinRepo {
   }
 
   /** Candidates written or widened: a later tie adds to the evidence, the first `found_at` stays. */
-  async upsertCandidates(rows: readonly CandidateRow[], nowMs: number): Promise<number> {
+  async upsertCandidates(given: readonly CandidateRow[], nowMs: number): Promise<number> {
+    const rows = oneCandidateEach(given);
     if (rows.length === 0) return 0;
     try {
       await this.#db.query(
@@ -726,18 +758,7 @@ export class PgOneCoinRepo {
             and not exists (select 1 from internal.coin_watch w where w.address = a.address and w.unmeasured_from is not null)`,
         [[...addresses]],
       );
-      const truthy = (v: string | null): boolean => v !== null && (v === 'true' || v === 't' || (/^[0-9.eE+-]+$/.test(v) && Number(v) > 0));
-      return new Map(rows.map((r) => {
-        const peak = [num(r.peak), num(r.peak_minutes)].filter((x): x is number => x !== null);
-        return [r.address, {
-          uniqueBuyers: num(r.unique_buyers) ?? num(r.new_buyers) ?? 0,
-          netBuy: num(r.net) ?? 0,
-          capUsd: num(r.last_usd),
-          cap: num(r.state_cap) ?? num(r.last_cap),
-          peakCap: peak.length === 0 ? null : Math.max(...peak),
-          creatorSold: truthy(r.creator_flag) || truthy(r.creator_minutes),
-        }] as const;
-      }));
+      return new Map(rows.map((r) => [r.address, tradeRollupOf(r)] as const));
     } catch (e) {
       if (missingTable(e)) return null;
       throw e;
@@ -778,7 +799,94 @@ export class PgOneCoinRepo {
         where a.address = any($1::text[])`,
       [[...addresses], new Date(sinceMs).toISOString()],
     );
-    return new Map(rows.map((r) => [r.address, { capUsd: Number(r.cap), peakCapUsd: Number(r.peak), readAtMs: new Date(r.at).getTime(), liquidityUsd: num(r.liq) }] as const));
+    return new Map(rows.map((r) => [r.address, marketFactOf(r)] as const));
+  }
+
+  /**
+   * ★ `watched`, `marketFacts`, and optionally `tradeFacts` and `lastHours`, for ONE list of coins, in
+   * ONE statement (2026-11-07). A pass asked the four separately with the same several thousand
+   * addresses, so the list crossed the wire up to four times — ~40% of the runner's database egress.
+   * Each part below is its method's own statement over the list sent once, and each row is read by the
+   * same function, so every answer is the one the four calls give. The parts run one after another in
+   * one statement where the calls ran side by side; copy-tested for time as well as answers. Null
+   * trades: 0112 or 0114 is not applied (the whole statement then falls back to the separate calls).
+   */
+  async coinFacts(addresses: readonly string[], nowMs: number, opts: { readonly marketSinceMs: number; readonly trades: boolean; readonly hoursSinceMs: number | null }): Promise<{
+    readonly watched: ReadonlySet<string>;
+    readonly market: ReadonlyMap<string, MarketFact>;
+    readonly trades: ReadonlyMap<string, TradeRollup> | null;
+    readonly hours: ReadonlyMap<string, LastHour> | null;
+  }> {
+    const asked = [...new Set(addresses)];
+    if (asked.length === 0) return { watched: new Set(), market: new Map(), trades: opts.trades ? new Map() : null, hours: opts.hoursSinceMs === null ? null : new Map() };
+    const held = this.#watchedHeld;
+    let rows: { k: 'w' | 'm' | 't' | 'h'; address: string; d: Record<string, unknown> }[];
+    try {
+      rows = await this.#db.query(
+        `with a as (select * from unnest($1::text[], $2::boolean[]) as a(address, held))
+         select 'w' as k, a.address, jsonb_build_object('ok', w.address is not null) as d
+           from a left join internal.coin_watch w
+             on w.address = a.address and w.since <= $3 and w.measured_from is not null and w.measured_from <= $3 and w.unmeasured_from is null
+          where a.held is distinct from (w.address is not null)
+         union all
+         select 'm', x.address, jsonb_build_object('cap', r.cap, 'liq', r.liq, 'peak', r.peak, 'at', r.at)
+           from public.asset x
+           join lateral (
+             select (array_agg(market_cap_usd order by taken_at desc))[1] as cap, (array_agg(liquidity_usd order by taken_at desc))[1] as liq,
+                    max(market_cap_usd) as peak, max(taken_at) as at
+               from public.market_reading m
+              where m.asset_key = x.asset_key and m.taken_at >= $4 and m.market_cap_usd is not null
+           ) r on r.cap is not null
+          where x.address in (select address from a)
+         union all
+         select 't', a.address, jsonb_build_object('net', mm.net, 'new_buyers', mm.new_buyers, 'last_usd', mm.last_usd, 'last_cap', mm.last_cap,
+                  'peak_minutes', mm.peak_minutes, 'creator_minutes', mm.creator_minutes, 'unique_buyers', s.unique_buyers::text,
+                  'peak', s.peak_mcap_sol::text, 'state_cap', s.last_mcap_sol::text, 'creator_flag', s.creator_sold::text)
+           from a
+           left join lateral (
+             select sum(net_sol)::text as net, sum(new_buyers)::text as new_buyers, max(last_mcap_sol)::text as peak_minutes,
+                    sum(creator_sold_sol)::text as creator_minutes,
+                    (array_agg(last_mcap_usd order by minute desc) filter (where last_mcap_usd is not null))[1]::text as last_usd,
+                    (array_agg(last_mcap_sol order by minute desc) filter (where last_mcap_sol is not null))[1]::text as last_cap,
+                    count(*) as n
+               from internal.coin_trade_minute m where m.address = a.address) mm on true
+           left join internal.coin_trade_state s on s.address = a.address
+          where $5::boolean and (mm.n > 0 or s.address is not null)
+            and not exists (select 1 from internal.coin_watch w where w.address = a.address and w.unmeasured_from is not null)
+         union all
+         select 'h', y.address, jsonb_build_object('v', y.v, 'b', y.b, 's', y.s, 'cap', y.cap)
+           from (select distinct on (x.address) x.address, m.volume_1h_usd as v, m.buys_1h as b, m.sells_1h as s, m.market_cap_usd as cap
+                   from public.asset x join public.market_reading m on m.asset_key = x.asset_key
+                  where $6::timestamptz is not null and x.address in (select address from a) and m.taken_at >= $6::timestamptz
+                  order by x.address, m.taken_at desc) y`,
+        [asked, asked.map((a) => held.get(a) ?? null), new Date(nowMs).toISOString(), new Date(opts.marketSinceMs).toISOString(), opts.trades, opts.hoursSinceMs === null ? null : new Date(opts.hoursSinceMs).toISOString()],
+      );
+    } catch (e) {
+      if (!missingTable(e)) throw e;
+      const [watched, market, trades, hours] = await Promise.all([
+        this.watched(asked, nowMs),
+        this.marketFacts(asked, opts.marketSinceMs),
+        opts.trades ? this.tradeFacts(asked) : Promise.resolve(null),
+        opts.hoursSinceMs === null ? Promise.resolve(null) : this.lastHours(asked, opts.hoursSinceMs),
+      ]);
+      return { watched, market, trades, hours };
+    }
+    const market = new Map<string, MarketFact>();
+    const trades = opts.trades ? new Map<string, TradeRollup>() : null;
+    const hours = opts.hoursSinceMs === null ? null : new Map<string, LastHour>();
+    const watchRows: { address: string; ok: boolean }[] = [];
+    for (const r of rows) {
+      if (r.k === 'w') watchRows.push({ address: r.address, ok: r.d['ok'] === true });
+      else if (r.k === 'm') market.set(r.address, marketFactOf(r.d as never));
+      else if (r.k === 't') trades?.set(r.address, tradeRollupOf(r.d as never));
+      else {
+        const h = lastHourOf(r.d);
+        if (h !== null) hours?.set(r.address, h);
+      }
+    }
+    if (held.size + watchRows.length > HELD_WATCH_MAX) held.clear();
+    for (const r of watchRows) held.set(r.address, r.ok);
+    return { watched: new Set(asked.filter((a) => held.get(a) === true)), market, trades, hours };
   }
 
   /** Each coin's market readings since `sinceMs`, oldest first, with each reading's pool (the replay's fallback). */
@@ -846,16 +954,38 @@ export class PgOneCoinRepo {
     return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at), promo: r.promo }));
   }
 
-  /** The stored picks of these subjects. */
+  /**
+   * The stored picks of these subjects.
+   *
+   * ★ WHOLE ROWS ONLY WHERE THEY CHANGED (2026-11-07). Every pass read every open subject's pick,
+   * evidence and all (~5 GB a day of the database's transfer), to compare with what it decides — and
+   * nearly every row was the one read the pass before. Each row now comes first as a digest of all it
+   * holds; a row held here at that digest is answered from memory, and only the rest are read whole.
+   */
   async picks(kind: PickKind, ids: readonly string[]): Promise<ReadonlyMap<string, StoredPick>> {
     if (ids.length === 0) return new Map();
     const { table, key } = PICK_TABLE[kind];
+    const held = this.#heldPicks[kind];
     try {
-      const rows = await this.#db.query<{ id: string; address: string | null; outcome: StoredPick['outcome']; decided_at: string; evidence: Record<string, unknown> }>(
-        `select ${key} as id, address, outcome, decided_at, evidence from ${table} where ${key} = any($1::text[])`,
+      const digests = await this.#db.query<{ id: string; v: string }>(
+        `select ${key} as id, ${PICK_DIGEST} as v from ${table} where ${key} = any($1::text[])`,
         [[...ids]],
       );
-      return new Map(rows.map((r) => [r.id, { subjectId: r.id, address: r.address, outcome: r.outcome, decidedAtMs: new Date(r.decided_at).getTime(), evidence: r.evidence }] as const));
+      const stale = digests.filter((d) => held.get(d.id)?.v !== d.v).map((d) => d.id);
+      if (stale.length > 0) {
+        const rows = await this.#db.query<{ id: string; v: string; address: string | null; outcome: StoredPick['outcome']; decided_at: string; evidence: Record<string, unknown> }>(
+          `select ${key} as id, ${PICK_DIGEST} as v, address, outcome, decided_at, evidence from ${table} where ${key} = any($1::text[])`,
+          [stale],
+        );
+        if (held.size + rows.length > HELD_PICKS_MAX) held.clear();
+        for (const r of rows) held.set(r.id, { v: r.v, pick: { subjectId: r.id, address: r.address, outcome: r.outcome, decidedAtMs: new Date(r.decided_at).getTime(), evidence: r.evidence } });
+      }
+      /* A row changed again between the two reads is answered as read whole: the digest it came with
+         is the one held, so the next pass reads it again. One gone between them is left out. */
+      return new Map(digests.flatMap((d) => {
+        const h = held.get(d.id);
+        return h === undefined ? [] : [[d.id, h.pick] as const];
+      }));
     } catch (e) {
       if (missingTable(e)) return new Map();
       throw e;
@@ -866,20 +996,58 @@ export class PgOneCoinRepo {
    * Write each subject's pick, and a change row for every subject whose coin changed from what was
    * stored (`previous`). Returns how many coins changed.
    */
-  async writePicks(kind: PickKind, picks: readonly PickWrite[], previous: ReadonlyMap<string, StoredPick>, mode: 'shadow' | 'live', nowMs: number): Promise<number> {
+  async writePicks(kind: PickKind, given: readonly PickWrite[], previous: ReadonlyMap<string, StoredPick>, mode: 'shadow' | 'live', nowMs: number): Promise<number> {
+    const picks = onePickEach(given);
     if (picks.length === 0) return 0;
     const { table, key } = PICK_TABLE[kind];
     const at = new Date(nowMs).toISOString();
+    /* ★ A PICK THE SAME AS THE ONE STORED IS ONLY STAMPED (2026-11-07). Every pass rewrote every
+       subject's pick, evidence and all — ~1 MB a call for the narratives, the runner's largest share of
+       its database egress once the coin-post check was cut — though most were what `previous` already
+       held. Such a pick now sends only its id, to move `updated_at` as the rewrite did (the held sweep
+       selects by it); a pick that differs in any field, or whose stored row was not read, is written
+       whole. The runner is the only writer of these tables, so `previous`, read this pass, is the row. */
+    const unchanged = (p: PickWrite): boolean => {
+      const s = previous.get(p.subjectId);
+      return s !== undefined && s.address === p.address && s.outcome === p.outcome && s.decidedAtMs === p.decidedAtMs && canonical(s.evidence) === canonical(p.evidence);
+    };
+    const whole = picks.filter((p) => !unchanged(p));
+    const stamped = picks.filter(unchanged).map((p) => p.subjectId);
     try {
-      await this.#db.query(
-        `insert into ${table} (${key}, address, outcome, decided_at, evidence, updated_at)
-         select p.id, p.address, p.outcome, p.decided_at, p.evidence, $6
-           from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::jsonb[]) as p(id, address, outcome, decided_at, evidence)
-         on conflict (${key}) do update
-           set address = excluded.address, outcome = excluded.outcome, decided_at = excluded.decided_at,
-               evidence = excluded.evidence, updated_at = excluded.updated_at`,
-        [picks.map((p) => p.subjectId), picks.map((p) => p.address), picks.map((p) => p.outcome), picks.map((p) => new Date(p.decidedAtMs).toISOString()), picks.map((p) => JSON.stringify(p.evidence)), at],
-      );
+      if (whole.length > 0) {
+        /* ★ THE ROWS WRITTEN ARE HELD AS WRITTEN (2026-11-07). Most picks' evidence moves every pass (its
+           standings carry live caps), so the next pass's reads found a new digest and read back the
+           evidence this repo had just sent — ~9 GB a day of the database's transfer. The write returns
+           each row's digests, computed by the database from what it stored, and the row is held at
+           them: the next read finds it current and reads nothing whole. Held as JSON gives it back
+           (a field JSON drops is dropped here too). */
+        const stored = await this.#db.query<{ id: string; v: string; ev: string }>(
+          `insert into ${table} (${key}, address, outcome, decided_at, evidence, updated_at)
+           select p.id, p.address, p.outcome, p.decided_at, p.evidence, $6
+             from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[], $5::jsonb[]) as p(id, address, outcome, decided_at, evidence)
+           on conflict (${key}) do update
+             set address = excluded.address, outcome = excluded.outcome, decided_at = excluded.decided_at,
+                 evidence = excluded.evidence, updated_at = excluded.updated_at
+           returning ${key} as id, ${PICK_DIGEST} as v, md5(evidence::text) as ev`,
+          [whole.map((p) => p.subjectId), whole.map((p) => p.address), whole.map((p) => p.outcome), whole.map((p) => new Date(p.decidedAtMs).toISOString()), whole.map((p) => JSON.stringify(p.evidence)), at],
+        );
+        const written = new Map(whole.map((p) => [p.subjectId, p] as const));
+        const held = this.#heldPicks[kind];
+        if (held.size + stored.length > HELD_PICKS_MAX) held.clear();
+        for (const s of stored) {
+          const p = written.get(s.id);
+          if (p === undefined) continue;
+          const evidence = JSON.parse(JSON.stringify(p.evidence)) as Record<string, unknown>;
+          held.set(s.id, { v: s.v, pick: { subjectId: s.id, address: p.address, outcome: p.outcome, decidedAtMs: p.decidedAtMs, evidence } });
+          if (kind === 'post') {
+            this.#heldEvidence.set(s.id, { v: s.ev, evidence });
+            this.#waitingEvidence.set(s.id, { v: s.ev, evidence });
+          }
+        }
+      }
+      if (stamped.length > 0) {
+        await this.#db.query(`update ${table} set updated_at = $2 where ${key} = any($1::text[])`, [stamped, at]);
+      }
       const changed = picks.filter((p) => (previous.get(p.subjectId)?.address ?? null) !== p.address);
       if (changed.length > 0) {
         await this.#db.query(
@@ -904,7 +1072,7 @@ export class PgOneCoinRepo {
     try {
       /* The evidence only for rows changed since this repo last read them: see `waitingPostPicks`. */
       const rows = await this.#db.query<{ id: string; address: string; decided_at: string; v: string }>(
-        `select item_id as id, address, decided_at, xmin::text as v from internal.post_coin_pick
+        `select item_id as id, address, decided_at, md5(evidence::text) as v from internal.post_coin_pick
           where outcome = 'picked' and address is not null and updated_at >= $1
           order by updated_at desc limit $2`,
         [new Date(sinceMs).toISOString(), limit],
@@ -929,13 +1097,15 @@ export class PgOneCoinRepo {
    * ★ THE EVIDENCE ONLY WHEN THE ROW CHANGED. The sweep runs every pass over the same ~900 posts,
    * and each pick's evidence is about a kilobyte: ~4 GB a day of the database's egress on 29 Oct
    * 2026, nearly all of it the rows the pass before was sent. The selection now returns each row's
-   * version (`xmin`, changed by every write), and the evidence is read only for the rows this repo
-   * does not hold at that version — the runner's one long-lived repo holds them between passes.
+   * evidence digest (`md5(evidence::text)`), and the evidence is read only for the rows this repo does
+   * not hold at that digest — the runner's one long-lived repo holds them between passes. A digest,
+   * not the row version (`xmin`): every pass stamps each pick's `updated_at`, which moves `xmin`
+   * though the evidence is the same, and re-read it all (~7 GB a day, 2026-11-07).
    */
   async waitingPostPicks(sinceMs: number, limit: number, minPeakQuote: number): Promise<readonly StoredPick[]> {
     try {
       const rows = await this.#db.query<{ id: string; decided_at: string; v: string }>(
-        `select p.item_id as id, p.decided_at, p.xmin::text as v from internal.post_coin_pick p
+        `select p.item_id as id, p.decided_at, md5(p.evidence::text) as v from internal.post_coin_pick p
           where p.outcome = 'waiting' and p.decided_at >= $1
             and exists (select 1 from internal.one_coin_candidate oc join internal.coin_trade_state s on s.address = oc.address
                          where oc.item_id = p.item_id and s.peak_mcap_sol >= $3)
@@ -962,7 +1132,7 @@ export class PgOneCoinRepo {
     const stale = rows.filter((r) => held.get(r.id)?.v !== r.v).map((r) => r.id);
     if (stale.length > 0) {
       const fresh = await this.#db.query<{ id: string; v: string; evidence: Record<string, unknown> }>(
-        `select item_id as id, xmin::text as v, evidence from internal.post_coin_pick where item_id = any($1::text[])`,
+        `select item_id as id, md5(evidence::text) as v, evidence from internal.post_coin_pick where item_id = any($1::text[])`,
         [stale],
       );
       for (const f of fresh) held.set(f.id, { v: f.v, evidence: f.evidence });
@@ -985,12 +1155,10 @@ export class PgOneCoinRepo {
         order by a.address, m.taken_at desc`,
       [[...new Set(addresses)], new Date(sinceMs).toISOString()],
     );
-    const out = new Map<string, { volume1hUsd: number; trades1h: number; capUsd: number | null }>();
+    const out = new Map<string, LastHour>();
     for (const r of rows) {
-      const v = num(r.v);
-      const b = num(r.b);
-      const s = num(r.s);
-      if (v !== null && b !== null && s !== null && Number.isFinite(v + b + s)) out.set(r.address, { volume1hUsd: v, trades1h: b + s, capUsd: num(r.cap) });
+      const h = lastHourOf(r);
+      if (h !== null) out.set(r.address, h);
     }
     return out;
   }
@@ -1041,4 +1209,46 @@ export class PgOneCoinRepo {
       throw e;
     }
   }
+}
+
+/**
+ * ★ ONE ROW PER KEY IN ONE STATEMENT (2026-11-05: the pick loop threw "ON CONFLICT DO UPDATE command
+ * cannot affect row a second time" when a batch named the same row twice, and lost the whole pass).
+ * Each keeps what writing the rows one after another would have left in the table, so nothing a
+ * batch without repeats writes is different.
+ *
+ *   candidates (item, coin): the first row is inserted, a later one only replaces its evidence,
+ *     so the first path, launch time and found time stay and the last evidence wins.
+ *   picks (subject): each write replaces the last, so the last pick wins.
+ */
+export function oneCandidateEach(rows: readonly CandidateRow[]): CandidateRow[] {
+  const byKey = new Map<string, CandidateRow>();
+  for (const r of rows) {
+    const k = `${r.itemId}\u0000${r.address}`;
+    const first = byKey.get(k);
+    byKey.set(k, first === undefined ? r : { ...first, evidence: r.evidence });
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * A value as jsonb would store it, as one string: keys sorted at every level, and what JSON drops
+ * (an undefined field) dropped. Two evidences equal here are the same stored row; a difference this
+ * misses only costs a whole write.
+ */
+export function canonical(v: unknown): string {
+  const sort = (x: unknown): unknown =>
+    Array.isArray(x) ? x.map(sort)
+    : x !== null && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, sort((x as Record<string, unknown>)[k])]))
+    : x;
+  return JSON.stringify(sort(JSON.parse(JSON.stringify(v ?? null))));
+}
+
+export function onePickEach(picks: readonly PickWrite[]): PickWrite[] {
+  const byKey = new Map<string, PickWrite>();
+  for (const p of picks) {
+    byKey.delete(p.subjectId);
+    byKey.set(p.subjectId, p);
+  }
+  return [...byKey.values()];
 }

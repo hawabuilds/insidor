@@ -3441,6 +3441,17 @@ export interface IngestPolicy {
    * `internal.source_health` is where the measurement will come from.
    */
   readonly failingAfterFailures: number;
+  /**
+   * ★ A RESKINNED ACCOUNT'S POSTS ARE NOT STORED (core/src/admit/reskin.ts, the owner 2026-11-04:
+   * "larp zoo accounts ... pretending to be an official zoo account"). An account at least
+   * `minAgeMs` old that has made fewer than `maxPostsEver` posts, fewer than `maxPostsPerYear` a
+   * year of its life, and liked fewer than `maxApprovalsGiven` posts was emptied and dressed up: a real
+   * account that old has posted and liked far more. Its posts never reach the feed, a narrative or
+   * an alert. Measured on 300 accounts from the week's feed (2026-11-04): it held one, @ThailandZoo
+   * (made 2008, 30 posts), the same scheme, and @honolulu_zoo (2009, 60 posts, no likes). An account
+   * whose history the source did not give is never held. `on: false` stores every post as before.
+   */
+  readonly reskin: { readonly on: boolean; readonly minAgeMs: number; readonly maxPostsEver: number; readonly maxPostsPerYear: number; readonly maxApprovalsGiven: number };
 }
 
 /* ── RANK ─────────────────────────────────────────────────────────────── */
@@ -4083,6 +4094,38 @@ export interface NotifyPolicy {
   readonly windowMs: number;
   readonly languageDrop: LanguageDropPolicy;
   readonly judgeCost: JudgeCostPolicy;
+  readonly autoBuy: AutoBuyPolicy;
+}
+
+/**
+ * ★ AUTO BUY ON A WATCHED POST (the owner, 2026-11-05; services/notify auto-buy.ts, 0167). A person
+ * sets an amount on a post with no coin yet, and when its coin starts running Insidor buys it from
+ * their wallet, signed by the wallet provider within the limits the person allowed.
+ *
+ *   on          false: no auto buy can be saved and nothing is ever bought.
+ *   ownerOnly   true: only Policy.owner may save one (the owner tests it first).
+ *   mode        'dry': at the moment of buying, the buy is built and simulated and its outcome
+ *               recorded as `dry`, never sent. 'live': it is sent. Starts 'dry'.
+ *   maxSol      the most one buy may be, whatever the sheet sent: the hard cap of the test.
+ *   choices     the sheet's quick amounts (SOL), market caps (dollars), speeds, slippages
+ *               (bps, never above the trade service's own maximum) and how long it stays on.
+ *   speedPriority  the priority fee each speed sends with, in millionths of the chain's smallest
+ *               unit per compute unit.
+ */
+export interface AutoBuyPolicy {
+  readonly on: boolean;
+  readonly ownerOnly: boolean;
+  readonly mode: 'dry' | 'live';
+  readonly maxSol: number;
+  readonly amountChoicesSol: readonly number[];
+  readonly capChoicesUsd: readonly number[];
+  readonly slippageChoicesBps: readonly number[];
+  readonly activeChoicesMs: readonly number[];
+  readonly maxPvpCoins: number;
+  readonly speedPriority: { readonly normal: number; readonly fast: number; readonly turbo: number };
+  /** For the sheet's fee estimate: a buy's compute units (the curve trade sets 250k) and the network's base fee in SOL. */
+  readonly estComputeUnits: number;
+  readonly baseFeeSol: number;
 }
 
 /**
@@ -4537,6 +4580,17 @@ export interface TranslatePolicy {
   readonly englishCodes: readonly string[];
   /** Source language tags that mean no words to translate (media only, tags only, unknown short text). */
   readonly noWordsCodes: readonly string[];
+  /**
+   * ★ A SECOND OPINION FOR AN ECHO (the owner, 2026-11-05: "theres a few posts on fyp that are not
+   * translating"). The translator sometimes answers a post it reads as Spanish, Turkish or French
+   * with the post's own words back; that is stored as "nothing to translate" and never asked again,
+   * so the card shows the original. Such a post is put to this model on the same router, and its
+   * English kept when it gives one. Measured that evening: Nemotron echoed 4 of 6 such posts even
+   * asked alone; Gemma 3 translated all 6, and on 40 posts Nemotron had translated it agreed in
+   * meaning, at $0.0006 for all 40. Only echoed posts reach it; every other post is translated as
+   * before. Null: no second opinion, the echo kept as before policy.v228.
+   */
+  readonly echoModel: string | null;
 }
 
 /**
@@ -4608,6 +4662,19 @@ export interface NarrativePolicy {
    * "keep apart" and the average linkage still hold. Off: as before.
    */
   readonly sameVideo: { readonly on: boolean; readonly maxGapMs: number };
+  /**
+   * ★ ONE DISTINCTIVE NAME (the owner, 2026-11-04: Elon's "Prophetic" over a Tolkien page on Gondor's
+   * fallen kings and the Education Department's Aragorn clip "Get up, patriots", both judged ARAGORN,
+   * never one narrative: a page of text and a film still share no picture and no words). Two good
+   * posts the judge gave the same name (narrative-same.ts `subjectName`: compacted, generic names
+   * out), each at least `minConfidence`, link whatever their words or pictures, within `maxGapMs`
+   * — but only while at most `maxPosts` of the pass's good posts carry that name: a name many posts
+   * carry is a kind of thing (another cat), and joining on it alone is the centroid merge that folded
+   * 89 narratives into one on 16-18 Oct. When both posts have a vector, they must be at least
+   * `minMeaning` alike: a floor against wholly unrelated posts only, as the space cannot confirm a
+   * story told in different forms. The owner's "keep apart" and the average linkage still hold.
+   */
+  readonly rareName: { readonly on: boolean; readonly maxPosts: number; readonly minConfidence: number; readonly maxGapMs: number; readonly minMeaning: number };
   /**
    * A group (or a post) whose posts are on average at least this alike to another group's average
    * vector, and that shares a detail with it — a link between their posts, or a name — is one story
@@ -6171,8 +6238,13 @@ const POLICY_V1: Policy = {
      v220 (2026-10-31, the owner: "see n coins ... the image doesnt match the post") adds `oneCoin.deadCopies`: a
      copy with a different picture that never passed $5K by an hour old is off "See N coins".
      v221 (2026-11-01, the owner: "only ship zero change") adds `group.image.matchOnlyWithVector`: a post
-     with no picture vector is not sent every open story's id, ~15 GB a day less database egress. */
-  version: 'policy.v221',
+     with no picture vector is not sent every open story's id, ~15 GB a day less database egress.
+     v225 (2026-11-04, the owner: larp zoo accounts) adds `ingest.reskin`: an old account emptied and
+     dressed up as someone else has its posts left unstored, so they reach no feed, narrative or alert.
+     v226 (2026-11-05) switches `ingest.reskin` off: a held post was never stored, so the coin-link
+     pass asked X for the same 54 posts ~2,000 times in 80 minutes and the re-read day ran dry.
+     v227 (2026-11-05, the owner: auto buy) adds `notify.autoBuy`: owner-only and dry, nothing sent. */
+  version: 'policy.v230',
 
   admit: {
     maxAgeMin: 240,
@@ -6367,7 +6439,10 @@ const POLICY_V1: Policy = {
       postSpaceNext: null,
       /* Measured 25 Oct (the v180 entry): not read by any decision until the switch copies them. */
       postSpaceNextBars: null,
-      backfill: true,
+      /* Off (the owner, 2026-11-07): the switch to our own model is filled — the last boot's fill wrote
+         nothing of any kind — and it re-asked embed for ~9,200 pictures whose links are dead on every
+         boot. New posts and pictures are embedded as they come; turn on again only to fill a new space. */
+      backfill: false,
       nearIdentical: 0.945,
       likely: 0.86,
       borderline: 0.85,
@@ -6760,6 +6835,9 @@ const POLICY_V1: Policy = {
        we choose to spend money, which is a different quantity entirely. */
     sourceFreshnessMs: 1_800_000,
     failingAfterFailures: 3,
+    /* Two years old, under 200 posts ever and 20 a year, under 100 likes given: on the week's feed
+       (300 accounts, 2026-11-04) only the two reskinned zoos are under all four. */
+    reskin: { on: false, minAgeMs: 63_072_000_000, maxPostsEver: 200, maxPostsPerYear: 20, maxApprovalsGiven: 100 },
   },
 
   /* The earlier build's numbers, kept: a 30-minute window, floors starting at 100, never
@@ -6810,7 +6888,11 @@ const POLICY_V1: Policy = {
     /* 'in' (Indonesian) from policy.v203 (the owner's missed @dellunera video of 29 Oct, 72k views and 6.8k
        likes in three hours, which no search asked: Indonesian was never searched). At Korean's and Arabic's
        share, taken from English's (`langSplit.shares`), so `bandsDailyUsd` does not move. */
-    langs: ['en', 'zxx', 'pt', 'qme', 'ja', 'fr', 'es', 'ko', 'zh', 'tr', 'ar', 'in'],
+    /* 'th' (Thai) from policy.v223 (the owner's missed posts of 3 Nov: @kittylucabludaa, 3.8M views and
+       18k likes, and @handgirlfriend, 4.2M and 11k, both Thai, found 19 and 22 hours late and only through
+       his paste and a coin's link: Thai was never searched). At Korean's, Arabic's and Indonesian's share,
+       taken from English's (`langSplit.shares`), so `bandsDailyUsd` and the search day do not move. */
+    langs: ['en', 'zxx', 'pt', 'qme', 'ja', 'fr', 'es', 'ko', 'zh', 'tr', 'ar', 'in', 'th'],
     /* The owner's watch words, chosen 2026-10-14 by what the newest-first search returns for each
        (every run from 17:30 UTC on 2026-10-13, videos a run, median age, under two hours a run):
        cute 25.8, 1.3 h, 23.7; meme 18.8, 1.6 h, 15.3; dog 25.6, 2.0 h, 13.6; pet 22.3, 2.0 h, 12.2;
@@ -6984,7 +7066,7 @@ const POLICY_V1: Policy = {
         everyMs: 600_000, // ten minutes
         /* `zxx` (no words: a picture or a video alone) and `qme` (only emoji) from v196: two of the
            never-found missed posts, 232k and 142k likes, were `zxx`. */
-        langs: ['en', 'fr', 'ja', 'tr', 'zh', 'es', 'pt', 'ar', 'ko', 'zxx', 'qme', 'in'],
+        langs: ['en', 'fr', 'ja', 'tr', 'zh', 'es', 'pt', 'ar', 'ko', 'zxx', 'qme', 'in', 'th'],
       },
     },
     /* On from 2026-10-16, the owner's approval ("the middle X search for posts 15 min to 3 h old with
@@ -7145,7 +7227,8 @@ const POLICY_V1: Policy = {
     langSplit: {
       on: true,
       /* Arabic 0.005 from policy.v185 (`feed.langs`), Korean's share, taken from English (0.7 → 0.695). */
-      shares: { en: 0.69, ja: 0.1, zxx: 0.063, fr: 0.054, es: 0.024, pt: 0.019, tr: 0.015, zh: 0.012, qme: 0.008, ko: 0.005, ar: 0.005, in: 0.005 },
+      /* Thai 0.005 from policy.v223 (`feed.langs`), Korean's share, taken from English (0.69 → 0.685). */
+      shares: { en: 0.685, ja: 0.1, zxx: 0.063, fr: 0.054, es: 0.024, pt: 0.019, tr: 0.015, zh: 0.012, qme: 0.008, ko: 0.005, ar: 0.005, in: 0.005, th: 0.005 },
       bandsDailyUsd: 2.85, // 3.65 → 3.25 (Turkish, Chinese) → 2.85 (Spanish, Portuguese, 2026-10-24) in the older search (slow.langs)
       minPostsPerAsk: 2,
       maxEveryMs: 3_600_000, // an hour
@@ -7749,6 +7832,22 @@ const POLICY_V1: Policy = {
     deliverLoopMs: 5_000,
     /* Five seconds: the mint stream stores a coin about five seconds after it is made. */
     watchLoopMs: 5_000,
+    /* Owner only, and dry: nothing is sent until the owner says "live" (2026-11-05). 0.5 SOL is the
+       most one test buy may be. Slippage choices stop at the trade service's 15% maximum. */
+    autoBuy: {
+      on: true,
+      ownerOnly: true,
+      mode: 'dry',
+      maxSol: 0.5,
+      amountChoicesSol: [0.1, 0.25, 0.5],
+      capChoicesUsd: [25_000, 50_000, 100_000, 250_000],
+      slippageChoicesBps: [500, 1_000, 1_500],
+      activeChoicesMs: [86_400_000, 259_200_000, 604_800_000],
+      maxPvpCoins: 4,
+      speedPriority: { normal: 100_000, fast: 1_000_000, turbo: 5_000_000 },
+      estComputeUnits: 250_000,
+      baseFeeSol: 0.000005,
+    },
     watchMetadataPerPass: 40,
     watchMinNameChars: 4,
     /* Twenty narratives a pass, a pass every twenty seconds: 18 Oct had 13 first coins in three days. */
@@ -8333,6 +8432,8 @@ const POLICY_V1: Policy = {
     englishCodes: ['en'],
     /* 'zxx' no linguistic content, 'und'/'un' undetermined, 'qme' media only, 'qam' mentions only, 'qht' hashtags only, 'qst' very short, 'qct' cashtags only. */
     noWordsCodes: ['zxx', 'und', 'un', 'qme', 'qam', 'qht', 'qst', 'qct'],
+    /* policy.v228 (2026-11-05): see TranslatePolicy.echoModel. */
+    echoModel: 'google/gemma-3-27b-it',
   },
 
   narrative: {
@@ -8340,8 +8441,11 @@ const POLICY_V1: Policy = {
     everyMs: 120_000,
     windowMs: 172_800_000, // two days, the board's own window
     /* The day of 2026-10-16 held 1,900 judged-yes posts with a vector in two days; the pass compares
-       every pair in memory (about 2 s at 1,500). */
-    maxPosts: 1_500,
+       every pair in memory (about 2 s at 1,500).
+       3,000 from policy.v224 (the owner, 2026-11-04: "raise the limit now"): after the database upgrade
+       and Thai search, a pass held ~2,600 good posts and left 1,029 over the cap, ungrouped. Pairs grow
+       with the square: about 8 s a pass at 3,000, every two minutes; no call is paid for it. */
+    maxPosts: 3_000,
     /* 30 of the 594 good posts had no vector on 2026-10-16; a post with its picture is about 1,500
        tokens at $0.12 a million, so a full pass of 25 is under half a cent. */
     embedPerPass: 25,
@@ -8365,6 +8469,11 @@ const POLICY_V1: Policy = {
     minLinkShare: 0.5,
     /* Two days, the span a narrative may cover: further apart, the newer post joins through the live narrative's own path. */
     sameVideo: { on: true, maxGapMs: 172_800_000 },
+    /* Six: a story's own name (ARAGORN, ANAKIN, PNUT) is on a handful of a pass's ~1,500 good posts,
+       a kind's name (CAT, DOG) on dozens. 0.8: the judge sure of the name. Two days, as the video's. */
+    /* 0.5: measured 4 Nov in the post space, the Aragorn pair 0.647 and two random posts 0.686 at the
+       median, so meaning cannot tell them; the floor only stops posts with nothing in common (~0.1). */
+    rareName: { on: true, maxPosts: 6, minConfidence: 0.8, maxGapMs: 172_800_000, minMeaning: 0.5 },
     /* Measured 2026-10-16 on the first dry run's 51 groups, each part's posts against the other part's
        average: the parts of one story 0.55 to 0.79 (the Roadster's dozen parts 0.65–0.73 from its
        biggest, GTA 6's 0.55–0.75, the Bend shooting hero's two 0.60); different stories at most 0.49
@@ -8746,11 +8855,13 @@ const POLICY_V1: Policy = {
     minCoveredFraction: 0.99,
   },
 
-  /* Off until the owner's yes. A slimmed post had about 9 readings besides its first ones (12–18
-     Oct), so a batch of 500 is ~4,500 rows and one DELETE of at most 5,000 usually finishes it; 40
-     batches is 20,000 posts, a day of them and more, per hourly run. */
+  /* On (the owner, 2026-11-07: "archive first"): what a batch removes goes to the private bucket
+     post-slim-archive and is checked before it is deleted (tools/post-slim.ts). A slimmed post had
+     about 9 readings besides its first ones (12–18 Oct), so a batch of 500 is ~4,500 rows and one
+     DELETE of at most 5,000 usually finishes it; 40 batches is 20,000 posts, a day of them and more,
+     per hourly run. */
   slim: {
-    on: false,
+    on: true,
     afterMs: 604_800_000, // 7 days
     postsPerBatch: 500,
     rowsPerStatement: 5_000,

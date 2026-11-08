@@ -2,10 +2,10 @@
  * THE TOKEN PAGE'S BODY — Trador's `AssetPage.tsx` for a launchpad coin, rebuilt in our CSS
  * modules and purple: the logo, ticker and name with the coin's own links beside them; the pair,
  * launchpad and fact chips; the address chip with copy and explorer; curve progress while on the
- * curve; the price, chart and timeframe rail; then, right under the interval row, the coin's
- * narrative as a slim card (NarrativeCard, which opens the narrative page), or with no narrative the
- * most-viewed feed post naming the coin at the same slim size (ViralPost, which opens the post sheet),
- * or nothing when there is neither; then Trades, Comments and Info under tabs that stick to the top
+ * curve; the price, chart and timeframe rail; then, right under the interval row, the coin's main
+ * viral post as a slim card (ViralPost, which opens the post sheet: the post the coin links, else
+ * the most-viewed post from before the launch; the owner, 2026-11-04), or nothing: never the
+ * narrative card (the owner, 2026-11-04: "no narrative card under chart at all"); then Trades, Comments and Info under tabs that stick to the top
  * once the chart scrolls away, with the trades' small "All" filter menu at the right of that row; and
  * Buy and Sell pinned above the tab bar.
  *
@@ -45,13 +45,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import { fetchCoinAbout, fetchCoinMarket, fetchCoinOdds, fetchStory, type CoinAbout, type CoinMarket, type CoinOdds, type MarketTimeframe, type Story } from '../../shared/api/index.ts';
+import { fetchCoinAbout, fetchCoinMarket, fetchCoinOdds, fetchCoinTheses, type CoinAbout, type CoinMarket, type CoinOdds, type CoinTheses, type MarketTimeframe, type Story } from '../../shared/api/index.ts';
 import { LIVE_POLL_MS, noteMarket } from '../../shared/coin-cap.ts';
 import type { Measured } from '../../shared/format/measure.ts';
 import { useLoad, useNow } from '../../shared/hooks.ts';
 import { useCoinCap } from '../../shared/useCoinCap.ts';
 import { useWallet } from '../../shared/wallet.tsx';
 import { useToast } from '../../shared/ui/ComingSoon.tsx';
+import { launchedPicture } from '../../shared/launched-picture.ts';
 import { CoinLogo } from '../../shared/ui/CoinLogo.tsx';
 import { BackIcon, CheckIcon, CopyIcon, ExternalIcon } from '../../shared/ui/icons.tsx';
 import { useCopied } from '../../shared/useCopied.ts';
@@ -68,8 +69,7 @@ import { servedCap, type TokenFacts } from './token-facts.ts';
 import { TapeFilterMenu, TradesPanel, tapeFilterFor } from './TradesPanel.tsx';
 import type { TapeFilter } from './trades-view.ts';
 import { ViralPost } from './ViralPost.tsx';
-import { NarrativeCard } from './NarrativeCard.tsx';
-import { narrativeIdFor } from './coin-narrative.ts';
+import { viralPost } from './viral-post.ts';
 import { pairChip, pairFrom, poolLiquidity, shownName, venueChip, type CoinListing, type PairChip, type PairRead } from './pair-view.ts';
 
 export type { TokenFacts } from './token-facts.ts';
@@ -102,7 +102,7 @@ export function tradesNote(state: 'loading' | 'ready' | 'failed', market: CoinMa
   return 'No trades yet.';
 }
 
-export function TokenView({ facts, chips = [], notice = null, insidor = null, offBar, back = { screen: 'search' }, story = null }: {
+export function TokenView({ facts, chips = [], notice = null, insidor = null, offBar, back = { screen: 'search' } }: {
   facts: TokenFacts;
   /** Fact chips after the pair and launchpad: "Created on Insidor" and the like. */
   chips?: readonly string[];
@@ -115,6 +115,7 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   /** Where Back goes when nothing of ours is under this page (opened from a link or a notification). */
   back?: Route;
   /** The narrative the page was opened from, when it was; otherwise the coin's own is read. */
+  /** Kept for the callers that pass it; the page no longer shows the narrative card. */
   story?: Story | null;
 }) {
   const now = useNow();
@@ -152,19 +153,19 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   /* The links, day numbers, holders, creator and posts: read once when the page opens. */
   const [aboutLoad] = useLoad(`about:${facts.coinId}`, (signal) => fetchCoinAbout(facts.coinId, signal), 'phone');
   const about: CoinAbout | null = aboutLoad.state === 'ready' ? aboutLoad.value : null;
+  const minUsd = ageMs !== null && ageMs < 48 * 60 * 60 * 1000 ? 250 : 1000;
+  const [thesesLoad] = useLoad(`theses:${facts.coinId}:${minUsd}`, (signal) => fetchCoinTheses(facts.coinId, signal, minUsd), 'memory');
+  const theses: CoinTheses | null = thesesLoad.state === 'ready' ? thesesLoad.value : null;
   /* What happened to launches that opened like this one (LaunchOdds.tsx): read once when the page opens, like the about read.
      ★ Owner only (the owner 2026-10-31): the odds line and the Info card are still being proven, so
      everyone else never reads them and sees the page as it was before. */
   const owner = useIsOwner();
   const [oddsLoad] = useLoad(`odds:${owner ? facts.coinId : ''}`, (signal) => (owner ? fetchCoinOdds(facts.coinId, signal) : Promise.resolve(null)), 'memory');
   const odds: CoinOdds | null = owner && oddsLoad.state === 'ready' ? oddsLoad.value : null;
-  /* The coin's narrative (coin-narrative.ts): the one the page came from, else the one the read
-     service names for the coin, else the most-viewed naming post's. Read once it is known. */
-  const narrativeId = story !== null ? null : narrativeIdFor(about);
-  const [storyLoad] = useLoad(`coin-story:${narrativeId ?? ''}`, (signal) => (narrativeId === null ? Promise.resolve(null) : fetchStory(narrativeId, signal)));
-  const narrative: Story | null = story ?? (storyLoad.state === 'ready' ? storyLoad.value : null);
-  /* The post card stands in only once there is surely no narrative to show: none named, or it could not be read. */
-  const noNarrative = story === null && about !== null && (narrativeId === null || storyLoad.state === 'failed');
+  /* ★ THE COIN'S MAIN VIRAL POST FIRST (the owner, 2026-11-04: "meme token chart page should show the
+     main viral post rather than narrative story pop up"): the post the coin links, else the
+     most-viewed post from before the launch (viral-post.ts); with neither, nothing. */
+  const viral = about === null ? null : viralPost(about.posts, { launchedAt });
   const read = market?.kind === 'read' ? market : null;
   const venue = read?.venue ?? facts.venue;
   const progress = read?.curveProgress?.known ? Math.min(100, Math.max(0, read.curveProgress.amount * 100)) : null;
@@ -199,7 +200,7 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
       {notice}
 
       <div className={styles['head']}>
-        <CoinLogo address={facts.address} ticker={named.ticker ?? named.name} imageUrl={facts.imageUrl} size={44} />
+        <CoinLogo address={facts.address} ticker={named.ticker ?? named.name} imageUrl={facts.imageUrl ?? launchedPicture(facts.address)} size={44} />
         <div className={styles['headText']}>
           <h1>{ticker}</h1>
           <div className={styles['name']}>{named.name ?? ''}</div>
@@ -233,9 +234,9 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
 
       {venue === 'curve' && progress !== null ? <CurveProgress pct={progress} /> : null}
 
-      <CoinChart market={market} state={loaded.state} view={view} onView={setView} ageMs={ageMs} notified={about?.notified ?? null} price={facts.price} change24h={facts.change24h} cap={capWaiting ? 'loading' : cap} liquidity={liquidity} />
+      <CoinChart market={market} state={loaded.state} view={view} onView={setView} ageMs={ageMs} notified={about?.notified ?? null} price={facts.price} change24h={facts.change24h} cap={capWaiting ? 'loading' : cap} liquidity={liquidity} theses={theses} />
 
-      {narrative !== null ? <NarrativeCard story={narrative} coinAddress={facts.address} /> : noNarrative && about !== null ? <ViralPost posts={about.posts} /> : null}
+      {viral !== null && about !== null ? <ViralPost posts={about.posts} launchedAt={launchedAt} /> : null}
 
       {/* Stuck under the top once the chart scrolls away; a second tap on the open tab returns to it. */}
       <div ref={tabs} className={styles['panelTabs']} role="tablist" aria-label="Coin">
@@ -255,7 +256,7 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
       </div>
 
       <div className={styles['panel']}>
-        {panel === 'trades' ? <TradesPanel ticker={ticker} trades={read?.trades != null && read.trades.length > 0 ? read.trades : null} note={tradesNote(loaded.state, market)} account={account} now={now} filter={tape} /> : null}
+        {panel === 'trades' ? <TradesPanel ticker={ticker} trades={read?.trades != null && read.trades.length > 0 ? read.trades : null} note={tradesNote(loaded.state, market)} account={account} now={now} filter={tape} coinAddress={facts.address} theses={theses} /> : null}
         {panel === 'comments' ? <Comments subject={`coin:${facts.coinId}`} holdersOf={named.ticker !== null ? tickerText(named.ticker) : 'this coin'} about={ticker} /> : null}
         {panel === 'info' ? <InfoPanel facts={facts} market={market} about={about} odds={odds} tradable={facts.tradable} now={now} insidor={insidor} pair={pair} /> : null}
       </div>

@@ -1142,6 +1142,13 @@ export async function withRuntime<T>(
         () => (mainStoryJudge?.sameSubject === undefined ? null : (mainStoryJudge as SameSubjectPart)),
       );
       const translator = pick<TranslatePort>(askWith.translate, () => ((p) => (p === null ? null : failoverTranslator(p)))(openPair((q) => q.translator(), 'translate')), () => buildTranslator(cfg, meter, policy));
+      /* ★ THE ECHO'S SECOND OPINION (Policy.translate.echoModel, work/translate-posts.ts): a post the
+         translator gives back in its own words is put to this model on the same router, the router
+         choosing its supplier. Unpriced or unlisted: none, and echoes are kept as before. */
+      const echoModelId = policy.translate.echoModel;
+      const echoSetup = translator === null || echoModelId === null || cfg.openJudge.state !== 'configured' ? null : { ...cfg.openJudge, model: echoModelId, providers: [] };
+      const echoModel = echoSetup === null ? null : await openHostModel(echoSetup, policy.judge.timeoutMs, log.child({ step: 'translate-echo' }));
+      const echoTranslator: TranslatePort | null = echoSetup === null || echoModel === null ? null : buildOpenQuestions({ setup: echoSetup, model: echoModel }, meter, policy).translator();
       const namer = pick<NamePort>(askWith.names, () => ((p) => (p === null ? null : failoverNamer(p)))(openPair((q) => q.namer(), 'names')), () => buildNamer(cfg, meter, policy));
       log.info('the judge\'s other questions: who asks each', {
         askWith,
@@ -1149,6 +1156,7 @@ export async function withRuntime<T>(
         backup: backupSide?.model.id ?? null,
         names: namer?.model ?? null,
         translate: translator?.model ?? null,
+        translateEcho: echoTranslator?.model ?? null,
         kind: kindJudge?.id ?? null,
         viral: viralJudge?.id ?? null,
         stories: judge?.id ?? null,
@@ -1211,6 +1219,7 @@ export async function withRuntime<T>(
       });
       const earlyAlone = earlyJudge({
         judge: postJudge,
+        quotedOf: (ids) => repos.items.quotedOf(ids),
         kindJudge,
         precedents: earlyPrecedents,
         junkFilter: new PgJunkFilterRepo(db),
@@ -1229,6 +1238,7 @@ export async function withRuntime<T>(
          first on the same loop, so a young original meets the share before the quote boost asks it blind. */
       const shared = resurface({
         judge: postJudge,
+        quotedOf: (ids) => repos.items.quotedOf(ids),
         kindJudge,
         precedents: earlyPrecedents,
         items: repos.items,
@@ -1433,7 +1443,7 @@ export async function withRuntime<T>(
           platforms,
           watch,
           meter,
-          store: storeArrivals(repos, policy, () => Date.now() as Millis),
+          store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
           feedFloors: new PgFeedFloorRepo(db),
           /* The posts supplier's catch-all endpoint, as its adapter records it (its SEARCH). */
           /* The whole X day: search, re-reads and replies on one bill, as the owner's $7 means. */
@@ -1473,7 +1483,7 @@ export async function withRuntime<T>(
             const war = await fightWordsPass({
               sources: () => platforms.all(),
               narratives: new PgNarrativeRepo(db),
-              store: storeArrivals(repos, policy, () => Date.now() as Millis),
+              store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
               uncredited: (ids) => repos.items.uncredited(ids),
               ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'fight-words-lane' })),
               searchDay: {
@@ -1504,7 +1514,7 @@ export async function withRuntime<T>(
               {
                 sources: () => platforms.all(),
                 narratives: new PgNarrativeRepo(db),
-                store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                 uncredited: (ids) => repos.items.uncredited(ids),
                 ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'name-search-lane' })),
                 meter,
@@ -1522,7 +1532,7 @@ export async function withRuntime<T>(
               {
                 sources: () => platforms.all(),
                 targets: new PgQuoteTargetRepo(db),
-                store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                 uncredited: (ids) => repos.items.uncredited(ids),
                 ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'quote-lane' })),
                 meter,
@@ -1538,7 +1548,7 @@ export async function withRuntime<T>(
               {
                 sources: () => platforms.all(),
                 accounts: new PgWatchAccountRepo(db),
-                store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                 uncredited: (ids) => repos.items.uncredited(ids),
                 ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'account-lane' })),
                 meter,
@@ -1570,7 +1580,7 @@ export async function withRuntime<T>(
             authors: repos.authors,
             postScores: new PgPostJudgementRepo(db),
             images: new PgImageEmbeddingRepo(db),
-            store: storeArrivals(repos, policy, () => Date.now() as Millis),
+            store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
             postJudge,
             shadow,
             embed:
@@ -1671,7 +1681,7 @@ export async function withRuntime<T>(
                 const sources = resolvePlatforms(cfg.sourceEnv, { meter: learning, now: () => Date.now() as Millis, fetch: globalThis.fetch, handles: (source, id) => handles(String(source), id) });
                 return { sources: sources.all(), meter: learning, close: () => book.drain() };
               },
-              store: storeArrivals(repos, policy, () => Date.now() as Millis),
+              store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
               coinSearch: lookupSources,
               settings: async () => (await measureDiscovery({ recall: new PgRecallRepo(db), floors: new PgFeedFloorRepo(db) }, Date.now() as Millis, policy))?.settings ?? null,
               outages: () => readOutages(new PgMissedPostRepo(db), policy, Date.now()),
@@ -1682,6 +1692,7 @@ export async function withRuntime<T>(
                 const queue = [...(await repos.items.byIds(ids.map((id) => id as ItemId))).values()];
                 const r = await scorePosts({
                   judge: postJudge,
+                  quotedOf: (ids) => repos.items.quotedOf(ids),
                   kindJudge,
                   precedents,
                   items: instantItems(queue, repos.items),
@@ -1752,7 +1763,7 @@ export async function withRuntime<T>(
                 sources: finderSources,
                 follow: (url) => followLink(url, globalThis.fetch),
                 items: repos.items,
-                store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                 meter,
                 mode: cfg.spend.kind,
                 policy,
@@ -1767,6 +1778,7 @@ export async function withRuntime<T>(
               score: (queue) =>
                 scorePosts({
                   judge: postJudge,
+                  quotedOf: (ids) => repos.items.quotedOf(ids),
                   kindJudge,
                   precedents,
                   items: instantItems(queue, repos.items),
@@ -1790,10 +1802,11 @@ export async function withRuntime<T>(
                     repo: new PgCoinFirstRepo(db),
                     items: repos.items,
                     sources: finderSources,
-                    store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                    store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                     score: (queue) =>
                       scorePosts({
                         judge: postJudge,
+                        quotedOf: (ids) => repos.items.quotedOf(ids),
                         kindJudge,
                         precedents,
                         items: instantItems(queue, repos.items),
@@ -1820,7 +1833,7 @@ export async function withRuntime<T>(
                 sources: finderSources,
                 follow: (url) => followLink(url, globalThis.fetch),
                 items: repos.items,
-                store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                 meter,
                 mode: cfg.spend.kind,
                 policy,
@@ -1832,7 +1845,7 @@ export async function withRuntime<T>(
                 {
                   finders: new PgFinderRepo(db),
                   sources: () => platforms.all(),
-                  store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                  store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                   meter,
                   mode: cfg.spend.kind,
                   policy,
@@ -1851,7 +1864,7 @@ export async function withRuntime<T>(
               trendingFeedPass(
                 {
                   sources: () => platforms.all(),
-                  store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                  store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                   meter,
                   mode: cfg.spend.kind,
                   policy,
@@ -1876,7 +1889,7 @@ export async function withRuntime<T>(
               names: new PgJudgementRepo(db),
               items: repos.items,
               backfill: new PgBackfillRepo(db),
-              store: storeArrivals(repos, policy, () => Date.now() as Millis),
+              store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
               meter,
               mode: cfg.spend.kind,
               policy,
@@ -1886,6 +1899,7 @@ export async function withRuntime<T>(
           scorePosts: () =>
             scorePosts({
               judge: postJudge,
+              quotedOf: (ids) => repos.items.quotedOf(ids),
               kindJudge,
               precedents,
               shadow,
@@ -1995,7 +2009,7 @@ export async function withRuntime<T>(
                 {
                   sources: () => platforms.all(),
                   narratives: new PgNarrativeRepo(db),
-                  store: storeArrivals(repos, policy, () => Date.now() as Millis),
+                  store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                   uncredited: (ids) => repos.items.uncredited(ids),
                   ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'name-back-lane' })),
                   meter,
@@ -2039,7 +2053,7 @@ export async function withRuntime<T>(
               { db, platforms, authors: repos.authors, meter, mode: cfg.spend.kind, policy, log: log.child({ step: 'bio-refresh' }), now: () => Date.now() as Millis, onlySources: cfg.bioRefreshSources },
               bioReads,
             );
-            const translated = await translatePosts({ translator, translations, meter, mode: cfg.spend.kind, policy, log: log.child({ step: 'translate-posts' }), now: () => Date.now() as Millis }).catch((e: unknown) => {
+            const translated = await translatePosts({ translator, echoTranslator, translations, meter, mode: cfg.spend.kind, policy, log: log.child({ step: 'translate-posts' }), now: () => Date.now() as Millis }).catch((e: unknown) => {
               log.warn('feed translations failed this pass', { err: errorText(e) });
               return null;
             });

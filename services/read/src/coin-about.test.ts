@@ -74,3 +74,37 @@ test('★ a post whose PvP this coin is in carries the race on its evidence, for
   const r = await coinAbout(`solana:${MINT}`, deps({ [ASSET_SQL]: [{ chain: 'solana', address: MINT }], [POSTS_SQL]: [post] }, async () => null, null));
   assert.deepEqual(JSON.parse(r?.body ?? '{}').posts[0].evidence.racingCoins, race);
 });
+
+test('★ the post the coin links is on its page, first and marked linked, though it never made a feed ($Donkey, 2026-11-04)', async () => {
+  const { linkedPostOf, withLinkedPost } = await import('./coin-about.ts');
+  const linked = linkedPostOf({ item_id: 'x:2117989886926164261', body: 'JUST IN: Over $900,000,000,000 added https://t.co/abc', media: [{ uri: 'https://pbs.twimg.com/media/a.jpg', kind: 'image' }], posted_at: '2026-11-04T14:38:34Z', first_seen_at: '2026-11-04T14:39:40Z', reach: 265059, handle: 'WatcherGuru' });
+  assert.ok(linked !== null);
+  assert.equal(linked['permalink'], 'https://x.com/WatcherGuru/status/2117989886926164261');
+  assert.equal(linked['excerpt'], 'JUST IN: Over $900,000,000,000 added', 'a trailing short link is not words');
+  assert.deepEqual(linked['views'], { v: 265059 });
+  assert.equal((linked['evidence'] as { linksPost: boolean }).linksPost, true);
+  const shrek = { postId: 'x:1', evidence: { linksPost: false }, views: { v: 633952 } };
+  assert.deepEqual(withLinkedPost([shrek], linked).map((p) => p['postId']), ['x:2117989886926164261', 'x:1']);
+  /* A feed card of the linked post keeps its card, marked linked, and is not listed twice. */
+  const card = { postId: 'x:2117989886926164261', excerpt: 'card words', evidence: { linksPost: false, samePicture: true } };
+  const out = withLinkedPost([shrek, card], linked);
+  assert.deepEqual(out.map((p) => p['postId']), ['x:2117989886926164261', 'x:1']);
+  assert.equal(out[0]?.['excerpt'], 'card words');
+  assert.deepEqual(out[0]?.['evidence'], { linksPost: true, samePicture: true });
+  assert.equal(linkedPostOf(undefined), null);
+  assert.deepEqual(withLinkedPost([shrek], null), [shrek]);
+});
+
+test('★ a post selling a coin (cashtag, address, CA) is not on its page; the post the coin links is, whatever it says (2026-11-04)', async () => {
+  const post = (id: string, excerpt: string, links: boolean) => ({ item_id: id, payload: { sourceLabel: 'X', excerpt, reach: { v: 1 } }, own: true, links_post: links, same_picture: null, launched_after_ms: null, story_title: null });
+  const held = { [ASSET_SQL]: [{ chain: 'solana', address: MINT }], [POSTS_SQL]: [
+    post('x:1', 'Happy Shrek Washing Day', false),
+    post('x:2', '$DONKEY is sending, get in', false),
+    post('x:3', 'CA: G8Lf8uthQp5YHoswQZDRdeRxaWiUqnNFNoZ45y68pump', false),
+    post('x:4', 'JUST IN: Over $900,000,000,000 added', false),
+    post('x:5', '$DONKEY launched for this', true),
+  ] };
+  const r = await coinAbout(`solana:${MINT}`, deps(held, async () => null, null));
+  assert.ok(r);
+  assert.deepEqual(JSON.parse(r.body).posts.map((p: { postId: string }) => p.postId), ['x:1', 'x:4', 'x:5'], 'a dollar amount is not a cashtag');
+});

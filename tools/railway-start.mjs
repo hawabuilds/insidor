@@ -71,8 +71,12 @@ if (service in MAIN) {
      every five minutes it would overwrite the runner's declaration with "dormant". On Railway
      the runner, which holds the keys, declares at boot (declare-sources.ts explains the split). */
   const FRAME = { name: 'project', everyMs: 60_000, args: ['tools/db.mjs', 'project'] };
+  /* ★ THE FULL MARKET PASS RUNS IN A LANE OF ITS OWN (2 Nov): in the shared lane below, the weekly
+     one-coin refit ran over an hour on the slow database and no price was read for any coin off For
+     You in that time — the Tape (public.tape_coin, freshest reading within the hour) emptied to the
+     one coin the light pass still priced. A slow job in the shared lane must never stop prices. */
+  const MARKET = { name: 'market', everyMs: 300_000, args: ['tools/db.mjs', 'market'] };
   const JOBS = [
-    { name: 'market', everyMs: 300_000, args: ['tools/db.mjs', 'market'] },
     /* `pairs` is off (the owner, 2026-10-27, "turn off pairs"): no screen of the app reads
        public.pair_view, and its count walked every market reading on each run — it timed out on
        every run that evening while the database was disk-bound. `tools/db.mjs pairs` still runs it by hand. */
@@ -80,19 +84,24 @@ if (service in MAIN) {
     /* Copies the logos of coins on screen into our storage (services/project/src/logos-main.ts).
        Needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on this service; without them it says so and exits. */
     { name: 'logos', everyMs: 120_000, args: ['services/project/src/logos-main.ts'] },
-    /* `offUntil` 01:00 UTC 2 Nov (the owner, 2026-11-01: "i want the app working and fixes made same time"):
-       the label job and the archive each read the 13 GB backlog of the decision log, and on 1 Nov every
-       restart started both at once while For You's full frame was being cut off by the slow disk. They
-       wait for the night; then the archive clears the backlog one day an hour and both run hourly again. */
-    { name: 'label', everyMs: 3_600_000, offUntil: Date.parse('2026-11-02T01:00:00Z'), args: ['tools/db.mjs', 'label'] },
+    /* ★ NIGHT ONLY, 02:00–06:00 UTC (the owner, 2026-11-03, demoing in person every day that week: "make
+       sure the app is fast"): the label job and the archive are among the heaviest readers of the
+       disk-bound database and nothing on screen waits for them, so they run while nobody is demoing. */
+    { name: 'label', everyMs: 3_600_000, nightOnly: true, offUntil: Date.parse('2026-11-04T02:00:00Z'), args: ['tools/db.mjs', 'label'] },
     /* The decision log's days older than one move to the private decision-archive bucket, checked
        row for row before each day's partition is dropped (tools/archive-decisions.ts). Hourly so a
        day is moved soon after it is due; a pass with nothing due is one catalogue query. */
-    { name: 'archive', everyMs: 3_600_000, offUntil: Date.parse('2026-11-02T01:00:00Z'), args: ['tools/archive-decisions.ts'] },
+    { name: 'archive', everyMs: 3_600_000, nightOnly: true, args: ['tools/archive-decisions.ts'] },
+    /* Every finished day of minute candles copied to the private candle-archive bucket and checked
+       (tools/archive-candles.ts, 0163): never deletes; a copied day is what lets chainwatch's weekly
+       clean-up remove it from the database. Night only, two days a run. */
+    { name: 'candles', everyMs: 3_600_000, nightOnly: true, args: ['tools/archive-candles.ts', 'run'] },
     /* Coin picture vectors: an untraded coin's deleted once nothing can read it, and days older than
        30 to the private vector-archive bucket, read back and counted before they are deleted
        (tools/archive-coin-vectors.ts, Policy.coinVectors). Hourly; seconds when nothing is due. */
-    { name: 'coin-vectors', everyMs: 3_600_000, args: ['tools/archive-coin-vectors.ts', 'run'] },
+    /* ★ OFF (2026-11-03): every run failed (ok=false, ten of ten on 2 Nov) on the disk-bound database,
+       and each failed run was still one of its heavier reads. Back on once its read is indexed. */
+    // { name: 'coin-vectors', everyMs: 3_600_000, args: ['tools/archive-coin-vectors.ts', 'run'] },
     /* Once a day: did discovery hold each bonded coin's linked X post before it launched
        (internal.recall_check). Detached, because a day's reads outlast the board's health bar. */
     { name: 'recall', everyMs: 86_400_000, args: ['tools/recall-check.ts', 'daily', '--yes', '--detach'] },
@@ -129,7 +138,9 @@ if (service in MAIN) {
   const QUICK_KILL_AFTER_MS = 120_000;
   const last = new Map();
   const started = new Map();
-  const due = (job, now) => (job.offUntil === undefined || now >= job.offUntil) && now - (started.get(job.name) ?? 0) >= job.everyMs;
+  /* `nightOnly`: started only from 02:00 to 06:00 UTC; a run begun then may finish after. */
+  const night = (now) => { const h = new Date(now).getUTCHours(); return h >= 2 && h < 6; };
+  const due = (job, now) => (job.offUntil === undefined || now >= job.offUntil) && (job.nightOnly !== true || night(now)) && now - (started.get(job.name) ?? 0) >= job.everyMs;
   const once = (job, killAfterMs = null) =>
     new Promise((resolve) => {
       const child = run(job.args);
@@ -196,8 +207,11 @@ if (service in MAIN) {
     if (due(FRAME, Date.now())) await runJob(FRAME);
   });
   void lane(async () => {
+    for (const job of JOBS) if (due(job, Date.now())) await runJob(job);
+  });
+  void lane(async () => {
     /* The full market pass waits for a light one to finish, as the light pass waits for it. */
-    for (const job of JOBS) if (due(job, Date.now()) && !(job.name === 'market' && running.has(LIGHT.name))) await runJob(job);
+    if (due(MARKET, Date.now()) && !running.has(LIGHT.name)) await runJob(MARKET);
   });
   void lane(async () => {
     if (due(LIGHT, Date.now()) && !running.has('market')) await runJob(LIGHT);

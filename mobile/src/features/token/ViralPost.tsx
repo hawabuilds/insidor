@@ -31,9 +31,9 @@ import { PostSheet } from '../post-sheet/index.ts';
 import { viralPost } from './viral-post.ts';
 import styles from './slim.module.css';
 
-export function ViralPost({ posts }: { posts: readonly AboutPost[] }) {
+export function ViralPost({ posts, launchedAt = null }: { posts: readonly AboutPost[]; launchedAt?: number | null }) {
   const [open, setOpen] = useState(false);
-  const viral = viralPost(posts);
+  const viral = viralPost(posts, { launchedAt });
   if (viral === null) return null;
   const { post, proven } = viral;
   /* The two sites the feed shows, whose marks are white on black; any other site keeps its name only. */
@@ -42,14 +42,17 @@ export function ViralPost({ posts }: { posts: readonly AboutPost[] }) {
   return (
     <>
       <button type="button" className={styles['card']} onClick={() => setOpen(true)} aria-label="Open the viral post with this name">
-        <span className={styles['pic']}>
-          <Thumb url={post.thumbUrl} size={48} radius={12} />
-          {platform !== null ? (
-            <span className={styles['badge']} title={post.sourceLabel} aria-label={post.sourceLabel}>
-              <PlatformMark platform={platform} size={10} />
-            </span>
-          ) : null}
-        </span>
+        {/* A post with no picture has no picture box (the owner, 2026-11-05), as on the narratives. */}
+        {post.thumbUrl !== null ? (
+          <span className={styles['pic']}>
+            <Thumb url={post.thumbUrl} size={48} radius={12} hideEmpty />
+            {platform !== null ? (
+              <span className={styles['badge']} title={post.sourceLabel} aria-label={post.sourceLabel}>
+                <PlatformMark platform={platform} size={10} />
+              </span>
+            ) : null}
+          </span>
+        ) : null}
         <span className={styles['text']}>
           <b className={styles['title']}>{post.excerpt !== '' ? post.excerpt : 'Viral post with this name'}</b>
           <span className={styles['line']}>

@@ -26,7 +26,7 @@ import { unclaimedCreatorFees } from '@insidor/venue-solana-pumpfun/curve-trade.
 import { geckoterminal } from '@insidor/market-geckoterminal';
 import { geckoterminalHolders, keyHeaders } from '@insidor/market-geckoterminal/holders.ts';
 import { geckoterminalTokenPrices } from '@insidor/market-geckoterminal/prices.ts';
-import { chainClient, curveProgressOf } from '@insidor/venue-solana-pumpfun';
+import { chainClient, curveAddress, curveProgressOf, INITIAL_REAL_TOKEN_UNITS } from '@insidor/venue-solana-pumpfun';
 
 import { loadReadConfig } from './config.ts';
 import { BOARD_CHANNEL, createNotifier, type ListenSocket } from './listen.ts';
@@ -47,6 +47,8 @@ import { createWallet } from './wallet.ts';
 import { createReadServer } from './server.ts';
 import { createBoardStream } from './stream.ts';
 import { createLiveCoins } from './live-coins.ts';
+import { createTheses } from './theses.ts';
+import { createDeposits } from './deposits.ts';
 
 const log = createLogger();
 
@@ -232,6 +234,22 @@ async function main(): Promise<void> {
             curves.set(address, { at: Date.now(), progress });
             return progress;
           },
+    /* A coin no source names a pool for yet: its own curve, by its mint (market.ts `curveOfMint`).
+       Not kept: it is asked only for a coin with no pool, usually in its first minute. */
+    curveOfMint:
+      chain === null
+        ? null
+        : async (mint: string) => {
+            const address = curveAddress(mint);
+            const account = await chain.curveAccount(address);
+            if (account === null) return null;
+            return {
+              address,
+              progress: curveProgressOf(account),
+              complete: account.complete,
+              untouched: account.realSolLamports === 0n && account.realTokenUnits === INITIAL_REAL_TOKEN_UNITS,
+            };
+          },
   };
 
   const lookupQuotes = dexscreenerQuotes({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS });
@@ -326,7 +344,12 @@ async function main(): Promise<void> {
     now: Date.now,
     solCandles: async (untilMs, minutes) => (await marketData.history(SOL, untilMs, 1, minutes)).candles,
   });
-  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(), launchOdds: createLaunchOdds() };
+  /* fomo theses for the chart's trader bubbles (theses.ts). fomoapi.io Bearer key (FOMOAPI_KEY),
+     $250+ positions only; newest page every 15 min, four pages of history every 2 h. Null key: theses section absent, nothing asked. */
+  const theses = createTheses({ apiKey: cfg.fomoApiKey, fetch: globalThis.fetch, now: Date.now, log: deps.log, recentKeepMs: 900_000, historyKeepMs: 7_200_000, perMinute: 20 });
+  /* Deposits from other chains that land as SOL, through Aurora Intents (deposits.ts). Null key: Solana only. */
+  const deposits = createDeposits({ apiKey: cfg.auroraIntentsKey, fetch: globalThis.fetch, now: Date.now, log: deps.log, perMinute: 120 });
+  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(), launchOdds: createLaunchOdds(), theses, deposits };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */

@@ -192,11 +192,54 @@ export function createPool(role: DbRole, options: PoolOptions = {}): Pool {
   return pool;
 }
 
+/* The characters a value puts on the wire as a text parameter, near enough: what decides which
+   statement fills the process's network egress, which the database itself does not record. */
+const sizeOf = (v: unknown): number =>
+  v === null || v === undefined ? 0
+  : typeof v === 'string' ? v.length
+  : Array.isArray(v) ? v.reduce<number>((n, x) => n + sizeOf(x) + 1, 2)
+  : v instanceof Uint8Array ? v.byteLength * 2
+  : v instanceof Date ? 24
+  : typeof v === 'object' ? JSON.stringify(v).length
+  : String(v).length;
+
+const SENT = new Map<string, { calls: number; chars: number; got: number }>();
+
+function countSent(sql: string, params: readonly unknown[] | undefined): { got: number } {
+  const key = sql.slice(0, 160);
+  const chars = sql.length + (params === undefined ? 0 : params.reduce<number>((n, p) => n + sizeOf(p), 0));
+  let hit = SENT.get(key);
+  if (hit === undefined) {
+    hit = { calls: 0, chars: 0, got: 0 };
+    SENT.set(key, hit);
+  }
+  hit.calls += 1;
+  hit.chars += chars;
+  return hit;
+}
+
+type TallyRow = { readonly sql: string; readonly calls: number; readonly chars: number };
+
+/**
+ * The statements that sent the most characters since the last call, and those whose answers brought
+ * the most back (the database's transfer, billed by the database host), heaviest first, with totals;
+ * the tally starts over. For a process to log, so its traffic can be put on the statement causing it.
+ */
+export function takeSentTally(top: number): { readonly totalChars: number; readonly top: readonly TallyRow[]; readonly gotChars: number; readonly topGot: readonly TallyRow[] } {
+  const all = [...SENT.entries()].map(([sql, s]) => ({ sql: sql.replace(/\s+/g, ' '), calls: s.calls, chars: s.chars, got: s.got }));
+  SENT.clear();
+  const sent = [...all].sort((a, b) => b.chars - a.chars).slice(0, top).map(({ sql, calls, chars }) => ({ sql, calls, chars }));
+  const got = [...all].sort((a, b) => b.got - a.got).slice(0, top).map(({ sql, calls, got: chars }) => ({ sql, calls, chars }));
+  return { totalChars: all.reduce((n, s) => n + s.chars, 0), top: sent, gotChars: all.reduce((n, s) => n + s.got, 0), topGot: got };
+}
+
 /** Adapt a Pool or a checked-out client to the narrow interface repositories take. */
 export function asDb(source: Pool | PoolClient): Db {
   return {
     async query<R extends QueryResultRow>(sql: string, params?: readonly unknown[]): Promise<R[]> {
+      const tally = countSent(sql, params);
       const result = await source.query<R>(sql, params ? [...params] : undefined);
+      tally.got += sizeOf(result.rows);
       return result.rows;
     },
   };
@@ -250,7 +293,12 @@ export function serialDb(client: Pick<PoolClient, 'query'>): Db {
   let tail: Promise<unknown> = Promise.resolve();
   return {
     query<R extends QueryResultRow>(sql: string, params?: readonly unknown[]): Promise<R[]> {
-      const run = tail.then(async () => (await client.query<R>(sql, params ? [...params] : undefined)).rows);
+      const tally = countSent(sql, params);
+      const run = tail.then(async () => {
+        const rows = (await client.query<R>(sql, params ? [...params] : undefined)).rows;
+        tally.got += sizeOf(rows);
+        return rows;
+      });
       tail = run.catch(() => undefined);
       return run;
     },

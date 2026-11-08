@@ -30,6 +30,7 @@ import { createLogger, errorText } from './log.ts';
 import type { Loop } from './loop.ts';
 import { supervise, type SupervisorDeps } from './supervisor.ts';
 import { withRuntime } from './wiring.ts';
+import { takeSentTally } from '@insidor/store';
 
 import { admitLoop } from './loops/admit.ts';
 import { detectLoop } from './loops/detect.ts';
@@ -224,7 +225,11 @@ async function main(): Promise<void> {
       }),
       /* Every new coin's metadata, and where it came from. Its own loop so a slow gateway
          never holds up the search. */
-      universeLoop(runtime.universe, runtime.lookUpCoins, runtime.keepCoins),
+      /* ★ COIN KEEP OFF (the owner, 2026-11-03: "i dont want to delete anything"). Its read (store
+         coin-universe.ts NAMED_COINS / KEPT_ALWAYS) ran into the 300 s limit and was cancelled on
+         every pass that night — never finishing, one of the database's heaviest readers while it was
+         pinned at 99% — and what it exists to do is delete coins. Nothing is deleted while it is off. */
+      universeLoop(runtime.universe, runtime.lookUpCoins, null),
       /* The owner's pasted missed posts, on the learning book: its own loop so a paste is worked
          within a minute whether discovery is on or not (loops/missed.ts). */
       missedLoop(runtime.missedPosts),
@@ -286,6 +291,16 @@ async function main(): Promise<void> {
 
     const running = loops.map((loop) => supervise(loop, supervisorDeps));
     log.info('supervising', { loops: loops.map((l) => l.stage) });
+
+    /* Which statements fill the runner's network egress — the largest line on the hosting bill
+       (2026-11-07: ~45 GB a day to the database, and Postgres records no parameter sizes). */
+    const tallying = setInterval(() => {
+      const t = takeSentTally(10);
+      const rows = (xs: typeof t.top) => xs.map((s) => ({ mb: Math.round(s.chars / 1e4) / 100, calls: s.calls, sql: s.sql.slice(0, 120) }));
+      log.info('db sent tally', { mb: Math.round(t.totalChars / 1e4) / 100, top: rows(t.top) });
+      log.info('db received tally', { mb: Math.round(t.gotChars / 1e4) / 100, top: rows(t.topGot) });
+    }, 600_000);
+    tallying.unref();
 
     // Both listeners stay registered, so a second SIGTERM from an impatient
     // deploy is absorbed rather than killing the process mid-run: `resolve` on
