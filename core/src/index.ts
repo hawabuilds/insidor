@@ -60,7 +60,7 @@ export { NO_PICTURE_INPUTS, nameKey } from './group/picture.ts';
 export { NAME_SPAN_PREFIX, nameCarriers, nameSpanKey, withNameCarriers } from './group/name-span.ts';
 export type { PictureInputs } from './group/picture.ts';
 /* Narratives: the posts the judge passed, grouped by meaning and one shared detail (group/narrative.ts). */
-export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries, totalReachSeries, groupable, groupNarratives, hiddenByOwner, hugeAndClimbing, narrativeCoin, narrativeReach, narrativeShown, narrativeStanding, pairKey, reachGained, sharedDetail } from './group/narrative.ts';
+export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries, totalReachSeries, groupable, groupNarratives, hiddenByOwner, hugeAndClimbing, narrativeCoin, narrativeReach, narrativeShown, narrativeStanding, pairKey, pickFitsNarrative, reachGained, sameSubjectNamed, sharedDetail } from './group/narrative.ts';
 /* The early posts: stored posts the regroup could not see, matched back into its narratives (group/narrative-early.ts). */
 export { earlyMatches, earlyShortlist } from './group/narrative-early.ts';
 export type { EarlyInput, EarlyNarrative } from './group/narrative-early.ts';
@@ -68,7 +68,7 @@ export type { EarlyInput, EarlyNarrative } from './group/narrative-early.ts';
 export { keepNarratives, narrativeDead, ownerAdds, ownerMerges, ownerSplits, removedPosts, survivorOf } from './group/narrative-keep.ts';
 export type { KeepInput, KeptPass, NarrativeState, OwnerAdd, OwnerSplit } from './group/narrative-keep.ts';
 /* One story, one narrative: a new group joins the narrative it is the same subject as; a newer duplicate merges into the older (group/narrative-same.ts). */
-export { joinExisting, sameSubject, sameSubjectMerges, subjectName, subjectOf, subjectPosts } from './group/narrative-same.ts';
+export { joinExisting, oneFamily, sameSubject, sameSubjectMerges, subjectName, subjectOf, subjectPosts } from './group/narrative-same.ts';
 export type { NarrativeSubject, SubjectPost } from './group/narrative-same.ts';
 /* The starting post, one story across languages, and the viral floor (group/narrative-origin.ts). */
 export { barWindowMs, linkReach, standsOnViralPost, traceStories, withReproductions } from './group/narrative-origin.ts';
@@ -200,6 +200,10 @@ export { biggestOfName, guessBacked, hashGap, launchMatches, namedInText, oneCoi
 export { statedInText, statesName, type StatedBars } from './match/stated-name.ts';
 export { rankRunnerPosts, runnerTies, type RunnerBars, type RunnerCoin, type RunnerMatch, type RunnerPost } from './match/missed-runner.ts';
 export { runnerHandover, runsAt, type CoinHour, type HandoverBars, type HandoverCoin, type HandoverHeld, type HandoverOutcome } from './match/runner-handover.ts';
+/* A coin whose largest holders hold one same amount is one holder (match/bundle.ts, Policy.oneCoin.bundle). */
+export { bundledHolders } from './match/bundle.ts';
+/* A coin traded by a volume bot: the same wallets and the same buy count minute after minute (match/volume-bot.ts, Policy.oneCoin.volumeBot). */
+export { volumeBot, type BotMinute, type VolumeBotBars } from './match/volume-bot.ts';
 /* The early pick under $20K, on the launch wave's market readings (match/early-pick.ts, Policy.oneCoin.early). */
 export { earlyPick, riseOf, type EarlyBars, type EarlyCoin, type EarlyPick } from './match/early-pick.ts';
 export type { Basis as OneCoinBasis, Contender, ExistingCoin, Holder as OneCoinHolder, LaunchMatch, LaunchMatchBars, LaunchSide, MarketFacts, MatchEvidence, MatchPost, OneCoinBars, OneCoinOutcome, OutReason, PriorBars, PriorCoin, Standing as OneCoinStanding, TradeFacts, WaitingReason } from './match/one-coin.ts';

@@ -1,0 +1,18 @@
+{
+  "id": "insidor",
+  "name": "Insidor",
+  "version": "2.1.0",
+  "author": "@insidorapp",
+  "summary": "Doom-scroll today's most viewed memes and their coins, with live charts.",
+  "icon": "eye",
+  "accent": "7C4DFF",
+  "category": "social",
+  "permissions": [
+    "led",
+    "http"
+  ],
+  "hosts": [
+    "insidor.app",
+    "read-production-a6c0.up.railway.app"
+  ]
+}

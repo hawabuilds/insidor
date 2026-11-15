@@ -44,5 +44,5 @@ test('an error number inside a base64 data line is not read as that error', () =
 test('a balance is the sum of the wallet\'s accounts for the coin; none held is zero', () => {
   const account = (amount: string) => ({ pubkey: 'A', account: { data: { parsed: { info: { tokenAmount: { amount, decimals: 6, uiAmountString: '0' } } } } } });
   assert.deepEqual(readTokenBalance({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: [account('1500000'), account('500000')] } }), { amount: '2000000', decimals: 6 });
-  assert.deepEqual(readTokenBalance({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: [] } }), { amount: '0', decimals: 0 });
+  assert.deepEqual(readTokenBalance({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: [] } }), { amount: '0', decimals: null });
 });

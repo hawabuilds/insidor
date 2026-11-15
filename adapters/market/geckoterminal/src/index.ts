@@ -4,7 +4,7 @@
  *
  * ★ ITS OWN RATE LIMIT IS THE CONSTRAINT, SO ITS ANSWERS ARE KEPT. The free API allows a few
  * dozen calls a minute for everyone sharing an address. A pool is kept two minutes, candles from
- * fifteen seconds (one-minute view) to ten minutes (one-day view), trades twelve seconds; and a
+ * thirty seconds (one-minute view) to ten minutes (one-day view), trades twelve seconds; and a
  * refresh that fails serves the last good answer rather than none. Two people opening one coin
  * cost one call.
  *
@@ -23,28 +23,42 @@ import { billingReason } from './billing.ts';
 
 import type { CoinSearch, CoinSearchHit } from '@insidor/contracts/ports/coin-search.ts';
 
-import { aggregate, primaryPool, readCandles, readPools, readTrades, readVolumeCandles, type Candle, type Pool, type Trade, type VolumeCandle } from './read.ts';
+import { aggregate, primaryPool, readCandles, readFullCandles, readPools, readTrades, readVolumeCandles, type Candle, type FullCandle, type Pool, type Trade, type VolumeCandle } from './read.ts';
 import { readSearch, SEARCH_PAGE } from './search.ts';
 import { readNewLaunches, type NewLaunch } from './new-pools.ts';
 
-export { aggregate, ownSide, pairedWith, primaryPool, readCandles, readPools, readTrades, readVolumeCandles } from './read.ts';
+export { aggregate, ownSide, pairedWith, primaryPool, readCandles, readFullCandles, readPools, readTrades, readVolumeCandles } from './read.ts';
 export { readSearch, SEARCH_PAGE } from './search.ts';
 export { NEW_POOLS_PAGE, readNewLaunches } from './new-pools.ts';
 export type { NewLaunch, PairedToken } from './new-pools.ts';
-export type { Candle, Pool, PoolToken, Trade, VolumeCandle } from './read.ts';
+export type { Candle, FullCandle, Pool, PoolToken, Trade, VolumeCandle } from './read.ts';
 
 export const VENDOR = 'geckoterminal';
 /** Trador's six views, plus six hours, which the search and the history pilot read a coin's peak from. */
 export const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '6h', '1D'] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
-/** The vendor's candle request for each view, and how long its answer is kept. */
+/**
+ * The vendor's candle request for each view, and how long its answer is kept.
+ *
+ * ★ 15m AND 4h ARE BUILT FROM THE 5m AND 1h READS, NOT ASKED FOR (the owner, 2026-11-14: SKYNET's
+ * chart said "could not be read"). On the free plan the vendor refuses requests in bursts, and a view
+ * with no kept answer then has no chart at all. 15m and 4h are the All view's candles for a coin a day
+ * or a few weeks old; asked for separately, each was one more read to be refused, while the 5m and 1h
+ * reads the page and the read-ahead keep were already in hand. Built from those they cost no request
+ * of their own and cover 3.5 days (15m) and 41 days (4h), more than All asks either for.
+ *
+ * ★ KEPT TWICE AS LONG AS BEFORE (same day): an open page re-reads every four seconds, and at 15 s
+ * a single open 1m view spent four of the minute's 25 requests on candles alone. Between reads the
+ * page lays every live trade onto its last candle (mobile live-market.ts), so the newest candle moves
+ * anyway; the kept history only needs to be minutes fresh.
+ */
 const CANDLES: Record<Timeframe, { readonly unit: 'minute' | 'hour' | 'day'; readonly aggregate: number; readonly mergeMs: number | null; readonly keepMs: number }> = {
-  '1m': { unit: 'minute', aggregate: 1, mergeMs: null, keepMs: 15_000 },
-  '5m': { unit: 'minute', aggregate: 5, mergeMs: null, keepMs: 30_000 },
-  '15m': { unit: 'minute', aggregate: 15, mergeMs: null, keepMs: 60_000 },
-  '1h': { unit: 'hour', aggregate: 1, mergeMs: null, keepMs: 60_000 },
-  '4h': { unit: 'hour', aggregate: 4, mergeMs: null, keepMs: 300_000 },
+  '1m': { unit: 'minute', aggregate: 1, mergeMs: null, keepMs: 30_000 },
+  '5m': { unit: 'minute', aggregate: 5, mergeMs: null, keepMs: 60_000 },
+  '15m': { unit: 'minute', aggregate: 5, mergeMs: 15 * 60_000, keepMs: 60_000 },
+  '1h': { unit: 'hour', aggregate: 1, mergeMs: null, keepMs: 120_000 },
+  '4h': { unit: 'hour', aggregate: 1, mergeMs: 4 * 3_600_000, keepMs: 120_000 },
   /* The vendor has no six-hour bucket; hourly candles are merged six at a time. */
   '6h': { unit: 'hour', aggregate: 1, mergeMs: 6 * 3_600_000, keepMs: 300_000 },
   '1D': { unit: 'day', aggregate: 1, mergeMs: null, keepMs: 600_000 },
@@ -64,6 +78,15 @@ const CANDLE_LIMIT = 1_000;
  * paid key's.
  */
 const CALLS_PER_MINUTE: Record<GeckoPlan, number> = { free: 25, demo: 25, pro: 250 };
+/**
+ * ★ A PERSON BEFORE A ROUND OF READING AHEAD (the owner, 2026-11-13: Ground took a long while to open
+ * and said its trades could not be read). A background read — services/read market-warm.ts reading
+ * For You's coins ahead — is sent only while at least this share of the minute is still unspent, so
+ * a token page somebody opens always finds the rest. On the free plan (25 a minute) one warm round of
+ * 40 coins used to spend the whole minute, and every coin it did not cover answered "could not be
+ * read" until the next one.
+ */
+const PERSON_SHARE = 0.5;
 const MINUTE_MS = 60_000;
 
 /**
@@ -88,6 +111,14 @@ export interface GeckoConfig {
   readonly fetch: typeof globalThis.fetch;
   readonly timeoutMs: number;
   readonly now: () => number;
+  /**
+   * ★ WHERE A COIN'S POOL IS FOUND, WHEN NOT HERE (the owner, 2026-11-13: 364's chart failed on this
+   * vendor's 429 for its pool lookup). Set, `coin` and `pool` ask it first and this vendor only when it
+   * fails or names no pool, so a token page spends this vendor's minute on candles and trades alone. It
+   * must name the pool by the same on-chain address and in this vendor's dex ids (`pump-fun` for a
+   * curve). `history` never uses it: it keeps this vendor's own choice of pool.
+   */
+  readonly poolOf?: (mint: string) => Promise<Pool | null>;
 }
 
 export interface CoinMarket {
@@ -97,9 +128,14 @@ export interface CoinMarket {
   readonly trades: readonly Trade[] | null;
 }
 
+/** How a read is asked: `background` for one nobody is waiting on, which yields the minute to people. */
+export interface ReadOptions {
+  readonly background?: boolean;
+}
+
 export interface MarketData extends CoinSearch {
   /** The coin's primary pool, its candles for one view, and its latest trades. */
-  coin(mint: string, timeframe: Timeframe): Promise<CoinMarket>;
+  coin(mint: string, timeframe: Timeframe, options?: ReadOptions): Promise<CoinMarket>;
   /**
    * The coin's primary pool alone, kept as `coin` keeps it (the same key, so either warms the other):
    * for a token page whose candles and trades come from elsewhere but which still names its pool.
@@ -125,6 +161,20 @@ export interface MarketData extends CoinSearch {
    * Not kept: each call asks about a different stretch of time.
    */
   history(mint: string, untilMs: number, bucketMinutes: number, limit: number): Promise<{ readonly pool: Pool | null; readonly candles: readonly VolumeCandle[] }>;
+  /**
+   * The coin's last `CANDLE_LIMIT` hours in its primary pool — about six weeks — as whole candles with
+   * their dollar volume, oldest first: what the calls board's peaks are read from (the runner's
+   * work/call-history.ts, 0171). `pool: null` when the vendor lists no pool for the coin. Not kept:
+   * each read is for writing down, and the last hour is still moving.
+   */
+  hourly(mint: string, options?: { readonly background?: boolean }): Promise<{ readonly pool: Pool | null; readonly candles: readonly FullCandle[] }>;
+  /**
+   * A called coin's one-minute candles ending before `beforeMs`, up to the vendor's thousand, in
+   * dollars and with the dollars traded (the calls board's call hour, 0174). `poolAddress` skips the
+   * pool lookup when the caller already holds the coin's pool from its hourly read; `pool` is null
+   * when the coin has none.
+   */
+  minutes(mint: string, beforeMs: number, options?: { readonly background?: boolean; readonly poolAddress?: string }): Promise<{ readonly pool: string | null; readonly candles: readonly FullCandle[] }>;
 }
 
 /** The vendor serves this many pages of a listing and no more. */
@@ -141,11 +191,12 @@ export function geckoterminal(config: GeckoConfig): MarketData {
   const kept = new Map<string, { at: number; value: unknown; pending?: Promise<unknown> }>();
   const sent: number[] = [];
 
-  /** Whether one more request fits in this minute; if it does, it is counted. */
-  function admit(): boolean {
+  /** Whether one more request fits in this minute; if it does, it is counted. A background one fits only in the share not kept for people. */
+  function admit(background: boolean): boolean {
     const now = config.now();
     while (sent.length > 0 && now - (sent[0] ?? 0) >= MINUTE_MS) sent.shift();
-    if (sent.length >= CALLS_PER_MINUTE[plan]) return false;
+    const limit = CALLS_PER_MINUTE[plan];
+    if (sent.length >= (background ? Math.floor(limit * (1 - PERSON_SHARE)) : limit)) return false;
     sent.push(now);
     return true;
   }
@@ -186,8 +237,8 @@ export function geckoterminal(config: GeckoConfig): MarketData {
     }
   }
 
-  async function get(path: string): Promise<unknown> {
-    if (!admit()) throw new VendorUnavailable(VENDOR, path.split('?')[0] ?? path, 'held back: this minute\'s requests are spent');
+  async function get(path: string, background = false): Promise<unknown> {
+    if (!admit(background)) throw new VendorUnavailable(VENDOR, path.split('?')[0] ?? path, 'held back: this minute\'s requests are spent');
     let response: Response;
     try {
       response = await config.fetch(`${config.baseUrl.replace(/\/+$/, '')}${path}`, { headers, signal: AbortSignal.timeout(config.timeoutMs) });
@@ -202,6 +253,17 @@ export function geckoterminal(config: GeckoConfig): MarketData {
     const body: unknown = await response.json();
     vendorAnswered(VENDOR);
     return body;
+  }
+
+  /* A token page's pool: `poolOf` first when set, this vendor when it fails or names none; kept either way. */
+  function coinPool(mint: string, background: boolean): Promise<Pool | null> {
+    return cached(`pool:${mint}`, POOL_KEEP_MS, async () => {
+      if (config.poolOf !== undefined) {
+        const found = await config.poolOf(mint).catch(() => null);
+        if (found !== null) return found;
+      }
+      return primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1&include=${POOL_INCLUDE}`, background)));
+    });
   }
 
   return {
@@ -231,23 +293,41 @@ export function geckoterminal(config: GeckoConfig): MarketData {
       return { pool, candles: readVolumeCandles(raw) };
     },
 
-    pool(mint) {
-      return cached(`pool:${mint}`, POOL_KEEP_MS, async () => primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1&include=${POOL_INCLUDE}`))));
+    async hourly(mint, options) {
+      const background = options?.background === true;
+      const pool = await coinPool(mint, background);
+      if (pool === null) return { pool: null, candles: [] };
+      const raw = await get(`/networks/solana/pools/${pool.address}/ohlcv/hour?aggregate=1&limit=${CANDLE_LIMIT}&token=${mint}&currency=usd`, background);
+      return { pool, candles: readFullCandles(raw) };
     },
 
-    async coin(mint, timeframe) {
-      const pool = await cached(`pool:${mint}`, POOL_KEEP_MS, async () => primaryPool(readPools(await get(`/networks/solana/tokens/${mint}/pools?page=1&include=${POOL_INCLUDE}`))));
+    async minutes(mint, beforeMs, options) {
+      const background = options?.background === true;
+      const pool = options?.poolAddress ?? (await coinPool(mint, background))?.address ?? null;
+      if (pool === null) return { pool: null, candles: [] };
+      const before = Math.floor(beforeMs / 1000);
+      const raw = await get(`/networks/solana/pools/${pool}/ohlcv/minute?aggregate=1&before_timestamp=${before}&limit=${CANDLE_LIMIT}&token=${mint}&currency=usd`, background);
+      return { pool, candles: readFullCandles(raw) };
+    },
+
+    pool(mint) {
+      return coinPool(mint, false);
+    },
+
+    async coin(mint, timeframe, options) {
+      const background = options?.background === true;
+      const pool = await coinPool(mint, background);
       if (pool === null) return { pool: null, candles: [], trades: [] };
       const spec = CANDLES[timeframe];
       const part = <T>(read: Promise<T>): Promise<T | null> => read.catch(() => null);
       const [candles, trades] = await Promise.all([
+        /* Kept by the vendor read, not the view, so 15m and 4h share the 5m and 1h answers. */
         part(
-        cached(`candles:${pool.address}:${timeframe}`, spec.keepMs, async () => {
-          const raw = await get(`/networks/solana/pools/${pool.address}/ohlcv/${spec.unit}?aggregate=${spec.aggregate}&limit=${CANDLE_LIMIT}&token=${mint}&currency=usd`);
-          const rows = readCandles(raw);
-          return spec.mergeMs === null ? rows : aggregate(rows, spec.mergeMs);
-        })),
-        part(cached(`trades:${pool.address}`, TRADES_KEEP_MS, async () => readTrades(await get(`/networks/solana/pools/${pool.address}/trades`), mint))),
+          cached(`candles:${pool.address}:${spec.unit}:${spec.aggregate}`, spec.keepMs, async () =>
+            readCandles(await get(`/networks/solana/pools/${pool.address}/ohlcv/${spec.unit}?aggregate=${spec.aggregate}&limit=${CANDLE_LIMIT}&token=${mint}&currency=usd`, background)),
+          ).then((rows) => (rows === null || spec.mergeMs === null ? rows : aggregate(rows, spec.mergeMs))),
+        ),
+        part(cached(`trades:${pool.address}`, TRADES_KEEP_MS, async () => readTrades(await get(`/networks/solana/pools/${pool.address}/trades`, background), mint))),
       ]);
       return { pool, candles, trades };
     },

@@ -73,5 +73,7 @@ export type CoinMarket =
       readonly pair: MarketPair | null;
       /** The coin's own ticker and name as that pool lists them; null when it did not say. */
       readonly coin: { readonly ticker: string | null; readonly name: string | null } | null;
+      /** The chart's pool by address, asked of the market source directly when this read came back short; null when no pool is known. */
+      readonly poolAddress: string | null;
     }
   | { readonly kind: 'unavailable'; readonly timeframe: MarketTimeframe };

@@ -3,7 +3,7 @@
  * name, its origin post (or the typed reason there is none), its first coin and its peak. A past
  * narrative opens no story page — it was never on the board — and its coins are kept forever.
  *
- * Real schema (PGlite), the real search. The market source is a stand-in.
+ * Real schema (PGlite), the real search. The market source and the chain's curve reads are stand-ins.
  */
 
 import { strict as assert } from 'node:assert';
@@ -53,6 +53,8 @@ before(async () => {
 const search = () => createSearch({
   db, log: SILENT, policy: DEFAULT_POLICY.search, sources: [{ name: 'x', source: listing }],
   curveProgress: null, images: null, market: null, now: () => NOW,
+  /* Both are pump.fun coins as the chain tells it: search lists only those (search.ts header). */
+  curvePlaces: async () => new Map([[ALIVE, 'graduated' as const], [OTHER, 'curve' as const]]),
 });
 
 test('★ an alive coin carries today\'s market cap and the narrative it belongs to; a namesake does not', async () => {

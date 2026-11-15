@@ -20,13 +20,15 @@
 import { Client, Pool } from 'pg';
 
 import { DEFAULT_POLICY } from '@insidor/contracts';
+import { OBSERVED_ASSET_ORIGINS } from '@insidor/contracts/asset.ts';
 import { portfolioReader } from '@insidor/chain-portfolio';
-import { dexscreenerProfiles, dexscreenerQuotes, dexscreenerSearch, type CoinProfile } from '@insidor/market-dexscreener';
+import { dexscreenerProfiles, dexscreenerQuotes, dexscreenerSearch, httpClient as dexscreenerPairs, type CoinProfile } from '@insidor/market-dexscreener';
 import { unclaimedCreatorFees } from '@insidor/venue-solana-pumpfun/curve-trade.ts';
 import { geckoterminal } from '@insidor/market-geckoterminal';
 import { geckoterminalHolders, keyHeaders } from '@insidor/market-geckoterminal/holders.ts';
 import { geckoterminalTokenPrices } from '@insidor/market-geckoterminal/prices.ts';
 import { chainClient, curveAddress, curveProgressOf, INITIAL_REAL_TOKEN_UNITS } from '@insidor/venue-solana-pumpfun';
+import { curvePlaces } from '@insidor/venue-solana-pumpfun/curve-rpc.ts';
 
 import { loadReadConfig } from './config.ts';
 import { BOARD_CHANNEL, createNotifier, type ListenSocket } from './listen.ts';
@@ -37,10 +39,16 @@ import { createPrepared, type PreparedAnswers } from './prepared.ts';
 import { handle } from './routes.ts';
 import { createNarrativeLists } from './narrative-sorts.ts';
 import { createSorts } from './post-sorts.ts';
+import { createBadgePics } from './badge.ts';
+import { createBadgeVideo } from './badge-video.ts';
+import { createBadgeStill } from './badge-still.ts';
+import { createBadgeLive } from './badge-live.ts';
 import { createRunningCoins } from './running-coins.ts';
+import { createCalls } from './calls.ts';
 import { createLaunchOdds } from './launch-odds.ts';
 import { createMarketWarm } from './market-warm.ts';
 import { heldTradesFrom } from './own-market.ts';
+import { dexPool } from './dex-pool.ts';
 import { coinHitFromQuote, createSearch } from './search.ts';
 import { createTradeCard } from './trade-card.ts';
 import { createWallet } from './wallet.ts';
@@ -206,6 +214,10 @@ async function main(): Promise<void> {
      RPC; without one, curve progress is a dash. Each curve read is kept fifteen seconds. */
   const chain = cfg.rpcUrl === null ? null : chainClient({ launchpadBaseUrl: '', rpcUrl: cfg.rpcUrl, fetch: globalThis.fetch });
   const curves = new Map<string, { at: number; progress: number | null }>();
+  const pictures = new Map<string, string | null>();
+  /* ★ A token page's pool from the keyless pair source (dex-pool.ts), so the market source's minute
+     buys candles and trades only; the market source finds the pool itself only when that fails. */
+  const poolOf = dexPool(dexscreenerPairs({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }).pairsForToken);
   const marketData = geckoterminal({
     plan: cfg.marketData.plan,
     ...(cfg.marketData.apiKey === null ? {} : { apiKey: cfg.marketData.apiKey }),
@@ -213,14 +225,20 @@ async function main(): Promise<void> {
     fetch: globalThis.fetch,
     timeoutMs: MARKET_TIMEOUT_MS,
     now: Date.now,
+    poolOf,
   });
-  /* ★ An older coin's chart from the keyless public API when `MARKET_OLDER_CANDLES=free` (config.ts). */
-  const olderCoins = cfg.olderCandlesFree
-    ? geckoterminal({ plan: 'free', baseUrl: 'https://api.geckoterminal.com/api/v2', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS, now: Date.now })
+  /* ★ An older coin's chart from the keyless public API when `MARKET_OLDER_CANDLES=free` (config.ts).
+     ★ NOT A SECOND CLIENT WHEN THE MAIN ONE IS ALREADY KEYLESS (2026-11-14, SKYNET "could not be read"):
+     two clients of one free API kept two caches and two minute budgets, so the For You read-ahead
+     warmed the one token pages never read, and every cold page asked the vendor itself. One client
+     shares one cache: what the read-ahead, search and the profile read, a token page shows at once. */
+  const olderCoins = cfg.olderCandlesFree && cfg.marketData.plan !== 'free'
+    ? geckoterminal({ plan: 'free', baseUrl: 'https://api.geckoterminal.com/api/v2', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS, now: Date.now, poolOf })
     : undefined;
   const market = {
     market: marketData,
     ...(olderCoins === undefined ? {} : { olderCoins }),
+    readAhead: true,
     /* Our own candles and chainwatch's latest trades first (own-market.ts); the source above otherwise. */
     heldTrades: heldTradesFrom(cfg.liveUpstreamUrl, HELD_TRADES_TIMEOUT_MS),
     curveProgress:
@@ -233,6 +251,18 @@ async function main(): Promise<void> {
             const progress = account === null ? null : curveProgressOf(account);
             curves.set(address, { at: Date.now(), progress });
             return progress;
+          },
+    /* The pool's other token's own picture (market.ts `picture`): read from the chain once per token and
+       kept, a few hundred tokens at most (SOL, the stablecoins, the stock tokens), so it costs nothing per page. */
+    picture:
+      chain === null
+        ? null
+        : async (mint: string) => {
+            if (pictures.has(mint)) return pictures.get(mint) ?? null;
+            const found = (await chain.imageUris([mint])).get(mint) ?? null;
+            if (pictures.size > 2_000) pictures.clear();
+            pictures.set(mint, found);
+            return found;
           },
     /* A coin no source names a pool for yet: its own curve, by its mint (market.ts `curveOfMint`).
        Not kept: it is asked only for a coin with no pool, usually in its first minute. */
@@ -253,7 +283,9 @@ async function main(): Promise<void> {
   };
 
   const lookupQuotes = dexscreenerQuotes({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS });
-  /* The Search tab: our own rows plus two market data sources, searched live (search.ts). */
+  /* The Search tab: our own rows plus the keyless pair source, searched live (search.ts).
+     ★ Not the market source since 2026-11-13: on its free minute every keystroke's search spent what a
+     token page's chart needs, and its 429s left charts unread; the pair source allows 300 a minute. */
   const search = createSearch({
     ...deps,
     policy: DEFAULT_POLICY.search,
@@ -261,9 +293,11 @@ async function main(): Promise<void> {
       /* `launchpadToo`: a second question so a common word's other-chain pairs do not crowd the
          launchpad's coins out of the vendor's 30 (adapters/market/dexscreener search.ts). */
       { name: 'dexscreener', source: dexscreenerSearch({ baseUrl: 'https://api.dexscreener.com', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS, launchpadToo: true }) },
-      { name: 'geckoterminal', source: marketData },
     ],
     curveProgress: market.curveProgress,
+    /* Only coins that went through pump.fun's curve are searchable (search.ts header): each hit's curve, 100
+       mints a call, one call for a whole search's coins. */
+    curvePlaces: cfg.rpcUrl === null ? null : async (mints) => (await curvePlaces({ rpcUrl: cfg.rpcUrl ?? '', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }, mints)).places,
     images: chain === null ? null : (mints) => chain.imageUris(mints),
     market: marketData,
     /* A held coin we never indexed, opened by its address (search.ts `open`): the keyless pair
@@ -349,7 +383,24 @@ async function main(): Promise<void> {
   const theses = createTheses({ apiKey: cfg.fomoApiKey, fetch: globalThis.fetch, now: Date.now, log: deps.log, recentKeepMs: 900_000, historyKeepMs: 7_200_000, perMinute: 20 });
   /* Deposits from other chains that land as SOL, through Aurora Intents (deposits.ts). Null key: Solana only. */
   const deposits = createDeposits({ apiKey: cfg.auroraIntentsKey, fetch: globalThis.fetch, now: Date.now, log: deps.log, perMinute: 120 });
-  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(), launchOdds: createLaunchOdds(), theses, deposits };
+  /* Insidor's own calls (calls.ts): worked out in the background from the first request, one coin at a time. */
+  const calls = createCalls({ db: deps.db, log: deps.log, origins: OBSERVED_ASSET_ORIGINS });
+  /* The badge's pictures (badge.ts): our bucket's copies, shrunk to pixel rows. No PICTURE_BASE: a 404. */
+  const badgePics = createBadgePics({ base: cfg.pictureBase, fetch: (url) => globalThis.fetch(url, { signal: AbortSignal.timeout(4_000) }) });
+  /* The badge feed's unread caps (badge.ts): the token page's kept profiles, the rest in one batched call. */
+  const badgeCaps = async (addresses: readonly string[]): Promise<ReadonlyMap<string, number>> => {
+    const now = Date.now();
+    const stale = addresses.filter((a) => { const k = keptProfiles.get(a); return k === undefined || now - k.at >= PROFILE_KEEP_MS; });
+    if (stale.length > 0) {
+      const read = await profiles.profiles(stale);
+      for (const a of stale) {
+        if (keptProfiles.size >= PROFILES_KEPT) keptProfiles.delete(keptProfiles.keys().next().value ?? '');
+        keptProfiles.set(a, { at: now, profile: read.get(a) ?? null });
+      }
+    }
+    return new Map(addresses.flatMap((a) => { const cap = keptProfiles.get(a)?.profile?.marketCapUsd; return typeof cap === 'number' ? [[a, cap] as const] : []; }));
+  };
+  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */
@@ -358,6 +409,15 @@ async function main(): Promise<void> {
   /* ★ Every trade of the coins on the phones' screens, from the coin watcher (live-coins.ts). */
   const liveCoins = createLiveCoins(cfg.liveUpstreamUrl, log);
   const server = createReadServer({ ...routeDeps, allowedOrigins: cfg.allowedOrigins, stream, prepared, liveCoins });
+  /* The badge's sockets: video (badge-video.ts) and full-resolution pictures (badge-still.ts), the only upgrades this service answers. */
+  const badgeVideo = createBadgeVideo({ db: deps.db, log });
+  /* The badge's full-resolution pictures (badge-still.ts), on the same kind of socket. */
+  const badgeStill = createBadgeStill({ base: cfg.pictureBase, log, fetch: (url) => globalThis.fetch(url, { signal: AbortSignal.timeout(4_000) }) });
+  /* The badge feed's one open connection (badge-live.ts): the same answers as the routes and sockets above. */
+  const badgeLive = createBadgeLive({ ask: (path) => handle('GET', path, routeDeps, ''), caps: badgeCaps, pics: badgePics, still: badgeStill.still, video: badgeVideo.stream, prepare: badgeVideo.prepare, log });
+  server.on('upgrade', (req, socket) => {
+    if (!badgeLive.upgrade(req, socket) && !badgeVideo.upgrade(req, socket) && !badgeStill.upgrade(req, socket)) socket.destroy();
+  });
 
   server.listen(cfg.port, () => log.info('listening', { port: cfg.port, origins: cfg.allowedOrigins }));
   notifier.start();

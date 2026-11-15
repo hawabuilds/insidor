@@ -27,8 +27,8 @@ import { postPicFile } from '../post-pic.ts';
 import { posterPicFile } from '../poster-pic.ts';
 import type { BoardProvenance, BoardRow, BoardTick, Spark, SparkPoint, Tone } from './wire/board.ts';
 import type { Coin, CoinEvidence, CoinLink, CoinOrigin, MarketCapBasis, PostCoinLink, RacingCoin } from './wire/coin.ts';
-import type { OlderCoin, PostInStory, PostTranslation, QuotedPost, RisingFeed, SharedBy, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
-import type { DiscussionPost, EarliestPost, Evidence, InWindow, NarrativesList, NarrativesPage, PostViews, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
+import type { CardVideo, OlderCoin, PostInStory, PostTranslation, QuotedPost, RisingFeed, SharedBy, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
+import type { DiscussionPost, EarliestPost, Evidence, InWindow, NarrativesList, NarrativesPage, PostViews, RowPost, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
 import type { Candle, CoinMarket, MarketPair, MarketTimeframe, MarketTrade } from './wire/market.ts';
 import type { CreatedCoin, Gain, Holding, Portfolio, PortfolioRange } from './wire/wallet.ts';
 import type { NameIdea, OriginGap, SameNameCoins, SearchCoin, SearchCoins, TickerUse, SearchedCoin, SearchNarrative, SearchPost, SearchResults } from './wire/search.ts';
@@ -186,6 +186,31 @@ export function assertNoInternalVocabulary(raw: unknown, path = '$'): void {
         if (lowered.includes(bad)) throw new WireLeakError(`${path}.${key}`);
       }
       assertNoInternalVocabulary(entry, `${path}.${key}`);
+    }
+  }
+}
+
+/**
+ * ★ THE KEYS ONLY, FOR A REPLY WHOSE EVERY VALUE IS THE MARKET'S OWN FACT (2026-11-14: SKYNET's chart
+ * never drew). A coin's market reply carries the names and logo its pool lists for the token on the
+ * other side, written by whoever launched that token. SKYNET trades against "ANTHROPIC (Anthropic
+ * PreStocks)", whose name is one of the value words above, and the whole reply was refused as a
+ * leak: every view said "could not be read" whatever the market said. A name a stranger gave a token
+ * is not our vendor leaking. Our own field names are still checked; the values are not.
+ */
+export function assertNoInternalKeys(raw: unknown, path = '$'): void {
+  if (Array.isArray(raw)) {
+    raw.forEach((entry, i) => assertNoInternalKeys(entry, `${path}[${i}]`));
+    return;
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    for (const [key, entry] of Object.entries(raw)) {
+      const lowered = key.toLowerCase();
+      if (FORBIDDEN_KEYS.includes(lowered)) throw new WireLeakError(`${path}.${key}`);
+      for (const bad of FORBIDDEN_SUBSTRINGS) {
+        if (lowered.includes(bad)) throw new WireLeakError(`${path}.${key}`);
+      }
+      assertNoInternalKeys(entry, `${path}.${key}`);
     }
   }
 }
@@ -506,6 +531,7 @@ export function decodeStory(raw: unknown, path = '$.story'): Story {
     viewsTotals: decodeViewsGained(o.viewsTotals),
     viewsTotalsAll: decodeViewsGained(o.viewsTotalsAll),
     postViews: decodePostViews(o.postViews),
+    rowPosts: decodeRowPosts(o.rowPosts),
     inWindow: decodeInWindow(o.inWindow, `${path}.inWindow`),
     /* A top coin that does not decode is dropped, never the page: the card then says no coin is settled. */
     topCoin: (() => {
@@ -564,6 +590,43 @@ function decodeViewsGained(raw: unknown): ViewsGained | null {
 }
 
 /** Each listed post's newest views and last-hour gain, by post id; null when the server sent none. */
+/**
+ * A narrative card's row (services/read narrative-rows.ts). A post that does not read (no id, no
+ * site or handle, no words) is left out, never the card; absent, or anything but a list, is no row.
+ */
+function decodeRowPosts(raw: unknown): readonly RowPost[] {
+  if (!Array.isArray(raw)) return [];
+  const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
+  return raw.flatMap((p): RowPost[] => {
+    if (typeof p !== 'object' || p === null || Array.isArray(p)) return [];
+    const r = p as Record<string, unknown>;
+    const id = text(r['id']), sourceLabel = text(r['sourceLabel']), authorLabel = text(r['authorLabel']), excerpt = typeof r['excerpt'] === 'string' ? r['excerpt'] : null;
+    if (id === null || sourceLabel === null || authorLabel === null || excerpt === null) return [];
+    let postedAt: Instant;
+    try {
+      postedAt = instantAt(r['postedAt'], '$.rowPosts.postedAt', 'not_reported');
+    } catch {
+      postedAt = instantFrom(null, 'not_reported');
+    }
+    const views = typeof r['views'] === 'number' && Number.isFinite(r['views']) ? r['views'] : null;
+    return [{
+      id,
+      sourceLabel,
+      authorLabel,
+      authorPictureUrl: httpsOrNull(r['authorPictureUrl']),
+      authorPictureFile: posterPicFile(r['authorPictureFile']),
+      permalink: httpsOrNull(r['permalink']),
+      excerpt,
+      thumbUrl: httpsOrNull(r['thumbUrl']),
+      thumbFile: postPicFile(r['thumbFile']),
+      thumbIsVideo: r['thumbIsVideo'] === true,
+      ...decodeCardVideo(r['video']),
+      postedAt,
+      views,
+    }];
+  });
+}
+
 function decodePostViews(raw: unknown): ReadonlyMap<string, PostViews> | null {
   if (!Array.isArray(raw)) return null;
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -667,6 +730,7 @@ export function decodeRisingPost(raw: unknown, path = '$.post'): RisingPost {
     runningOlder: o.runningOlder === undefined || o.runningOlder === null ? [] : arr(o.runningOlder, `${path}.runningOlder`).map((c, i) => decodeOlderCoin(c, `${path}.runningOlder[${i}]`)),
     ...decodeTranslation(o.translation, `${path}.translation`),
     ...decodeInStory(o.inStory),
+    ...decodeCardVideo(o.video),
     ...decodeQuote(o.quote, `${path}.quote`),
     ...decodeDeleted(o.deletedAt),
     ...decodeSharedBy(o.sharedBy, `${path}.sharedBy`),
@@ -781,6 +845,18 @@ function decodeInStory(raw: unknown): { inStory?: PostInStory } {
   return { inStory: { storyId, title, posts } };
 }
 
+/**
+ * The video a card can play in the feed (services/read card-video.ts). Absent, or anything but an
+ * https mp4: none, and the card shows its still and opens the sheet on a tap, as before.
+ */
+function decodeCardVideo(raw: unknown): { video?: CardVideo } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  const playUrl = httpsOrNull(o['playUrl']);
+  if (playUrl === null || !/\.mp4(\?|$)/i.test(playUrl)) return {};
+  return { video: { playUrl, loops: o['loops'] === true } };
+}
+
 /** One older coin trading since a post: a number we were not sent is a dash, never zero. */
 function decodeOlderCoin(raw: unknown, path: string): OlderCoin {
   const o = pick(obj(raw, path), OLDER_COIN_FIELDS);
@@ -868,7 +944,7 @@ const MARKET_TIMEFRAMES: readonly MarketTimeframe[] = ['1m', '5m', '15m', '1h', 
  * unknown side is dropped, never coloured as either.
  */
 export function decodeCoinMarket(raw: unknown, path = '$.market'): CoinMarket {
-  assertNoInternalVocabulary(raw, path);
+  assertNoInternalKeys(raw, path);
   const o = obj(raw, path);
   const timeframe = MARKET_TIMEFRAMES.find((t) => t === o['timeframe']) ?? '1m';
   if (o['kind'] !== 'read') return { kind: 'unavailable', timeframe };
@@ -903,6 +979,8 @@ export function decodeCoinMarket(raw: unknown, path = '$.market'): CoinMarket {
     curveProgress: o['curveProgress'] === null || o['curveProgress'] === undefined ? null : measured(o['curveProgress'], `${path}.curveProgress`, 'not_reported'),
     pair: marketPair(o['pair'], `${path}.pair`),
     coin: o['coin'] === null || o['coin'] === undefined ? null : { ticker: optStr(obj(o['coin'], `${path}.coin`)['ticker']), name: optStr(obj(o['coin'], `${path}.coin`)['name']) },
+    /* Absent (an older read service): no pool to ask directly. */
+    poolAddress: optStr(o['poolAddress']),
   };
 }
 

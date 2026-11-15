@@ -3,7 +3,8 @@
  * tapped"). Three things, all GETs into the kept reads (shared/kept-reads.ts) under the very keys
  * the screens read, so the screen finds its answer already there and only reads again underneath:
  *
- *   the other tabs   once For You has drawn: the Narratives list this phone last chose
+ *   the other tabs   once For You has drawn: the Narratives list this phone last chose, and the
+ *                    Feed tab's Calls list in its three windows
  *   a post sheet     for each For You card that comes near the screen: GET /post/:id/sheet
  *   a coin page      for each coin row that comes on screen: its facts, its chart's first view,
  *                    its venue, and the chart library's code
@@ -18,7 +19,7 @@
  * differs from the screen's own (Feed.tsx, PostSheet.tsx, TokenView.tsx) reads twice for nothing.
  */
 
-import { fetchCoinAbout, fetchCoinMarket, fetchPostSheet, fetchTradeVenue } from './api/index.ts';
+import { fetchCalls, fetchCoinAbout, fetchCoinMarket, fetchPostSheet, fetchTradeVenue } from './api/index.ts';
 import type { Instant } from './format/measure.ts';
 import { readAhead } from './kept-reads.ts';
 import { afterFirstScreen, preloadChart } from './preload.ts';
@@ -82,7 +83,17 @@ export function readTabsAhead(): () => void {
     const sort = listOf(choice);
     const on = choice.site === 'all' ? null : choice.site;
     ahead(firstPageKey(sort, on, choice.noCoin), readFirstPage(sort, on, choice.noCoin), true);
+    readCallsAhead();
   });
+}
+
+/**
+ * The Feed tab's Calls list in all three windows, under Calls.tsx's own keys and kept on the phone
+ * (the owner, 2026-11-14: "when I switch between the time frames it takes too long ... it should load
+ * instantly, like a normal app"). Three small reads (about 22–72 KB each), so a switch never waits.
+ */
+export function readCallsAhead(): void {
+  for (const span of ['week', 'month', 'all'] as const) ahead(`calls:${span}`, (signal) => fetchCalls(span, signal), true);
 }
 
 /** A post's sheet, as PostSheet.tsx reads it (never its view reading). */

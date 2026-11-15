@@ -1,0 +1,151 @@
+<!doctype html>
+<!--
+  A BADGE'S SCAN PAGE (insidor.app/c/<name>): what a phone opens from the QR on a teammate's
+  Breakpoint badge. Three steps in order: follow them on X, join the Insidor Telegram, open
+  Insidor with their invite code filled in. Each step opens once the one before it is tapped.
+
+  ★ ITS OWN PAGE, NOT THE APP. A stranger at a conference scans it on a phone signal; the app's
+  bundle (sign-in, wallet, feed) is far heavier than three buttons. So it is one static file with
+  nothing to load, routed by vercel.json (/c/:name) and kept out of the service worker (sw.js),
+  which would otherwise keep it as the app's shell.
+
+  ★ A TAP IS NOT A FOLLOW. Nothing here can see whether someone followed or joined; that would
+  take X's paid API. A step opens the next when its button is tapped. The invite code is the only
+  real gate, and the server checks it (services/social invites.ts).
+
+  ★ THE TEAM LIST IS HERE. Each badge's QR is printed into the badge for good, so a name in TEAM
+  must keep working: change a code or handle, never remove a name that a badge carries. The code
+  must be a partner code that exists (Owner tools), or every scan ends at "unknown code". A name
+  not in TEAM still gets a page: Telegram and the app, without anyone's code.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#7c4dff">
+<title>Insidor</title>
+<meta property="og:title" content="Insidor">
+<meta property="og:image" content="https://insidor.app/icons/icon-512.png">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:linear-gradient(180deg,#7c4dff 0%,#5a2fe0 55%,#4b23c4 100%) fixed;background-color:#5a2fe0;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{min-height:100dvh;max-width:440px;margin:0 auto;display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top) + 28px) 24px calc(env(safe-area-inset-bottom) + 28px)}
+.top{margin-bottom:28px;display:flex;align-items:center;gap:10px;font-size:20px;font-weight:600;letter-spacing:-.01em}
+.top svg{width:32px;height:32px;border-radius:8px;flex:none}
+.pf{width:112px;height:112px;border-radius:50%;background:#fefefe;margin:auto auto 0;display:block;image-rendering:pixelated;object-fit:cover}
+.nm{text-align:center;font-size:28px;font-weight:600;margin-top:16px;letter-spacing:-.01em}
+.hd{text-align:center;font-size:16px;margin-top:4px}
+.rl{text-align:center;font-size:15px;color:#efe9ff;margin-top:2px}
+.lead{text-align:center;font-size:17px;margin:32px 0 28px;line-height:1.4}
+.steps{margin-top:auto}
+.st{display:flex;align-items:center;gap:12px;height:56px;border-radius:16px;padding:0 18px;font-size:17px;font-weight:600;margin-top:12px;color:inherit;text-decoration:none;-webkit-tap-highlight-color:transparent;transition:background .2s,color .2s,transform .1s}
+.st:first-child{margin-top:0}
+.st svg{width:22px;height:22px;flex:none}
+.st span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now{background:#fff;color:#4b23c4}
+.now:active{transform:scale(.98)}
+.ok{background:rgba(13,11,22,.28)}
+.lk{background:rgba(255,255,255,.1);color:rgba(255,255,255,.9)}
+.cd{font-size:15px;font-weight:600;padding:4px 10px;border-radius:8px;background:#ede7ff;color:#4b23c4;flex:none}
+.ok .cd{background:rgba(255,255,255,.2);color:#fff}
+.lk .cd{background:rgba(255,255,255,.12);color:#fff}
+.ft{margin-top:28px;text-align:center;font-size:14px}
+.solo .pf,.solo .nm,.solo .hd,.solo .rl{display:none}
+.solo .lead{margin-top:auto}
+/* A short phone (iPhone SE and smaller) keeps all three steps on screen without scrolling. */
+@media (max-height:700px){main{padding-top:calc(env(safe-area-inset-top) + 18px);padding-bottom:calc(env(safe-area-inset-bottom) + 16px)}.top{margin-bottom:14px}.pf{width:84px;height:84px}.nm{font-size:24px;margin-top:10px}.lead{margin:18px 0 18px}.st{height:50px;margin-top:10px}.ft{margin-top:14px}}
+</style>
+</head>
+<body>
+<main id="m">
+  <div class="top"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="v" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a47bff"/><stop offset="1" stop-color="#6d3df0"/></linearGradient><radialGradient id="s" cx=".32" cy=".2" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".3"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/></radialGradient><linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#e4dcff"/></linearGradient></defs><rect width="100" height="100" fill="url(#v)"/><rect width="100" height="100" fill="url(#s)"/><path d="M50 12 a24 24 0 0 1 14.6 43 L71 88 H29 l6.4-33 A24 24 0 0 1 50 12 Z" fill="#0d0b16"/><ellipse cx="50" cy="36" rx="16" ry="10.5" fill="url(#w)"/><circle cx="54" cy="36" r="6.8" fill="#0d0b16"/><circle cx="56.2" cy="33.6" r="2.1" fill="#fff"/></svg>Insidor</div>
+  <img class="pf" id="pf" alt="">
+  <h1 class="nm" id="nm"></h1>
+  <div class="hd" id="hd"></div>
+  <div class="rl" id="rl"></div>
+  <p class="lead" id="lead"></p>
+  <nav class="steps" id="steps" aria-label="Steps to get in"></nav>
+  <div class="ft" id="ft"></div>
+</main>
+<script>
+(function () {
+  /* Who each badge belongs to, by the name in its QR (insidor.app/c/<name>, any capitals). */
+  var TEAM = {
+    hawa: { name: 'Hawa', handle: 'hawabuilds', role: 'Co-founder', code: 'HAWA', picture: '/c/hawa.png' },
+    qaale: { name: 'Qaale', handle: 'justgemhodler', role: 'Co-founder', code: 'QAALE', picture: '/c/qaale.png' },
+    athos: { name: 'Athos', handle: 'athosxbt', role: 'Co-founder', code: 'ATHOS', picture: '/c/athos.png' }
+  };
+  var TELEGRAM = 'https://t.me/insidorapp';
+
+  var ICON = {
+    x: '<path d="M4 4l11.7 16H20L8.3 4H4zM4 20l6.8-6.8M20 4l-6.8 6.8" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    tg: '<path d="M15 10l-4 4 6 6 4-16-18 7 4 2 2 6 3-4" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    go: '<path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    ok: '<path d="M5 12l5 5L20 7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M8 11V7a4 4 0 0 1 8 0v4" stroke="currentColor" stroke-width="2" fill="none"/>'
+  };
+  var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); };
+
+  var m = /^\/c\/([^/?#]+)\/?$/.exec(location.pathname);
+  var slug = m ? decodeURIComponent(m[1]).toLowerCase() : '';
+  var who = Object.prototype.hasOwnProperty.call(TEAM, slug) ? TEAM[slug] : null;
+
+  var steps = who
+    ? [
+        { label: 'Follow on X', icon: 'x', href: 'https://x.com/intent/follow?screen_name=' + encodeURIComponent(who.handle), away: true },
+        { label: 'Join the Telegram', icon: 'tg', href: TELEGRAM, away: true },
+        { label: 'Open Insidor', icon: 'go', href: '/i/' + encodeURIComponent(who.code), code: who.code }
+      ]
+    : [
+        { label: 'Join the Telegram', icon: 'tg', href: TELEGRAM, away: true },
+        { label: 'Open Insidor', icon: 'go', href: '/' }
+      ];
+
+  /* How far this phone got, kept so a return from the X or Telegram app finds the next step open.
+     Storage can be refused (private mode); then the page simply starts at step one again. */
+  var KEY = 'insidor.scan.' + (slug || '-');
+  var done = 0;
+  try { done = Math.min(steps.length - 1, Math.max(0, parseInt(localStorage.getItem(KEY) || '0', 10) || 0)); } catch (e) {}
+  var save = function () { try { localStorage.setItem(KEY, String(done)); } catch (e) {} };
+
+  if (who) {
+    document.title = who.name + ' invited you to Insidor';
+    var pf = document.getElementById('pf');
+    pf.src = who.picture;
+    pf.alt = who.name;
+    document.getElementById('nm').textContent = who.name;
+    document.getElementById('hd').textContent = '@' + who.handle;
+    document.getElementById('rl').textContent = who.role;
+    document.getElementById('lead').innerHTML = esc(who.name) + ' invited you to Insidor.<br>Three steps to get in.';
+    document.getElementById('ft').textContent = 'insidor.app/c/' + slug;
+  } else {
+    document.getElementById('m').className = 'solo';
+    document.getElementById('lead').textContent = 'Join the Insidor Telegram, then open Insidor.';
+    document.getElementById('ft').textContent = 'insidor.app';
+  }
+
+  var nav = document.getElementById('steps');
+  function draw() {
+    nav.innerHTML = steps.map(function (s, i) {
+      var state = i < done ? 'ok' : i === done ? 'now' : 'lk';
+      var icon = state === 'ok' ? ICON.ok : state === 'lk' ? ICON.lock : ICON[s.icon];
+      var tail = s.code ? '<b class="cd">' + esc(s.code) + '</b>' : '';
+      var inner = '<svg viewBox="0 0 24 24" aria-hidden="true">' + icon + '</svg><span>' + esc(s.label) + '</span>' + tail;
+      if (state === 'lk') return '<div class="st lk" aria-disabled="true">' + inner + '</div>';
+      var away = s.away ? ' target="_blank" rel="noopener"' : '';
+      return '<a class="st ' + state + '" data-i="' + i + '" href="' + esc(s.href) + '"' + away + '>' + inner + '</a>';
+    }).join('');
+  }
+  nav.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[data-i]');
+    if (!a) return;
+    var i = +a.getAttribute('data-i');
+    /* The link still opens; the next step opens behind it, ready when they come back. */
+    if (i === done && i < steps.length - 1) { done = i + 1; save(); setTimeout(draw, 300); }
+  });
+  draw();
+})();
+</script>
+</body>
+</html>

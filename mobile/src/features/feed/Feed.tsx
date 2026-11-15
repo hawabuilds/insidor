@@ -225,6 +225,7 @@ export function Feed({
     'memory',
   );
   const [buying, setBuying] = useState<CoinFace | null>(null);
+  const [buyingPost, setBuyingPost] = useState<{ readonly address: string; readonly ticker: string | null; readonly name: string | null } | null>(null);
   const [note, setNote] = useState<SheetNote | null>(null);
   const reload = useCallback(() => {
     reloadBoard();
@@ -278,6 +279,7 @@ export function Feed({
         }),
       [reload, live.rebuildNext, older.reset],
     ),
+    active,
   );
 
   const onPosts = tab === 'fyp';
@@ -312,10 +314,12 @@ export function Feed({
           <AutoBuyStrip post={p} onOpen={() => setAutoBuyFor(p)} />
         </>
       }
-      watch={<WatchStar postId={p.id} onWatched={autoBuyAllowed && awaitsCoin(p) ? () => setAutoBuyFor(p) : undefined} />}
+      watch={<WatchStar postId={p.id} size="bare" onWatched={autoBuyAllowed && awaitsCoin(p) ? () => setAutoBuyFor(p) : undefined} />}
       sortLine={ranked === null ? null : ranked.by === 'trending' ? speedLineOf(ranked.speeds.get(p.id)) : gainedLineOf(ranked.gained.get(p.id), ranked.window)}
       handlers={{
         open: () => setSheet({ id: p.id, start: 'post' }),
+        /* Buy on a card opens the buy ticket at once, over the feed (BuyOpen.tsx). */
+        buy: (coin) => setBuyingPost({ address: coin.address, ticker: coin.ticker, name: coin.name }),
         create: () => onCreatePost(p),
         seeCoins: () => setSheet({ id: p.id, start: 'coins' }),
         /* The card's own coin is the post's proven one: its page, with the narrative around it when there is one
@@ -330,8 +334,7 @@ export function Feed({
 
   return (
     <>
-      <PullIndicator pull={pull} refreshing={refreshing} />
-      <section className={styles['screen']} style={pullStyle(pull)}>
+      <section className={styles['screen']}>
         <ScreenHeader as="header" gutter>
           <span className={styles['brand']}>
             <Mark size={26} />
@@ -388,6 +391,10 @@ export function Feed({
           ) : null}
         </div>
 
+        {/* ★ Everything above stays still on a pull; only what is below the All / X / TikTok row
+            follows it, with the spinner in the gap above the first post (alerts/pull.ts). */}
+        <PullIndicator pull={pull} refreshing={refreshing} />
+        <div style={pullStyle(pull)}>
         <Notice notice={notice} />
 
         {owner && onPosts ? (
@@ -472,7 +479,9 @@ export function Feed({
             <StarredNarratives starred={starred} list={narratives.state === 'ready' ? (narratives.value?.stories ?? null) : null} failed={narratives.state === 'failed'} now={now} onBuy={setBuying} onCreate={onCreateStory} />
           </>
         ) : null}
+        </div>
         {buying !== null ? <BuyOpen mint={buying.address} ticker={buying.ticker ?? buying.name ?? ''} onClose={() => setBuying(null)} onNote={setNote} /> : null}
+        {buyingPost !== null ? <BuyOpen mint={buyingPost.address} ticker={buyingPost.ticker ?? buyingPost.name ?? ''} onClose={() => setBuyingPost(null)} onNote={setNote} /> : null}
         <SheetToast note={note} onDone={() => setNote(null)} />
 
         {hiddenList ? <HiddenByMe onClose={() => setHiddenList(false)} /> : null}

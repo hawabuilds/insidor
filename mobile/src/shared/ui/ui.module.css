@@ -321,11 +321,13 @@
 
 /* ── tab bar ───────────────────────────────────────────────────────── */
 
+/* The floating bar sits just clear of the home indicator: 48px up on a Face ID iPhone, 14px in a
+   browser (tokens.css `--tabbar-bottom` says why it is not lower). */
 .tabbar {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(14px + env(safe-area-inset-bottom));
+  bottom: var(--tabbar-bottom);
   z-index: 40;
   display: flex;
   justify-content: center;

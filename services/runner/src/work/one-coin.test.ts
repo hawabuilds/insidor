@@ -13,7 +13,7 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { CandidateRow, ExistingCoinRow, PickWrite, PriorCoinRow, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import type { Logger } from '../log.ts';
-import { holderOf, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
+import { gateWrite, holderOf, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
 
 const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined, child: () => quiet } as unknown as Logger;
 const MIN = 60_000;
@@ -250,8 +250,8 @@ test('second path: a post whose coin launched long before it gets the biggest co
   const w = world({
     posts: [post],
     named: [
-      { address: 'OLDBIG', name: 'Pancake', ticker: 'PANCAKE', launchedAtMs: NOW - 3 * 24 * 60 * MIN, capUsd: 400_000, readAtMs: NOW - MIN },
-      { address: 'OLDSMALL', name: 'Pancake', ticker: 'PNK', launchedAtMs: NOW - 2 * 24 * 60 * MIN, capUsd: 20_000, readAtMs: NOW - MIN },
+      { address: 'OLDBIG', name: 'Pancake', ticker: 'PANCAKE', launchedAtMs: NOW - 3 * 24 * 60 * MIN, capUsd: 400_000, readAtMs: NOW - MIN, liquidityUsd: 25_000 },
+      { address: 'OLDSMALL', name: 'Pancake', ticker: 'PNK', launchedAtMs: NOW - 2 * 24 * 60 * MIN, capUsd: 20_000, readAtMs: NOW - MIN, liquidityUsd: 5_000 },
     ],
     market: new Map([['OLDBIG', { capUsd: 400_000, peakCapUsd: 410_000, readAtMs: NOW - MIN }]]),
   });
@@ -262,6 +262,181 @@ test('second path: a post whose coin launched long before it gets the biggest co
   /* Each post is given the second path once per process. */
   await oneCoinPass(deps(w), state);
   assert.equal(w.candidates.length, 1);
+});
+
+test('★ $trump (9 Nov): an older coin on a frozen price is not picked, and a held one is dropped by the sweep', async () => {
+  const frozenWorld = () => world({
+    posts: [post],
+    named: [{ address: 'OADY', name: 'Pancake', ticker: 'PANCAKE', launchedAtMs: NOW - 2 * 24 * 60 * MIN, capUsd: 64_129, readAtMs: NOW - MIN, liquidityUsd: null }],
+    market: new Map([['OADY', { capUsd: 64_129, peakCapUsd: 65_439, readAtMs: NOW - MIN, liquidityUsd: null }]]),
+  });
+  /* Without the lookup (a repo before it): picked on its frozen $64k, as on 9 Nov. */
+  const before = frozenWorld();
+  await oneCoinPass(deps(before), newOneCoinState());
+  assert.equal(before.picks.get('x:2111')?.address, 'OADY');
+  /* With it: still the post's candidate, never its pick. */
+  const asked: string[][] = [];
+  const after = frozenWorld();
+  const d = deps(after);
+  await oneCoinPass({ ...d, repo: { ...d.repo, frozenPrices: async (a: readonly string[]) => (asked.push([...a]), new Set(['OADY'])) } }, newOneCoinState());
+  assert.deepEqual(after.candidates.map((c) => c.address), ['OADY']);
+  assert.notEqual(after.picks.get('x:2111')?.address, 'OADY');
+  assert.deepEqual(asked, [['OADY']], 'asked only for the older coin');
+
+  /* Held past its hour (the open pass no longer judges it): the sweep drops it. */
+  const ID = 'x:trump';
+  const cand: CandidateRow = { itemId: ID, address: 'OADY', path: 'existing', evidence: { ties: ['name_judge', 'existing'] }, launchedAtMs: NOW - 2 * 24 * 60 * MIN, foundAtMs: NOW - 5 * 60 * MIN };
+  const held: StoredPick = { subjectId: ID, address: 'OADY', outcome: 'picked', decidedAtMs: NOW - 4 * 60 * MIN, evidence: { standings: [{ address: 'OADY', ties: ['name_judge', 'existing'] }] } };
+  const w = world({ candidates: [cand], picks: new Map([[ID, held]]), trades: new Map(), market: new Map([['OADY', { capUsd: 64_129, peakCapUsd: 65_439, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  const s = deps(w);
+  const sweep = { ...s.repo, openCandidates: async () => [], heldPostPicks: async () => [held] };
+  await oneCoinPass({ ...s, repo: { ...sweep, frozenPrices: async () => new Set(['OADY']) } }, newOneCoinState());
+  assert.equal(w.picks.get(ID)?.outcome, 'waiting');
+  /* A held coin made for the post is never looked up: the flag is for older coins only. */
+  const launchHeld: StoredPick = { ...held, subjectId: 'x:made', evidence: { standings: [{ address: 'OADY', ties: ['link'] }] } };
+  const lookups: string[][] = [];
+  const w2 = world({ candidates: [{ ...cand, itemId: 'x:made', path: 'launch', evidence: { ties: ['link'] } }], picks: new Map([['x:made', launchHeld]]), trades: new Map() });
+  const s2 = deps(w2);
+  await oneCoinPass({ ...s2, repo: { ...s2.repo, openCandidates: async () => [], heldPostPicks: async () => [launchHeld], frozenPrices: async (a: readonly string[]) => (lookups.push([...a]), new Set(a)) } }, newOneCoinState());
+  assert.deepEqual(lookups, []);
+  assert.equal(w2.picks.get('x:made')?.address, 'OADY');
+
+  /* Its narrative, judged only while a post is in its hour, is let go by the narrative sweep. */
+  const N = 'n-x:trump';
+  const nPick: StoredPick = { subjectId: N, address: 'OADY', outcome: 'picked', decidedAtMs: NOW - 4 * 60 * MIN, evidence: {} };
+  const narrativeWrites: PickWrite[] = [];
+  const w3 = world({ candidates: [cand], trades: new Map(), market: new Map([['OADY', { capUsd: 64_129, peakCapUsd: 65_439, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  const s3 = deps(w3);
+  await oneCoinPass({ ...s3, repo: {
+    ...s3.repo,
+    openCandidates: async () => [],
+    heldFrozenNarrativePicks: async () => [{ pick: nPick, members: [ID] }],
+    frozenPrices: async () => new Set(['OADY']),
+    writePicks: async (kind, picks, previous, mode, at) => (kind === 'narrative' && narrativeWrites.push(...picks), s3.repo.writePicks(kind, picks, previous, mode, at)),
+  } }, newOneCoinState());
+  assert.deepEqual(narrativeWrites.map((p) => [p.subjectId, p.outcome, p.address]), [[N, 'waiting', null]]);
+});
+
+test('★ the launchpad sweep: a held pick on a coin that did not launch on the launchpad is let go, post and narrative', async () => {
+  /* JENSEN (9 Nov): a pool opened for a coin made elsewhere, held on a post past its hour. The candidate
+     read no longer returns it (store `#onLaunchpad`), so the held pick is judged on what is left. */
+  const ID = 'x:jensen';
+  const N = 'n-x:jensen';
+  const held: StoredPick = { subjectId: ID, address: 'POOLONLY', outcome: 'picked', decidedAtMs: NOW - 4 * 60 * MIN, evidence: {} };
+  const nHeld: StoredPick = { ...held, subjectId: N };
+  const w = world({ candidates: [], trades: new Map(), picks: new Map([[ID, held]]) });
+  const s = deps(w);
+  const asked: string[] = [];
+  await oneCoinPass({ ...s, repo: {
+    ...s.repo,
+    openCandidates: async () => [],
+    heldOffLaunchpadPicks: async (kind) => (asked.push(kind), kind === 'post' ? [{ pick: held, members: [ID] }] : [{ pick: nHeld, members: [ID] }]),
+  } }, newOneCoinState());
+  assert.deepEqual(asked, ['post', 'narrative']);
+  assert.equal(w.picks.get(ID)?.outcome, 'none');
+  assert.equal(w.picks.get(ID)?.address, null);
+
+  /* A launchpad coin made for the post is still a candidate: it is judged on its own, not kept off. */
+  const rival: CandidateRow = { itemId: ID, address: 'PADCOIN', path: 'launch', evidence: { ties: ['link'] }, launchedAtMs: NOW - 5 * 60 * MIN, foundAtMs: NOW - 5 * 60 * MIN };
+  const w2 = world({ candidates: [rival], trades: new Map(), picks: new Map([[ID, held]]), market: new Map([['PADCOIN', { capUsd: 80_000, peakCapUsd: 80_000, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  const s2 = deps(w2);
+  await oneCoinPass({ ...s2, repo: { ...s2.repo, openCandidates: async () => [], heldOffLaunchpadPicks: async (kind) => (kind === 'post' ? [{ pick: held, members: [ID] }] : []) } }, newOneCoinState());
+  assert.notEqual(w2.picks.get(ID)?.address, 'POOLONLY');
+});
+
+test('★ the bundle screen: a pick moving to a bundled coin waits, the bundle leaves the candidates, and the next pass picks the clean coin', async () => {
+  /* GTA6 (9 Nov): 19 of its top 20 holders at exactly 301,080 tokens, at $5.9M four minutes after launch. */
+  const ID = 'x:gta';
+  const row = (address: string): CandidateRow => ({ itemId: ID, address, path: 'launch', evidence: { ties: ['link'] }, launchedAtMs: NOW - 30 * MIN, foundAtMs: NOW - 10 * MIN });
+  const w = world({
+    candidates: [row('BUNDLE'), row('CLEAN')],
+    trades: null,
+    market: new Map([['BUNDLE', { capUsd: 5_900_000, peakCapUsd: 5_900_000, readAtMs: NOW - MIN, liquidityUsd: 190_000 }], ['CLEAN', { capUsd: 90_000, peakCapUsd: 90_000, readAtMs: NOW - MIN, liquidityUsd: 30_000 }]]),
+  });
+  const read: string[] = [];
+  const holders = async (mint: string) => (read.push(mint), mint === 'BUNDLE' ? ['16019181', ...Array.from({ length: 19 }, () => '301080')] : ['9000000', '4400000', '3100000', '2500000', '1000000']);
+  const state = newOneCoinState();
+  await oneCoinPass({ ...deps(w), holders }, state);
+  assert.equal(w.picks.get(ID)?.outcome, 'waiting');
+  assert.equal(w.picks.get(ID)?.evidence['reason'], 'bundled_holders');
+  assert.equal(w.picks.get(ID)?.evidence['heldBack'], 'BUNDLE');
+  await oneCoinPass({ ...deps(w), holders }, state);
+  assert.equal(w.picks.get(ID)?.address, 'CLEAN');
+  assert.deepEqual(read, ['BUNDLE', 'CLEAN'], 'each coin read once; a bundle is never read again');
+
+  /* Holders that cannot be read: a new pick waits; it is never taken as clean. */
+  const w2 = world({ candidates: [row('CLEAN')], trades: null, market: new Map([['CLEAN', { capUsd: 90_000, peakCapUsd: 90_000, readAtMs: NOW - MIN, liquidityUsd: 30_000 }]]) });
+  await oneCoinPass({ ...deps(w2), holders: async () => { throw new Error('429'); } }, newOneCoinState());
+  assert.equal(w2.picks.get(ID)?.evidence['reason'], 'holders_unread');
+
+  /* No holder reader (no chain endpoint): nothing is held back, as before. */
+  const w3 = world({ candidates: [row('CLEAN')], trades: null, market: new Map([['CLEAN', { capUsd: 90_000, peakCapUsd: 90_000, readAtMs: NOW - MIN, liquidityUsd: 30_000 }]]) });
+  await oneCoinPass(deps(w3), newOneCoinState());
+  assert.equal(w3.picks.get(ID)?.address, 'CLEAN');
+});
+
+test('★ the bundle sweep: a pick held on a coin found bundled is judged again without it', async () => {
+  const ID = 'x:held';
+  const held: StoredPick = { subjectId: ID, address: 'BUNDLE', outcome: 'picked', decidedAtMs: NOW - 4 * 60 * MIN, evidence: {} };
+  const cand: CandidateRow = { itemId: ID, address: 'BUNDLE', path: 'launch', evidence: { ties: ['link'] }, launchedAtMs: NOW - 5 * 60 * MIN, foundAtMs: NOW - 5 * 60 * MIN };
+  const w = world({ candidates: [cand], trades: null, picks: new Map([[ID, held]]) });
+  const d = deps(w);
+  const asked: string[][] = [];
+  await oneCoinPass({
+    ...d,
+    holders: async () => ['16019181', ...Array.from({ length: 19 }, () => '301080')],
+    repo: {
+      ...d.repo,
+      openCandidates: async () => [],
+      heldPickCoins: async () => ['BUNDLE'],
+      heldPicksOn: async (kind, addresses) => (asked.push([kind, ...addresses]), kind === 'post' ? [{ pick: held, members: [ID] }] : []),
+    },
+  }, newOneCoinState());
+  assert.deepEqual(asked, [['post', 'BUNDLE'], ['narrative', 'BUNDLE']]);
+  assert.equal(w.picks.get(ID)?.outcome, 'none');
+});
+
+test('★ the volume-bot screen ($Grok, 10 Nov): a pick held on a coin traded by a bot is let go, though its holders read clean', async () => {
+  const ID = 'x:grok';
+  const held: StoredPick = { subjectId: ID, address: 'BOT', outcome: 'picked', decidedAtMs: NOW - 20 * MIN, evidence: {} };
+  const cand: CandidateRow = { itemId: ID, address: 'BOT', path: 'launch', evidence: { ties: ['name_text'] }, launchedAtMs: NOW - 25 * MIN, foundAtMs: NOW - 25 * MIN };
+  const w = world({ candidates: [cand], trades: null, picks: new Map([[ID, held]]) });
+  const d = deps(w);
+  /* 133, 133, 133, 129 buys a minute, three in four buyers seen before. */
+  const bot = [133, 133, 133, 132].map((buys, i) => ({ t: NOW - (10 - i) * MIN, buys, buyers: buys, newBuyers: 35 }));
+  const state = newOneCoinState();
+  await oneCoinPass({
+    ...d,
+    holders: async () => Array.from({ length: 20 }, (_, i) => String(1_000_000 + i * 7_919)),
+    repo: {
+      ...d.repo,
+      openCandidates: async () => [],
+      heldPickCoins: async () => ['BOT'],
+      heldPicksOn: async (kind) => (kind === 'post' ? [{ pick: held, members: [ID] }] : []),
+      botMinutes: async () => new Map([['BOT', bot]]),
+    },
+  }, state);
+  assert.ok(state.volumeBots.has('BOT'));
+  assert.equal(w.picks.get(ID)?.outcome, 'none');
+});
+
+test('gateWrite: a held unread coin keeps its pick, a held bundle does not, racing coins not read clean leave the race', () => {
+  const state = newOneCoinState();
+  const B = DEFAULT_POLICY.oneCoin.bundle;
+  state.bundles.set('CLEAN', { bundled: false, atMs: NOW });
+  state.bundles.set('BAD', { bundled: true, atMs: NOW });
+  const pick = (address: string, racing?: string[]): PickWrite => ({ subjectId: 'x:1', address, outcome: 'picked', decidedAtMs: NOW, evidence: { mode: 'live', ...(racing === undefined ? {} : { racing }) }, basis: 'trades' });
+  const prevOn = (address: string): StoredPick => ({ subjectId: 'x:1', address, outcome: 'picked', decidedAtMs: NOW - MIN, evidence: {} });
+  const back = new Set<string>();
+  assert.equal(gateWrite(pick('UNREAD'), prevOn('UNREAD'), state, NOW, B, back).address, 'UNREAD');
+  assert.equal(gateWrite(pick('BAD'), prevOn('BAD'), state, NOW, B, back).outcome, 'waiting');
+  assert.equal(gateWrite(pick('UNREAD'), undefined, state, NOW, B, back).evidence['reason'], 'holders_unread');
+  assert.deepEqual([...back], ['x:1']);
+  assert.deepEqual(gateWrite(pick('CLEAN', ['CLEAN', 'BAD', 'UNREAD']), undefined, state, NOW, B, new Set()).evidence['racing'], undefined, 'a race of one is no race');
+  state.bundles.set('CLEAN2', { bundled: false, atMs: NOW });
+  assert.deepEqual(gateWrite(pick('CLEAN', ['CLEAN', 'CLEAN2', 'BAD']), undefined, state, NOW, B, new Set()).evidence['racing'], ['CLEAN', 'CLEAN2']);
+  /* A clean read older than `cleanForMs` is read again before a new pick. */
+  assert.equal(gateWrite(pick('CLEAN'), undefined, state, NOW + B.cleanForMs, B, new Set()).outcome, 'waiting');
 });
 
 test('★ a held coin\'s rug grace is stored with the pick and read back as the holder, so a restart does not restart it', () => {

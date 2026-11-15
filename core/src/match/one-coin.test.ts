@@ -199,12 +199,12 @@ test('★ $Laura (20 Oct): the dip from $51k to $12k keeps the card on the coin 
   assert.deepEqual(bare, [[at('13:10'), 'LAURA'], [at('13:19'), null], [at('13:37'), 'LAURA']]);
 });
 
-test('★ hand-over only at three times the holder\'s net buying', () => {
+test('★ hand-over only at `switchRatio` (1.5) times the holder\'s net buying (policy.v238)', () => {
   const holder = { address: 'A', sinceMs: 1_011 * MIN };
-  const kept = pickOneCoin([c('A', 1_005, trades({ netBuy: 30 })), c('B', 1_006, trades({ netBuy: 80 }))], holder, NOW, true, BARS);
+  const kept = pickOneCoin([c('A', 1_005, trades({ netBuy: 30 })), c('B', 1_006, trades({ netBuy: 40 }))], holder, NOW, true, BARS);
   assert.equal(kept.kind === 'picked' && kept.address, 'A');
   assert.equal(kept.kind === 'picked' && kept.sinceMs, 1_011 * MIN);
-  const handed = pickOneCoin([c('A', 1_005, trades({ netBuy: 30 })), c('B', 1_006, trades({ netBuy: 95 }))], holder, NOW, true, BARS);
+  const handed = pickOneCoin([c('A', 1_005, trades({ netBuy: 30 })), c('B', 1_006, trades({ netBuy: 50 }))], holder, NOW, true, BARS);
   assert.equal(handed.kind === 'picked' && handed.address, 'B');
   assert.equal(handed.kind === 'picked' && handed.handedOverFrom, 'A');
 });
@@ -241,6 +241,27 @@ test('★ on readings a quote with no pool climbs nothing: a frozen cap is not t
   assert.equal(pickOneCoin([c('FROZEN', 1_005, null, { market: read(381_537, 0.01) })], null, NOW, false, BARS).kind, 'waiting');
 });
 
+test('★ $trump (9 Nov): an older coin whose quote is frozen holds no pick and takes none', () => {
+  const older = (address: string, capUsd: number, priceFrozen?: boolean) =>
+    c(address, 0, null, { existingSinceMs: 1_001 * MIN, evidence: ['name_judge', 'existing'], market: { capUsd, peakCapUsd: capUsd, liquidityUsd: null, ...(priceFrozen === undefined ? {} : { priceFrozen }) } });
+  /* Alone and frozen: nothing is picked, and the standing says why. */
+  const alone = pickOneCoin([older('OADY', 64_129, true), c('UNREAD', 0, null, { existingSinceMs: 1_001 * MIN, evidence: ['name_judge', 'existing'] })], null, NOW, false, BARS);
+  assert.equal(alone.kind, 'waiting');
+  assert.equal(alone.kind === 'waiting' && alone.standings.find((s) => s.address === 'OADY')?.out, 'price_frozen');
+  /* Held: dropped. */
+  const held = pickOneCoin([older('OADY', 64_129, true)], { address: 'OADY', sinceMs: 1_005 * MIN }, NOW, false, BARS);
+  assert.equal(held.kind === 'waiting' && held.droppedHolder, 'OADY');
+  /* A trading older coin beside it is picked. */
+  const other = pickOneCoin([older('OADY', 64_129, true), older('LIVE', 24_000, false)], null, NOW, false, BARS);
+  assert.equal(other.kind === 'picked' && other.address, 'LIVE');
+  /* Not frozen, or not known: judged as before. */
+  assert.equal((pickOneCoin([older('OADY', 64_129, false)], null, NOW, false, BARS) as { address?: string }).address, 'OADY');
+  assert.equal((pickOneCoin([older('OADY', 64_129)], null, NOW, false, BARS) as { address?: string }).address, 'OADY');
+  /* A coin made for the post is not touched by the flag: it is judged on its trades from launch. */
+  const launch = pickOneCoin([c('NEW', 1_005, null, { market: { capUsd: 40_000, peakCapUsd: 40_000, liquidityUsd: null, priceFrozen: true } })], null, NOW, false, BARS);
+  assert.equal(launch.kind === 'picked' && launch.address, 'NEW');
+});
+
 test('waiting: too early, under the bars, no clear lead, a rival we could not measure', () => {
   assert.equal((pickOneCoin([c('A', 1_018, trades({}))], null, NOW, true, BARS) as { reason?: string }).reason, 'too_early');
   assert.equal((pickOneCoin([c('A', 1_005, trades({ uniqueBuyers: 3 }))], null, NOW, true, BARS) as { reason?: string }).reason, 'under_bars');
@@ -250,6 +271,18 @@ test('waiting: too early, under the bars, no clear lead, a rival we could not me
   assert.equal(unread.kind !== 'none' && unread.basis, 'market_readings');
   /* A watched coin with no trade is a measured nothing, never a block. */
   assert.equal(pickOneCoin([c('A', 1_005, trades({})), c('B', 1_005, 'quiet')], null, NOW, true, BARS).kind, 'picked');
+});
+
+test('waiting: cap-per-buyer too high (dev-pump pattern) is under_bars; more buyers or disabled check passes', () => {
+  /* $113k cap / 15 buyers = $7.5k/buyer — well over the $4k bar; should not clear */
+  const pump = pickOneCoin([c('A', 1_005, trades({ capUsd: 113_000, uniqueBuyers: 15 }))], null, NOW, true, BARS);
+  assert.equal((pump as { reason?: string }).reason, 'under_bars');
+  /* Same cap with 29 buyers: $113k / 29 ≈ $3.9k — just under the bar */
+  const organic = pickOneCoin([c('A', 1_005, trades({ capUsd: 113_000, uniqueBuyers: 29 }))], null, NOW, true, BARS);
+  assert.equal(organic.kind, 'picked');
+  /* maxCapPerBuyer: 0 disables the check entirely */
+  const noLimit = pickOneCoin([c('A', 1_005, trades({ capUsd: 113_000, uniqueBuyers: 15 }))], null, NOW, true, { ...BARS, maxCapPerBuyer: 0 });
+  assert.equal(noLimit.kind, 'picked');
 });
 
 test('none: no candidate at all', () => {
@@ -269,7 +302,7 @@ test('★ without trade data the replay\'s cap-climb rule decides, and the basis
 
 test('second path: the biggest coin of the exact name with a fresh reading over the bar', () => {
   const now = 2_000 * MIN;
-  const bars = { minVariantLength: 4, readingWithinMs: 30 * MIN, minCapUsd: 15_000 };
+  const bars = { minVariantLength: 4, readingWithinMs: 30 * MIN, minCapUsd: 15_000, minLiquidityUsd: 100 };
   const coins = [
     { address: 'small', name: 'Pancake', ticker: 'PAN', capUsd: 16_000, readAtMs: now - MIN },
     { address: 'big', name: 'Pancake', ticker: 'PANCAKE', capUsd: 90_000, readAtMs: now - MIN },
@@ -278,6 +311,22 @@ test('second path: the biggest coin of the exact name with a fresh reading over 
   ];
   assert.equal(biggestOfName(post(), coins, bars, now)?.address, 'big');
   assert.equal(biggestOfName(post({ judgeNames: [] }), coins, bars, now), null);
+});
+
+test('second path: a coin with known sub-threshold liquidity is excluded; null liquidity (on-curve) passes', () => {
+  const now = 2_000 * MIN;
+  const bars = { minVariantLength: 4, readingWithinMs: 30 * MIN, minCapUsd: 15_000, minLiquidityUsd: 100 };
+  /* scam copy: highest cap but Liq <$0.01 — should be excluded */
+  const scam = { address: 'scam', name: 'Jensen', ticker: 'JENSEN', capUsd: 97_000, readAtMs: now - MIN, liquidityUsd: 0.01 };
+  /* real coin: lower cap, real pool */
+  const real = { address: 'real', name: 'Jensen', ticker: 'JENSEN', capUsd: 74_000, readAtMs: now - MIN, liquidityUsd: 21_000 };
+  /* on-curve coin: null liquidity — unknown, not a frozen quote */
+  const curve = { address: 'curve', name: 'Jensen', ticker: 'JENSEN', capUsd: 60_000, readAtMs: now - MIN, liquidityUsd: null };
+  assert.equal(biggestOfName(post({ judgeNames: ['Jensen'] }), [scam, real, curve], bars, now)?.address, 'real');
+  /* with only the scam and on-curve coins (no graduated coin), on-curve passes */
+  assert.equal(biggestOfName(post({ judgeNames: ['Jensen'] }), [scam, curve], bars, now)?.address, 'curve');
+  /* with only the scam, it is excluded and nothing is returned */
+  assert.equal(biggestOfName(post({ judgeNames: ['Jensen'] }), [scam], bars, now), null);
 });
 
 test('replay: a rug that led early is dropped and the real coin taken when it clears', () => {
@@ -323,7 +372,7 @@ test('★ an unmeasured rival is weighed before the held coin: a runner the trad
   assert.equal(o.kind === 'picked' && o.handedOverFrom, 'DUD');
   assert.equal(o.kind === 'picked' && o.basis, 'market_readings');
   /* Under the hand-over bar on readings the held coin stays. */
-  const near = c('RUN', 1_006, null, { market: { capUsd: 40_000, peakCapUsd: 40_000 } });
+  const near = c('RUN', 1_006, null, { market: { capUsd: 25_000, peakCapUsd: 25_000 } });
   const kept = pickOneCoin([dud, near], holder, NOW, true, BARS);
   assert.equal(kept.kind === 'picked' && kept.address, 'DUD');
 });

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 import type { Pool } from '@insidor/market-geckoterminal';
 
-import { CANDLES_SQL, CHART_SQL, covers, ownMarket, streamPool, WANT_BARS, type HeldTrades } from './own-market.ts';
+import { CANDLES_SQL, CHART_SQL, KEPT_HOURS_SQL, covers, ownMarket, streamPool, WANT_BARS, type HeldTrades } from './own-market.ts';
 import type { Db } from './queries.ts';
 
 const MINT = 'Cg9zDsrNUzkm7cUgrXyv5TaKpbH5dpnr4E7pFAZYpump';
@@ -16,7 +16,7 @@ const NOW = Date.UTC(2026, 9, 27, 12, 0, 0);
 const MIN = 60_000;
 const TRADE = { tx: 's1', side: 'buy' as const, tokenAmount: 10, usd: 1, priceUsd: 0.1, at: NOW - 1000, maker: 'w1' };
 
-function fakeDb(chart: Record<string, unknown> | null, candles: Record<string, unknown>[]): Db & { asked: unknown[][] } {
+function fakeDb(chart: Record<string, unknown> | null, candles: Record<string, unknown>[], keptHours: Record<string, unknown>[] = []): Db & { asked: unknown[][] } {
   const asked: unknown[][] = [];
   return {
     asked,
@@ -24,6 +24,7 @@ function fakeDb(chart: Record<string, unknown> | null, candles: Record<string, u
       asked.push([...params]);
       if (sql === CHART_SQL) return chart === null ? [] : [chart];
       if (sql === CANDLES_SQL) return candles;
+      if (sql === KEPT_HOURS_SQL) return keptHours;
       throw new Error('unexpected query');
     },
   } as unknown as Db & { asked: unknown[][] };
@@ -70,6 +71,15 @@ test('★ not ours: a coin we never charted, no candles, or chainwatch silent', 
   assert.equal(await ownMarket(MINT, '1m', { ...deps, heldTrades: async () => { throw new Error('down'); }, db: fakeDb(launchRow, minutes) }), null);
 });
 
+test('★ a coin paired with a token chainwatch does not price (a stock token) is not ours: the market source charts it (364, 2026-11-13)', async () => {
+  const msftx = { ...launchRow, pool: 'pump-amm', pool_address: 'pool1', quote_mint: 'XspzcW1PRtgf6Wj92HCiZdjzKCyFekVD8P5Ueh3dRMX' };
+  const own = await ownMarket('Mint1', '1h', { db: fakeDb(msftx, [{ t: NOW - 6 * 3_600_000, o: 1, h: 1, l: 1, c: 1 }]), heldTrades: async () => ({ held: true, whole: true, trades: [] }), pool: async () => null, now: () => NOW });
+  assert.equal(own, null);
+  const usdt = { ...launchRow, quote_mint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' };
+  const ours = await ownMarket('Mint1', '1h', { db: fakeDb(usdt, [{ t: NOW - 6 * 3_600_000, o: 1, h: 1, l: 1, c: 1 }]), heldTrades: async () => ({ held: true, whole: true, trades: [] }), pool: async () => null, now: () => NOW });
+  assert.notEqual(ours, null, 'a dollar stablecoin is priced, so ours still answers');
+});
+
 test('★ recorded from mid-life for a long view: ours, saying where it starts (2026-10-29)', async () => {
   const r = await ownMarket(MINT, '1h', { db: fakeDb({ ...launchRow, from_launch: false }, minutes), heldTrades: held({ held: true, whole: false, trades: [TRADE] }), pool: noPool, now: () => NOW });
   assert.ok(r !== null);
@@ -88,4 +98,25 @@ test('a pool from the stream: its dex by the market source\'s id, the coin\'s ow
   const p = streamPool(MINT, { pool: 'pump-amm', poolAddress: 'Pool1', quoteMint: 'So11111111111111111111111111111111111111112', symbol: 'LAURA', name: 'Laura', imageUrl: 'http://not-https' });
   assert.deepEqual(p, { address: 'Pool1', dex: 'pumpswap', dexName: 'PumpSwap', reserveUsd: null, base: { address: MINT, symbol: 'LAURA', name: 'Laura', imageUrl: null }, quote: { address: 'So11111111111111111111111111111111111111112', symbol: 'SOL', name: 'Wrapped SOL', imageUrl: null } });
   assert.equal(streamPool(MINT, { pool: null, poolAddress: null, quoteMint: null, symbol: null, name: null, imageUrl: null }), null);
+});
+
+test("★ a called coin recorded mid-life: the hours kept for it go in front of ours, and reaching its launch the chart is from launch ($Chubby, 0177)", async () => {
+  const HOUR = 60 * MIN;
+  const ownHours = [0, 1, 2].map((i) => ({ t: NOW - 3 * HOUR + i * HOUR, o: 2, h: 3, l: 1, c: 2 }));
+  const minted = NOW - 400 * HOUR + 7 * MIN;
+  const launchHour = minted - 7 * MIN;
+  /* Minted at :07, its pool's first hour the next one, as $Chubby's (06:53, then 07:00). */
+  const kept = [1, 2, 3].map((i) => ({ t: launchHour + i * HOUR, o: 5, h: 200, l: 4, c: 150 }));
+  const row = { ...launchRow, from_launch: false, recorded_from: NOW - 3 * HOUR, minted_at: minted };
+  const r = await ownMarket(MINT, '1h', { db: fakeDb(row, ownHours, kept), heldTrades: held({ held: true, whole: false, trades: [TRADE] }), pool: noPool, now: () => NOW });
+  assert.ok(r !== null);
+  assert.equal(r.fromMs, null, 'from launch: no "Chart from" label, no wait on the market source');
+  const daily = await ownMarket(MINT, '1D', { db: fakeDb(row, ownHours, kept), heldTrades: held({ held: true, whole: false, trades: [TRADE] }), pool: noPool, now: () => NOW });
+  assert.equal(daily?.fromMs, null, 'every hourly and daily view, however long');
+  assert.deepEqual(r.candles.map((k) => k.t), [...kept.map((k) => k.t), ...ownHours.map((k) => k.t)]);
+  const recent = [{ t: NOW - 10 * HOUR, o: 5, h: 6, l: 4, c: 5 }];
+  const short = await ownMarket(MINT, '1h', { db: fakeDb(row, ownHours, recent), heldTrades: held({ held: true, whole: false, trades: [TRADE] }), pool: noPool, now: () => NOW });
+  assert.equal(short?.fromMs, NOW - 10 * HOUR, 'kept hours that stop short of the launch say where they start');
+  const minuteView = await ownMarket(MINT, '5m', { db: fakeDb(row, minutes, kept), heldTrades: held({ held: true, whole: false, trades: [TRADE] }), pool: noPool, now: () => NOW });
+  assert.equal(minuteView?.fromMs, row.recorded_from, 'minute views are not drawn from hours');
 });

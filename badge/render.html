@@ -1,0 +1,224 @@
+<!doctype html>
+<!--
+  DRAWS EACH TEAMMATE'S BADGE SCREEN, served by tools/badge-pack.mjs, which writes what this sends
+  back into badge/out/<slug>/art/.
+
+  The badge's own drawing is pixel-exact rectangles and four font sizes; the Insidor screen needs
+  the logo's gradient and shine, smooth text and a picture in a circle. So the browser draws it
+  once and the badge shows pictures:
+    bg.png   the whole 320 x 218 app area, still: violet, keyhole, QR, picture, name, role
+    eye.gif  only the eye, a 68 x 47 window inside the keyhole, looping every 6.4 s: it opens,
+             looks left, comes back, blinks, looks right at the QR, closes and is gone for a beat.
+  The window sits wholly on the keyhole's flat ink, so the GIF needs no see-through pixels and
+  its edge never shows.
+
+  ★ THE LOGO IS NOT REDRAWN. The keyhole, eye, pupil and twinkle are the brand file's own shapes
+  and colours (reports/brand/logo-keyhole-eye.svg), only scaled. Change the logo there and here
+  together, or the badge shows a keyhole the brand no longer has.
+
+  ★ EVERY QR IS READ BACK BEFORE IT IS KEPT. A badge goes out with its QR for good, so each one is
+  decoded from the finished picture and must equal insidor.app/c/<slug>, or nothing is saved.
+
+  Layout (pixels in the app area): margins 12; left column 12..146, centre 79; keyhole 150 tall
+  from 12 to 162, the same as the QR tile (158,12, 150 square); bottom row 172..206: wordmark and
+  role on the left, picture (34) with name and handle on the right. The audit at the bottom holds
+  the drawing to these numbers.
+-->
+<html><head><meta charset="utf-8"><title>Badge render</title>
+<style>body{margin:0;background:#1b1b1f;color:#ccc;font:13px -apple-system,system-ui,sans-serif;padding:16px}canvas{image-rendering:pixelated}#log{white-space:pre;margin-top:12px}</style>
+</head><body><div id="cards"></div><div id="log"></div>
+<script>
+const W = 320, H = 218, INK = '#0d0b16';
+const KH = new Path2D('M50 12 a24 24 0 0 1 14.6 43 L71 88 H29 l6.4-33 A24 24 0 0 1 50 12 Z');
+/* The keyhole is 48 x 76 in the logo's own units (x 26..74, y 12..88); drawn 150 tall, centred on 79. */
+const KHT = 150, k = KHT / 76, kx = 12 + (134 - 48 * k) / 2, ox = kx - 26 * k, oy = 12 - 12 * k;
+const EYE = { x: 45, y: 36, w: 68, h: 47 };
+const FPS = 25, LOOP_MS = 6400;
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+
+/* CSS timing, so the badge moves exactly as the approved mock-up did. */
+function bezier(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx, cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  const X = (t) => ((ax * t + bx) * t + cx) * t, Y = (t) => ((ay * t + by) * t + cy) * t, dX = (t) => (3 * ax * t + 2 * bx) * t + cx;
+  return (x) => { let t = x; for (let i = 0; i < 8; i++) { const d = dX(t); if (Math.abs(d) < 1e-6) break; t -= (X(t) - x) / d; } t = Math.min(1, Math.max(0, t)); return Y(t); };
+}
+const EASE = bezier(0.25, 0.1, 0.25, 1);
+/* keyframes: [percent, value, timing to the next] */
+function track(keys) {
+  return (p) => {
+    for (let i = 0; i < keys.length - 1; i++) {
+      const [a, va, fn] = keys[i], [b, vb] = keys[i + 1];
+      if (p >= a && p <= b) return b === a ? vb : va + (vb - va) * (fn || EASE)((p - a) / (b - a));
+    }
+    return keys[keys.length - 1][1];
+  };
+}
+const lid = track([[0, 0, bezier(.2, .9, .3, 1.2)], [7, 1], [60, 1, bezier(.6, 0, .9, .5)], [62, .05, bezier(.1, .5, .4, 1)], [65, 1], [80, 1, bezier(.5, 0, .9, .4)], [85, 0], [100, 0]]);
+const look = track([[0, 0], [18, 0], [21, -7], [32, -7], [36, 0], [66, 0], [69, 3.5], [99, 3.5], [100, 0]]);
+const twinkle = track([[0, 1], [8, 1], [11, 1.5], [14, 1], [66, 1], [69, 1.5], [72, 1], [100, 1]]);
+
+/* The eye at one moment, in the logo's units, onto a context already placed at the keyhole. */
+function drawEye(c, p) {
+  const sy = lid(p);
+  if (sy < 0.01) return;
+  c.save();
+  c.translate(0, 36); c.scale(1, sy); c.translate(0, -36);
+  const g = c.createLinearGradient(0, 25.5, 0, 46.5); g.addColorStop(0, '#fff'); g.addColorStop(1, '#e4dcff');
+  c.fillStyle = g; c.beginPath(); c.ellipse(50, 36, 16, 10.5, 0, 0, Math.PI * 2); c.fill();
+  const px = look(p);
+  c.fillStyle = INK; c.beginPath(); c.arc(54 + px, 36, 6.8, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#fff'; c.beginPath(); c.arc(56.2 + px, 33.6, 2.1 * twinkle(p), 0, Math.PI * 2); c.fill();
+  c.restore();
+}
+
+function background(c) {
+  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#a47bff'); g.addColorStop(1, '#6d3df0');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  /* The logo's shine is a radial gradient over its bounding box, so over a 320 x 218 box it is an ellipse. */
+  c.save(); c.scale(W, H);
+  const s = c.createRadialGradient(.32, .2, 0, .32, .2, .8); s.addColorStop(0, 'rgba(255,255,255,.3)'); s.addColorStop(.55, 'rgba(255,255,255,0)');
+  c.fillStyle = s; c.fillRect(0, 0, 1, 1); c.restore();
+}
+
+async function still(p, pic) {
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d');
+  background(c);
+  c.save(); c.translate(ox, oy); c.scale(k, k); c.fillStyle = INK; c.fill(KH); c.restore();
+  /* QR: whole 5-pixel squares (no blur between squares), on a white tile 12 in from its edges. */
+  c.fillStyle = '#fff'; c.beginPath(); c.roundRect(158, 12, 150, 150, 12); c.fill();
+  const n = p.qr.length, m = 5, q0x = 158 + Math.floor((150 - n * m) / 2), q0y = 12 + Math.floor((150 - n * m) / 2);
+  c.fillStyle = '#000';
+  p.qr.forEach((row, y) => row.forEach((on, x) => { if (on) c.fillRect(q0x + x * m, q0y + y * m, m, m); }));
+  /* Picture: the whole square image inside the circle, as X shows it; no ring. */
+  c.save(); c.beginPath(); c.arc(175, 189, 17, 0, Math.PI * 2); c.fillStyle = '#fff'; c.fill(); c.clip();
+  c.imageSmoothingEnabled = false; c.drawImage(pic, 158, 172, 34, 34); c.restore();
+  c.textBaseline = 'middle';
+  c.fillStyle = '#fff'; c.font = '600 18px -apple-system, "SF Pro Text", system-ui, sans-serif'; c.textAlign = 'left'; c.fillText(p.name, 200, 181);
+  c.fillStyle = '#ece5ff'; c.font = '400 12px -apple-system, "SF Pro Text", system-ui, sans-serif'; c.fillText('@' + p.handle, 200, 200);
+  c.textAlign = 'center';
+  c.fillStyle = '#fff'; c.font = '600 20px -apple-system, "SF Pro Display", system-ui, sans-serif'; c.letterSpacing = '-0.2px'; c.fillText('Insidor', 79, 182);
+  c.fillStyle = '#e2d8ff'; c.font = '600 11px -apple-system, "SF Pro Text", system-ui, sans-serif'; c.letterSpacing = '2px'; c.fillText(p.role, 79 + 1, 200.5);
+  c.letterSpacing = '0px';
+  return cv;
+}
+
+function eyeFrames() {
+  const frames = [];
+  const n = Math.round(LOOP_MS / 1000 * FPS);
+  for (let i = 0; i < n; i++) {
+    const cv = document.createElement('canvas'); cv.width = EYE.w; cv.height = EYE.h; const c = cv.getContext('2d');
+    c.fillStyle = INK; c.fillRect(0, 0, EYE.w, EYE.h);
+    c.translate(ox - EYE.x, oy - EYE.y); c.scale(k, k); drawEye(c, (i / n) * 100);
+    frames.push(c.getImageData(0, 0, EYE.w, EYE.h).data);
+  }
+  return frames;
+}
+
+/* ---- GIF: one global 256-colour palette, LZW, frames that repeat merged into one longer frame. ---- */
+function palette(frames) {
+  const count = new Map();
+  for (const f of frames) for (let i = 0; i < f.length; i += 4) { const key = ((f[i] >> 3) << 10) | ((f[i + 1] >> 3) << 5) | (f[i + 2] >> 3); count.set(key, (count.get(key) || 0) + 1); }
+  const top = [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, 256).map(([key]) => [((key >> 10) & 31) * 8 + 4, ((key >> 5) & 31) * 8 + 4, (key & 31) * 8 + 4]);
+  /* The ink and the whites exactly, so the GIF's flat parts match the still picture to the pixel. */
+  const exact = [[13, 11, 22], [255, 255, 255], [228, 220, 255]];
+  const pal = [...exact, ...top.filter((c) => !exact.some((e) => Math.abs(e[0] - c[0]) < 6 && Math.abs(e[1] - c[1]) < 6 && Math.abs(e[2] - c[2]) < 6))].slice(0, 256);
+  while (pal.length < 256) pal.push([0, 0, 0]);
+  return pal;
+}
+function indexer(pal) {
+  const cache = new Map();
+  return (r, g, b) => {
+    const key = (r << 16) | (g << 8) | b; let hit = cache.get(key); if (hit !== undefined) return hit;
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < pal.length; i++) { const d = (pal[i][0] - r) ** 2 + (pal[i][1] - g) ** 2 + (pal[i][2] - b) ** 2; if (d < bd) { bd = d; best = i; } }
+    cache.set(key, best); return best;
+  };
+}
+function lzw(idx) {
+  const MIN = 8, CLEAR = 256, EOI = 257, out = []; let bits = 0, nbits = 0, size = MIN + 1, next = EOI + 1, dict = new Map();
+  const put = (code) => { bits |= code << nbits; nbits += size; while (nbits >= 8) { out.push(bits & 255); bits >>>= 8; nbits -= 8; } };
+  put(CLEAR);
+  let prefix = idx[0];
+  for (let i = 1; i < idx.length; i++) {
+    const key = prefix * 256 + idx[i], hit = dict.get(key);
+    if (hit !== undefined) { prefix = hit; continue; }
+    put(prefix);
+    if (next === 4096) { put(CLEAR); dict = new Map(); next = EOI + 1; size = MIN + 1; }
+    else { if (next >= (1 << size)) size++; dict.set(key, next++); }
+    prefix = idx[i];
+  }
+  put(prefix); put(EOI);
+  if (nbits > 0) out.push(bits & 255);
+  return out;
+}
+function gif(frames, w, h, delayCs) {
+  const pal = palette(frames), ix = indexer(pal), b = [];
+  const u16 = (v) => b.push(v & 255, (v >> 8) & 255);
+  b.push(...'GIF89a'.split('').map((ch) => ch.charCodeAt(0))); u16(w); u16(h); b.push(0xf7, 0, 0);
+  for (const c of pal) b.push(c[0], c[1], c[2]);
+  b.push(0x21, 0xff, 11, ...'NETSCAPE2.0'.split('').map((ch) => ch.charCodeAt(0)), 3, 1, 0, 0, 0);
+  const idxFrames = frames.map((f) => { const a = new Uint8Array(w * h); for (let i = 0; i < w * h; i++) a[i] = ix(f[i * 4], f[i * 4 + 1], f[i * 4 + 2]); return a; });
+  const same = (a, c) => { for (let i = 0; i < a.length; i++) if (a[i] !== c[i]) return false; return true; };
+  const runs = [];
+  for (const f of idxFrames) { const last = runs[runs.length - 1]; if (last && same(last.f, f)) last.n++; else runs.push({ f, n: 1 }); }
+  for (const r of runs) {
+    b.push(0x21, 0xf9, 4, 0x04); u16(delayCs * r.n); b.push(0, 0);
+    b.push(0x2c); u16(0); u16(0); u16(w); u16(h); b.push(0, 8);
+    const data = lzw(r.f);
+    for (let i = 0; i < data.length; i += 255) { const part = data.slice(i, i + 255); b.push(part.length, ...part); }
+    b.push(0);
+  }
+  b.push(0x3b);
+  return { bytes: new Uint8Array(b), frames: runs.length, pal, idxFrames };
+}
+
+/* ---- audit: what a badge goes out with must pass all of these ---- */
+async function audit(p, cv, eye) {
+  const fail = [];
+  const big = document.createElement('canvas'); big.width = W * 3; big.height = H * 3; const bc = big.getContext('2d'); bc.imageSmoothingEnabled = false; bc.drawImage(cv, 0, 0, W * 3, H * 3);
+  const read = await new BarcodeDetector({ formats: ['qr_code'] }).detect(big);
+  if (read.length !== 1 || read[0].rawValue !== p.url) fail.push(`QR reads ${read.map((r) => r.rawValue).join(',') || 'nothing'}, wants ${p.url}`);
+  const c = cv.getContext('2d');
+  /* The eye window must sit on flat ink in the still picture, and the eye must never touch its edge. */
+  const win = c.getImageData(EYE.x, EYE.y, EYE.w, EYE.h).data;
+  for (let i = 0; i < win.length; i += 4) if (win[i] !== 13 || win[i + 1] !== 11 || win[i + 2] !== 22) { fail.push('eye window is not all ink in bg.png'); break; }
+  for (const f of eye) {
+    let bad = false;
+    for (let x = 0; x < EYE.w && !bad; x++) for (const y of [0, EYE.h - 1]) { const i = (y * EYE.w + x) * 4; if (f[i] !== 13 || f[i + 1] !== 11 || f[i + 2] !== 22) bad = true; }
+    for (let y = 0; y < EYE.h && !bad; y++) for (const x of [0, EYE.w - 1]) { const i = (y * EYE.w + x) * 4; if (f[i] !== 13 || f[i + 1] !== 11 || f[i + 2] !== 22) bad = true; }
+    if (bad) { fail.push('eye touches the edge of its window'); break; }
+  }
+  /* Text inside its column and the 12 px margins: scan columns for non-background ink. */
+  const textBox = (x0, x1, y0, y1) => { const d = c.getImageData(x0, y0, x1 - x0, y1 - y0).data, bgc = background; let l = 1e9, r = -1; const ref = document.createElement('canvas'); ref.width = W; ref.height = H; const rc = ref.getContext('2d'); background(rc); const rd = rc.getImageData(x0, y0, x1 - x0, y1 - y0).data; for (let y = 0; y < y1 - y0; y++) for (let x = 0; x < x1 - x0; x++) { const i = (y * (x1 - x0) + x) * 4; if (Math.abs(d[i] - rd[i]) + Math.abs(d[i + 1] - rd[i + 1]) + Math.abs(d[i + 2] - rd[i + 2]) > 40) { l = Math.min(l, x + x0); r = Math.max(r, x + x0); } } return [l, r]; };
+  const [wl, wr] = textBox(0, 156, 166, 218);
+  if (wl < 12 || wr > 146) fail.push(`left text runs ${wl}..${wr}, outside 12..146`);
+  if (Math.abs((wl + wr + 1) / 2 - 79) > 1.5) fail.push(`left text centred at ${(wl + wr + 1) / 2}, not 79`);
+  const [nl, nr] = textBox(195, 320, 166, 218);
+  if (nr > 308) fail.push(`name or handle runs to ${nr}, past 308`);
+  return fail;
+}
+
+(async () => {
+  const people = await (await fetch('/people.json')).json();
+  for (const p of people) {
+    const pic = new Image(); pic.src = `/pic/${p.slug}.png`; await pic.decode();
+    const cv = await still(p, pic);
+    const eye = eyeFrames();
+    const g = gif(eye, EYE.w, EYE.h, Math.round(100 / FPS));
+    const fail = await audit(p, cv, eye);
+    const card = document.createElement('div'); card.style.margin = '0 0 16px';
+    const show = document.createElement('canvas'); show.width = W; show.height = H; show.style.width = W * 2 + 'px';
+    const sc = show.getContext('2d'); sc.drawImage(cv, 0, 0);
+    const img = new Image(); img.src = URL.createObjectURL(new Blob([g.bytes], { type: 'image/gif' }));
+    img.style.cssText = `position:absolute;left:${EYE.x * 2}px;top:${EYE.y * 2}px;width:${EYE.w * 2}px;image-rendering:pixelated`;
+    const wrap = document.createElement('div'); wrap.style.cssText = 'position:relative;display:inline-block'; wrap.append(show, img);
+    card.append(wrap); document.getElementById('cards').append(card);
+    if (fail.length) { log(`${p.slug}: NOT SAVED\n  ` + fail.join('\n  ')); continue; }
+    const png = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    await fetch(`/save/${p.slug}/bg.png`, { method: 'POST', body: png });
+    await fetch(`/save/${p.slug}/eye.gif`, { method: 'POST', body: g.bytes });
+    log(`${p.slug}: saved. QR reads ${p.url}; eye ${g.frames} frames, ${g.bytes.length} bytes`);
+  }
+  window.done = true;
+})();
+</script></body></html>

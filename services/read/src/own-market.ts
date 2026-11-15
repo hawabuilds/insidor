@@ -21,6 +21,14 @@
  * (the pool of its latest trade and the token it is priced in) with liquidity not reported, and the
  * source's answer lands in its keep for the next read.
  *
+ * ★ NOT A COIN WHOSE POOL TRADES IN A TOKEN CHAINWATCH DOES NOT PRICE (the owner, 2026-11-13: 364,
+ * "Microsoft 364", drew its candles flat at the floor under a $68K line while it traded at $17K).
+ * chainwatch prices a trade only in SOL or a dollar stablecoin and leaves the rest out (chainwatch
+ * chart.ts). A coin paired with a stock token (MSFTx) is then charted from its few SOL side-pool trades
+ * alone: sparse, hours stale, at that pool's price, never its own. Its recording still says "from
+ * launch", so it read as covered. When the coin's latest pool is quoted in such a token, ours is not
+ * its chart and the market source answers, which prices the coin's own pool.
+ *
  * What breaks if changed carelessly: the timeframes. 5m and 15m are built from minute rows and the
  * minute rows are kept a week; anything from an hour up is built from the hourly rows, kept for good.
  */
@@ -61,6 +69,9 @@ const DEXES: Readonly<Record<string, { readonly dex: string; readonly name: stri
   'meteora-damm-v2': { dex: 'meteora-damm-v2', name: 'Meteora DAMM v2' },
   'meteora-dbc': { dex: 'meteora-dbc', name: 'Meteora DBC' },
 };
+/** The quote tokens chainwatch prices a trade in (chainwatch chart.ts): SOL, USDC, USDT. Any other and our candles are not the coin's. */
+const PRICED_QUOTES: ReadonlySet<string> = new Set(['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB']);
+
 const QUOTES: Readonly<Record<string, PoolToken>> = {
   So11111111111111111111111111111111111111112: { address: 'So11111111111111111111111111111111111111112', symbol: 'SOL', name: 'Wrapped SOL', imageUrl: null },
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', symbol: 'USDC', name: 'USD Coin', imageUrl: null },
@@ -68,7 +79,7 @@ const QUOTES: Readonly<Record<string, PoolToken>> = {
 
 export const CHART_SQL = `
 select extract(epoch from c.recorded_from) * 1000 as recorded_from, c.from_launch, c.pool, c.pool_address, c.quote_mint,
-       a.symbol, a.name, a.image_uri
+       a.symbol, a.name, a.image_uri, extract(epoch from a.minted_at) * 1000 as minted_at
   from public.coin_chart c
   left join public.asset a on a.chain = 'solana' and a.address = c.address
  where c.address = $1`;
@@ -77,6 +88,19 @@ export const CANDLES_SQL = `
 select extract(epoch from bucket) * 1000 as t, o, h, l, c
   from public.coin_candle
  where address = $1 and minutes = $2 and bucket >= to_timestamp($3::float8 / 1000)
+ order by bucket`;
+
+/**
+ * ★ A CALLED COIN'S WHOLE LIFE FROM THE HOURS WE KEEP (0177; the owner, 2026-11-14, on $Chubby: "Chart
+ * from 4 Nov" and one red candle, where the coin launched on 25 October and ran to $200K). Every call's
+ * pool history is kept by the hour (0171, the calls board's peaks). For the hourly and daily views of a
+ * coin our recording joined mid-life, those hours before our first hour go in front of ours; when they
+ * reach the coin's launch hour the chart is drawn from launch, with no wait on the market source.
+ */
+export const KEPT_HOURS_SQL = `
+select extract(epoch from bucket) * 1000 as t, o, h, l, c
+  from public.coin_hour_history
+ where address = $1 and bucket >= to_timestamp($2::float8 / 1000) and bucket < to_timestamp($3::float8 / 1000)
  order by bucket`;
 
 /** chainwatch's answer for a coin's latest trades. */
@@ -130,8 +154,16 @@ const finite = (v: unknown): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
-/** Our chart and trades for the coin, or null when the market source must answer instead. */
-export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps): Promise<OwnMarket | null> {
+/**
+ * Our chart and trades for the coin, or null when the market source must answer instead.
+ *
+ * ★ `anyQuote`: ALSO A COIN QUOTED IN A TOKEN, WHEN THE MARKET SOURCE HAS NOTHING FOR IT (2026-11-14:
+ * DOOM, quoted only in AMC on PumpSwap, which the market source does not price at all). chainwatch
+ * prices every quote token from 2026-11-14 (its quote-prices.ts), so from then on such a coin's trades
+ * are candles. Its trades before that were left out, so the chart is always labelled with where it
+ * starts (its first candle), never presented as the coin's whole life.
+ */
+export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps, options?: { readonly anyQuote?: boolean }): Promise<OwnMarket | null> {
   const now = deps.now();
   const view = VIEWS[tf];
   const since = Math.floor((now - CANDLE_LIMIT * view.ms) / view.ms) * view.ms;
@@ -140,6 +172,9 @@ export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps
   const row = rows[0];
   const recordedFromMs = finite(row?.['recorded_from']);
   if (row === undefined || recordedFromMs === null) return null;
+  const quoteMint = row['quote_mint'];
+  const tokenQuoted = typeof quoteMint === 'string' && quoteMint !== '' && !PRICED_QUOTES.has(quoteMint);
+  if (tokenQuoted && options?.anyQuote !== true) return null;
   const covered = covers({ recordedFromMs, fromLaunch: row['from_launch'] === true }, tf, now);
   const minute: Candle[] = [];
   for (const r of raw) {
@@ -151,10 +186,31 @@ export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps
     if (t !== null && o !== null && h !== null && l !== null && c !== null) minute.push({ t, o, h, l, c });
   }
   if (minute.length === 0) return null;
+  /* Before our first hour, the hours kept for a call (an hourly or daily view of a mid-life recording only). */
+  let fromMs = covered ? null : recordedFromMs;
+  if (!covered && view.rows === 60) {
+    const firstOwn = minute[0]!.t;
+    const kept: Candle[] = [];
+    for (const r of await deps.db.query(KEPT_HOURS_SQL, [mint, since, firstOwn])) {
+      const t = finite(r['t']);
+      const o = finite(r['o']);
+      const h = finite(r['h']);
+      const l = finite(r['l']);
+      const c = finite(r['c']);
+      if (t !== null && o !== null && h !== null && l !== null && c !== null) kept.push({ t, o, h, l, c });
+    }
+    if (kept.length > 0) {
+      minute.unshift(...kept);
+      const minted = finite(row['minted_at']);
+      /* The pool's first hour is the launch's or the next ($Chubby: minted 06:53, its first hour 07:00). */
+      const reachesLaunch = minted !== null && kept[0]!.t <= Math.floor(minted / HOUR) * HOUR + HOUR;
+      fromMs = reachesLaunch || covers({ recordedFromMs: kept[0]!.t, fromLaunch: false }, tf, now) ? null : kept[0]!.t;
+    }
+  }
   const trades = await held;
   if (trades === null) return null;
   /* Covered, our trades stand only when they are the coin's; a mid-life chart takes whatever latest trades we hold. */
-  const ownTrades = trades.held && (!covered || trades.whole || trades.trades.length >= MIN_TRADES) ? trades.trades : null;
+  const ownTrades = trades.held && (tokenQuoted || !covered || trades.whole || trades.trades.length >= MIN_TRADES) ? trades.trades : null;
   const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
   const fromStream = streamPool(mint, { pool: str(row['pool']), poolAddress: str(row['pool_address']), quoteMint: str(row['quote_mint']), symbol: str(row['symbol']), name: str(row['name']), imageUrl: str(row['image_uri']) });
   const market = deps.pool(mint).catch(() => null);
@@ -163,7 +219,7 @@ export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps
     pool: pool ?? fromStream,
     candles: view.ms === view.rows * MINUTE ? minute : aggregate(minute, view.ms),
     trades: ownTrades,
-    fromMs: covered ? null : recordedFromMs,
+    fromMs: tokenQuoted ? (minute[0]?.t ?? recordedFromMs) : fromMs,
   };
 }
 

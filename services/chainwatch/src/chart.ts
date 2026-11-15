@@ -20,8 +20,9 @@
  * showing a short list as the coin's whole trading.
  *
  * What breaks if changed carelessly: pricing. A trade in SOL is dollars only with a fresh SOL price
- * (live.ts's median); a trade in a quote token not priced here is left out of the candles, never
- * drawn at a guessed price.
+ * (live.ts's median); a trade in any other quote token only with that token's fresh dollar price
+ * (quote-prices.ts, 2026-11-14: DOOM against AMC); a trade in a token not priced is left out of the
+ * candles, never drawn at a guessed price.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -30,6 +31,7 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
 import { ChartBook, type ChartTake } from './chart-book.ts';
 import { LaunchOpens, type LaunchOpenRow } from './launch-open.ts';
+import type { QuotePrices } from './quote-prices.ts';
 
 /** How often candles are written. */
 const FLUSH_MS = 5_000;
@@ -63,6 +65,8 @@ export interface ChartTick {
   readonly quoteMint: string;
   readonly pool: string;
   readonly poolAddress: string | null;
+  /** The pool's depth in the quote token after the trade (main-pool.ts); absent when not known. */
+  readonly poolQuote?: number | null;
   readonly atMs: number;
 }
 
@@ -93,6 +97,8 @@ export interface ChartDeps {
   readonly store: ChartStorePort;
   /** SOL in dollars now, or null when no price is fresh. */
   readonly solUsd: () => number | null;
+  /** Every other quote token's dollar price (quote-prices.ts); absent, trades in them are left out as before. */
+  readonly quotePrices?: QuotePrices;
   readonly now: () => number;
   readonly note: (level: 'info' | 'warn', msg: string, fields: Readonly<Record<string, unknown>>) => void;
   readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -109,7 +115,7 @@ export function createCharts(deps: ChartDeps): Charts {
   let failures = 0;
   let writes = { rows: 0, statements: 0, ms: 0, legs: 0 };
 
-  const quoteUsd = (mint: string): number | null => (mint === WRAPPED_SOL ? deps.solUsd() : DOLLARS.has(mint) ? 1 : null);
+  const quoteUsd = (mint: string): number | null => (mint === WRAPPED_SOL ? deps.solUsd() : DOLLARS.has(mint) ? 1 : (deps.quotePrices?.usd(mint) ?? null));
 
   const pass = async (): Promise<void> => {
     const t = book.take();
@@ -157,6 +163,8 @@ export function createCharts(deps: ChartDeps): Charts {
     },
 
     async run(signal) {
+      /* The quote tokens' prices refresh on their own loop: a trade is priced from what is held, never waits on it. */
+      if (deps.quotePrices !== undefined) void deps.quotePrices.run(signal, deps.sleep).catch(() => undefined);
       for (let tries = 1; ; tries += 1) {
         if (signal.aborted) return;
         try {

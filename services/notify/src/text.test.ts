@@ -178,6 +178,17 @@ test("a prepaid account in dollars: what is left and how long it lasts; topped u
   assert.equal(alertText('supplier_account', { supplier: 'X', state: 'low', credits: 40, backup: 'Y' }).title, 'X credits low', 'a credit count reads as before');
 });
 
+test('names down is said per post For You took; an older alert with counts only reads as it did', () => {
+  assert.deepEqual(alertText('outage', { what: 'names', state: 'down', recent: 20, posts: 55, rate: 0.4, usualRate: 4.6, windowHours: 3 }), {
+    title: 'Posts are not being named',
+    body: '0.4 name guesses per post For You took in the last 3 hours (20 for 55 posts), against 4.6 usually. Coins are matched by name less, and alerts come later.',
+  });
+  assert.equal(
+    alertText('outage', { what: 'names', state: 'down', recent: 106, usual: 217, windowHours: 3 }).body,
+    '106 name guesses in the last 3 hours, against 217 in the same hours the day before. Coins are matched by name less, and alerts come later.',
+  );
+});
+
 test("a language's finds down, or every language's, said as counts against the day before; back says when it fell", () => {
   assert.deepEqual(alertText('outage', { what: 'lang', state: 'down', source: 'X', lang: 'en', language: 'English', finds: 310, baselineFinds: 1034, windowHours: 3, sinceAt: '2026-10-17T00:50:00.000Z' }), {
     title: 'X English finds down 70%',
@@ -289,4 +300,12 @@ test('★ a PvP on a post already pushed: the new coin passed the first, both ca
   const t = alertText('coin_launched', { pvpSwitch: true, symbol: 'KJI', mcUsd: 51_000, firstSymbol: 'KIJ', firstMcUsd: 12_000, author: '@cb_doge', excerpt: 'kim jong un just said this' });
   assert.equal(t.title, "PvP on @cb_doge's post: $KJI just passed $KIJ");
   assert.equal(t.body, '$KJI $51K, $KIJ $12K. Tap to see both.');
+});
+
+test('the nightly launch summary: counts, rates with their bases, "too few yet" for a rate with none, and that nothing changed', () => {
+  const t = alertText('launch_intel', { launches: 477265, smart: 45, teams: 4323, rugPct: 31.2, rugN: 407, pushBefore: 86, pushAfter: null, pushN: 12, picksAsPicked: 46, picksWithRule: 52.5, picksN: 120 });
+  assert.equal(t.title, 'Launch data: 477,265 launches, 45 smart wallets, 4,323 teams');
+  assert.match(t.body, /Rug within an hour: 31\.2% of 407\./);
+  assert.match(t.body, /86%, too few yet with a \$13k early line \(12 pushes\)/);
+  assert.match(t.body, /Nothing changed; yours to decide\./);
 });

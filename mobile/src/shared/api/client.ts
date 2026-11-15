@@ -21,6 +21,7 @@ import { decodeCoinAbout, type CoinAbout } from './about.ts';
 import { decodeCoinOdds, type CoinOdds } from './odds.ts';
 import { decodeCatches, type Catches } from './catches.ts';
 import { decodeRunningCoins, type RunningCoin } from './running.ts';
+import { decodeCalls, type Calls, type CallsWindow } from './calls.ts';
 import { decodeSellCard, type SellCard } from './sell-card.ts';
 import { decodePostSheet, type PostSheetData } from './post-sheet.ts';
 import { decodeCoinTheses, type CoinTheses } from './theses.ts';
@@ -258,6 +259,19 @@ export async function fetchCoinMarket(coinId: string, timeframe: MarketTimeframe
   return decodeCoinMarket(await read(`/coin/${encodeURIComponent(coinId)}/market?tf=${timeframe}`, signal));
 }
 
+/**
+ * ★ ONE POOL'S CANDLES OR TRADES FROM THE PUBLIC MARKET SOURCE ITSELF, for the part a market read
+ * came back without (features/token/market-direct.ts says why: the source limits each network address,
+ * and our services share one). Read-only, keyless, nothing of the person's is sent. `path` is under the
+ * source's Solana pools; the answer is the source's own JSON, parsed by the caller.
+ */
+const MARKET_SOURCE_POOLS = 'https://api.geckoterminal.com/api/v2/networks/solana/pools';
+export async function readMarketSource(path: string, timeoutMs: number): Promise<unknown> {
+  const r = await fetch(`${MARKET_SOURCE_POOLS}/${path}`, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!r.ok) throw new Error(`market source answered ${r.status}`);
+  return r.json() as Promise<unknown>;
+}
+
 /** A coin's links, day numbers, holders, creator and the feed posts naming it: the token page's Info tab. */
 export async function fetchCoinAbout(coinId: string, signal?: AbortSignal): Promise<CoinAbout> {
   return decodeCoinAbout(await read(`/coin/${encodeURIComponent(coinId)}/about`, signal));
@@ -302,6 +316,11 @@ export async function fetchSellCard(signature: string, signal?: AbortSignal): Pr
 /** The running coins strip on For You and the Narratives tab (GET /running/coins), in the server's order. */
 export async function fetchRunningCoins(signal?: AbortSignal): Promise<readonly RunningCoin[]> {
   return decodeRunningCoins(await read('/running/coins', signal));
+}
+
+/** Insidor's own calls for a window (GET /calls/:window), the Feed tab's Calls list, in the server's order. */
+export async function fetchCalls(window: CallsWindow, signal?: AbortSignal): Promise<Calls> {
+  return decodeCalls(await read(`/calls/${window}`, signal));
 }
 
 /** The Search tab: narratives, posts and coins matching a term. A 429 means slow down. */
@@ -559,7 +578,7 @@ export async function fetchHolding(mint: string, wallet: string, signal?: AbortS
   const r = await trade(`/balance?${new URLSearchParams({ mint, wallet })}`, {}, signal);
   const amount = r.body['amount'];
   const decimals = r.body['decimals'];
-  return r.ok && typeof amount === 'string' && /^\d+$/.test(amount) && typeof decimals === 'number' ? { amount, decimals } : null;
+  return r.ok && typeof amount === 'string' && /^\d+$/.test(amount) && (typeof decimals === 'number' || decimals === null) ? { amount, decimals } : null;
 }
 
 /**
@@ -579,9 +598,8 @@ export async function submitTrade(_coinId: string, _side: 'buy' | 'sell'): Promi
  * as a bearer header and nowhere else. Replies are returned whole, with their status, for
  * people.ts to read. `keepalive` lets a request sent as the page is hidden finish after it goes.
  */
-export async function fetchCoinTheses(coinId: string, signal?: AbortSignal, minUsd?: number): Promise<CoinTheses> {
-  const qs = minUsd !== undefined ? `?min_usd=${minUsd}` : '';
-  return decodeCoinTheses(await read(`/coin/${encodeURIComponent(coinId)}/theses${qs}`, signal));
+export async function fetchCoinTheses(coinId: string, signal?: AbortSignal): Promise<CoinTheses> {
+  return decodeCoinTheses(await read(`/coin/${encodeURIComponent(coinId)}/theses`, signal));
 }
 
 /** The wallet's fixed address on another chain, paying out as SOL (services/read/src/deposits.ts). */

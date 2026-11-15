@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { MarketTrade } from '../../shared/api/index.ts';
-import { allTimeframe, defaultView, fetchTimeframe, periodMs, tradesToCandles } from './chart-view.ts';
+import { allStepAfter, allTimeframe, defaultView, fetchTimeframe, FULL_READ, periodMs, tradesToCandles } from './chart-view.ts';
 
 const H = 3_600_000;
 
@@ -40,4 +40,30 @@ test('1s candles are built from trades alone, a bad print left out', () => {
   const trade = (at: number, price: number): MarketTrade => ({ tx: `${at}`, side: 'buy', tokenAmount: { known: true, amount: 1 }, usd: { known: true, amount: price }, priceUsd: { known: true, amount: price }, at: { known: true, at }, maker: 'w' }) as unknown as MarketTrade;
   const c = tradesToCandles([trade(1_200, 2), trade(1_900, 3), trade(2_100, 2.5), trade(2_500, 900)], 1_000);
   assert.deepEqual(c.map((x) => [x.t, x.open, x.high, x.low, x.price]), [[1_000, 2, 3, 2, 3], [2_000, 3, 3, 2.5, 2.5]]);
+});
+
+test('★ All read full steps coarser until the launch fits: an unknown age (1h, 41 days) on a 67-day coin goes to 1D (SKYNET)', () => {
+  assert.equal(fetchTimeframe('all', null, 0), '1h');
+  const step = allStepAfter(0, 'all', null, FULL_READ);
+  assert.equal(step, 1);
+  assert.equal(fetchTimeframe('all', null, step), '1D');
+  assert.equal(allStepAfter(step, 'all', null, 67), step, 'a read that holds the whole life stays');
+  assert.equal(allStepAfter(step, 'all', null, FULL_READ), step, '1D is the coarsest');
+});
+
+test('All steps over 15m and 4h, which hold no more time than the 5m and 1h reads they are built from', () => {
+  const twentyHours = 20 * 3_600_000;
+  assert.equal(fetchTimeframe('all', twentyHours, 0), '15m');
+  assert.equal(fetchTimeframe('all', twentyHours, 1), '1h');
+  assert.equal(fetchTimeframe('all', 60_000, 1), '5m');
+});
+
+test('only All steps: a full 1m view is the 1m view', () => {
+  assert.equal(allStepAfter(0, '1m', null, FULL_READ), 0);
+  assert.equal(fetchTimeframe('1m', null, 3), '1m');
+});
+
+test('★ 1s draws a fill whose dollar size went unreported: it is still a trade at its price', () => {
+  const t = { tx: 'a', side: 'buy', tokenAmount: { known: true, amount: 5 }, usd: { known: false, pending: 'not_reported' }, priceUsd: { known: true, amount: 0.002 }, at: { known: true, at: 61_000 }, maker: null } as unknown as MarketTrade;
+  assert.equal(tradesToCandles([t], 1_000).length, 1);
 });

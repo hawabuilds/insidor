@@ -100,12 +100,26 @@ export interface Whitespace { readonly time: number }
 
 const usableLevel = (n: number | undefined, close: number): number | null => (n !== undefined && isPlausiblePrice(n, close) ? n : null);
 
+/**
+ * ★ A WICK FAR PAST ITS OWN BODY IS A BAD PRINT (the owner, 2026-11-11: mihao's 1h chart drawn as a
+ * flat line under one spike). The source sent an hour that opened at $0.012, closed at $0.015 and
+ * "touched" $1.30 — 85x, inside the 100x bad-print rule, so the axis stretched to $1.5B of market cap
+ * and every real candle sat on the floor. Real wicks on that coin stayed under 1.8x their body; the
+ * bad ones were 85x and 500,000x. Past this ratio the wick is dropped and the candle ends at its body:
+ * a level the coin did print, never one made up.
+ */
+const WICK_BODY_RATIO = 10;
+
 /** A candle with every level checked against its close; a missing open is the last close. */
 export function candleFromPoint(point: ChartPoint, prevClose?: number): CandlePoint {
   const close = point.price;
   const open = usableLevel(point.open, close) ?? (prevClose !== undefined && prevClose > 0 ? prevClose : close);
-  const high = usableLevel(point.high, close);
-  const low = usableLevel(point.low, close);
+  const top = Math.max(open, close);
+  const bottom = Math.min(open, close);
+  const rawHigh = usableLevel(point.high, close);
+  const rawLow = usableLevel(point.low, close);
+  const high = rawHigh !== null && rawHigh <= top * WICK_BODY_RATIO ? rawHigh : null;
+  const low = rawLow !== null && rawLow >= bottom / WICK_BODY_RATIO ? rawLow : null;
   return {
     time: toUtcSeconds(point.t),
     open,
@@ -132,6 +146,35 @@ export function toCandleData(points: readonly ChartPoint[]): CandlePoint[] {
 }
 
 export const isWhitespace = (item: object): boolean => !('value' in item) && !('close' in item);
+
+/** At most this many periods are filled back from the newest candle; older silences keep their breaks. */
+const MAX_FILLED_PERIODS = 2_000;
+
+/**
+ * ★ A QUIET PERIOD IS A FLAT CANDLE, NOT A HOLE (the owner, 2026-11-14: "why do some intervals have
+ * missing candles between bars", against DexScreener's unbroken chart). The sources write a candle only
+ * for a period that traded, so a coin quiet for an hour left a hole (or, on 1m and 5m, its bars pushed
+ * together as if no time had passed). Each period with no trade between two candles is drawn as a flat
+ * candle at the last price — the price the coin still stood at, with nothing traded — out to
+ * MAX_FILLED_PERIODS before the newest, so a long-dead coin on 1m never becomes tens of thousands of
+ * bars. Pure.
+ */
+export function withQuietPeriodsFilled(points: readonly ChartPoint[], periodMs: number, maxPeriods = MAX_FILLED_PERIODS): readonly ChartPoint[] {
+  const last = points[points.length - 1];
+  if (last === undefined || !Number.isFinite(periodMs) || periodMs <= 0) return points;
+  const from = last.t - maxPeriods * periodMs;
+  const out: ChartPoint[] = [];
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i] as ChartPoint;
+    const before = out[out.length - 1];
+    if (before !== undefined && p.t >= from) {
+      const flat = before.price;
+      for (let t = Math.max(before.t + periodMs, from); t <= p.t - periodMs / 2; t += periodMs) out.push({ t, price: flat, open: flat, high: flat, low: flat });
+    }
+    out.push(p);
+  }
+  return out;
+}
 
 /**
  * A silence longer than `gapMs` gets at most `maxSlots` empty slots, one second apart after the

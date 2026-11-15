@@ -18,7 +18,7 @@
  *                              its own peak (the replay's rugs: $508k at +10 min, $1.9k at +1 h)
  *                      pick    cap at least `minCapUsd`, net buying at least `leadRatio` times every
  *                              rival's, at least `minUniqueBuyers` distinct buyers
- *                      keep    a held coin is handed over only to a rival with `handOverRatio` times
+ *                      keep    a held coin is handed over only to a rival with `switchRatio` times
  *                              its net buying; a held coin that goes out is dropped and the rest
  *                              judged afresh — except a fall from its peak, see below
  *                    otherwise no pick: `waiting` while there are candidates, `none` without.
@@ -70,6 +70,17 @@
  * instead stalled each post with a graduated, capped or restart-hit rival, often the real winner,
  * until its watch ended. A watched coin with no trade yet is a measured zero: the feed would have
  * told us. On readings, a coin with no reading is simply not judged yet, as in the replay.
+ *
+ * ★ AN OLDER COIN'S FROZEN QUOTE IS NOT A CAP (the owner, 2026-11-09, "it only has 1 buy"). A market
+ * source keeps quoting a curve coin at the price of its last trade, however long ago: "Good morning
+ * America" ($trump) traded in its first two minutes on 7 Nov and read $64k for two days after, with
+ * no pool and no buy or sell in any hour. Found by the second path for a TRUMP post on 9 Nov, it was
+ * the only one of five older TRUMP coins with a reading, so the readings rule picked it alone. On
+ * readings, an older coin whose newest reading gave no pool and no trade in its last hour
+ * (`priceFrozen`) is out (`price_frozen`): it holds no pick and takes none until it trades again.
+ * Older coins only: a coin made for the post is watched on trades from its launch. Replayed over
+ * 3-9 Nov: 297 of 1,482 older-coin picks stood on such a quote, and none of those coins ever
+ * doubled afterwards.
  *
  * ★ AN OLDER COIN OF THE POST'S NAME IS THE INCUMBENT. When the second path found a coin that was
  * already trading on the post's subject, a coin launched after it that only shares a name is out
@@ -277,6 +288,8 @@ export interface ExistingCoin {
   readonly ticker: string | null;
   readonly capUsd: number | null;
   readonly readAtMs: number | null;
+  /** The newest reading's pool liquidity; null when the reading had none (a coin on its curve) or there is no reading. */
+  readonly liquidityUsd?: number | null;
   /** The coin's promotion: the posts its metadata links and its description, joined; null or absent when none is on file. */
   readonly promo?: string | null;
 }
@@ -284,7 +297,7 @@ export interface ExistingCoin {
 export function biggestOfName<C extends ExistingCoin>(
   post: Pick<MatchPost, 'judgeNames' | 'guessNames' | 'postedAtMs' | 'text'>,
   coins: readonly C[],
-  bars: Pick<LaunchMatchBars, 'minVariantLength'> & { readonly readingWithinMs: number; readonly minCapUsd: number },
+  bars: Pick<LaunchMatchBars, 'minVariantLength'> & { readonly readingWithinMs: number; readonly minCapUsd: number; readonly minLiquidityUsd: number },
   nowMs: number,
 ): C | null {
   const names = [...post.judgeNames, ...post.guessNames];
@@ -293,7 +306,10 @@ export function biggestOfName<C extends ExistingCoin>(
   const named = (c: C): boolean =>
     (post.judgeNames.length > 0 && nameMatch(post.judgeNames, c, bars) === 'exact') ||
     (post.guessNames.length > 0 && nameMatch(post.guessNames, c, bars) === 'exact' && guessBacked(post, c, bars));
-  const live = coins.filter((c) => c.capUsd !== null && c.capUsd >= bars.minCapUsd && c.readAtMs !== null && nowMs - c.readAtMs <= bars.readingWithinMs && named(c));
+  /* A known pool under the bar is a frozen quote (same rule as `priorCoins` and `standingOf`): exclude it.
+     Null liquidity (coin on its bonding curve, pool not yet reported) is unknown and passes. */
+  const hasPool = (c: C): boolean => c.liquidityUsd == null || c.liquidityUsd >= bars.minLiquidityUsd;
+  const live = coins.filter((c) => c.capUsd !== null && c.capUsd >= bars.minCapUsd && c.readAtMs !== null && nowMs - c.readAtMs <= bars.readingWithinMs && named(c) && hasPool(c));
   return live.sort((a, b) => (b.capUsd ?? 0) - (a.capUsd ?? 0) || a.address.localeCompare(b.address))[0] ?? null;
 }
 
@@ -351,7 +367,10 @@ export interface OneCoinBars {
   readonly minCapUsd: number;
   readonly leadRatio: number;
   readonly minUniqueBuyers: number;
+  /** A later name-only coin over an older coin of the post's name (`behindOlder`). */
   readonly handOverRatio: number;
+  /** A held coin is handed to a rival only at this many times its strength (Policy.oneCoin.switchRatio). */
+  readonly switchRatio: number;
   readonly rugShareOfPeak: number;
   /** A HELD coin under the share is kept until its cap is under this, in USD… */
   readonly rugFloorUsd: number;
@@ -367,6 +386,11 @@ export interface OneCoinBars {
   readonly minLiquidityUsd: number;
   /** A reading whose cap is over this many times its pool is a frozen quote too. */
   readonly maxCapToPool: number;
+  /**
+   * A coin whose cap divided by its unique buyers exceeds this is a dev-pump: concentrated buying
+   * that runs the price without organic distribution. Zero disables the check.
+   */
+  readonly maxCapPerBuyer: number;
 }
 
 /** A candidate's trading over its life so far (internal.coin_trade_minute and _state). */
@@ -387,6 +411,11 @@ export interface MarketFacts {
   readonly peakCapUsd: number;
   /** The newest reading's pool; absent or null when it gave none (a coin on its curve): unknown. */
   readonly liquidityUsd?: number | null;
+  /**
+   * The newest reading gave no pool and counted no buy and no sell in its last hour: the source is
+   * repeating an old price, not quoting a trade. Absent or false: not known to be frozen.
+   */
+  readonly priceFrozen?: boolean;
 }
 
 export interface Contender {
@@ -401,7 +430,7 @@ export interface Contender {
 }
 
 export type Basis = 'trades' | 'market_readings';
-export type OutReason = 'creator_sold' | 'fell_from_peak' | 'after_older_coin' | 'behind_stated';
+export type OutReason = 'creator_sold' | 'fell_from_peak' | 'after_older_coin' | 'behind_stated' | 'price_frozen';
 
 /** How one candidate stood at this judgement. Kept with the pick; never shown. */
 export interface Standing {
@@ -458,11 +487,15 @@ function standingOf(c: Contender, basis: Basis, nowMs: number, bars: OneCoinBars
     /* ★ A creator's sale counts only with the coin down under `creatorDumpShareOfPeak` of its peak: profit-taking on a runner is not a rug. */
     const out: OutReason | null = f.creatorSold && under(bars.creatorDumpShareOfPeak) ? 'creator_sold' : under(bars.rugShareOfPeak) ? 'fell_from_peak' : null;
     const capUsd = f.capUsd ?? c.market?.capUsd ?? null;
-    const clears = out === null && capUsd !== null && capUsd >= bars.minCapUsd && f.uniqueBuyers >= bars.minUniqueBuyers && f.netBuy > 0;
+    /* A high cap-per-buyer ratio means concentrated dev-pump buying, not organic distribution. */
+    const capPerBuyerOk = bars.maxCapPerBuyer === 0 || f.uniqueBuyers === 0 || (capUsd !== null && capUsd / f.uniqueBuyers <= bars.maxCapPerBuyer);
+    const clears = out === null && capUsd !== null && capUsd >= bars.minCapUsd && f.uniqueBuyers >= bars.minUniqueBuyers && f.netBuy > 0 && capPerBuyerOk;
     return { address: c.address, evidence: c.evidence, visible, measured: true, strength: f.netBuy, uniqueBuyers: f.uniqueBuyers, capUsd, out, clears };
   }
   const m = c.market;
   if (m === null) return { address: c.address, evidence: c.evidence, visible, measured: false, strength: null, uniqueBuyers: null, capUsd: null, out: null, clears: false };
+  /* ★ An older coin whose quote is frozen is out on readings (see the header): its cap is not a price. */
+  if (isOlder(c) && m.priceFrozen === true) return { address: c.address, evidence: c.evidence, visible, measured: true, strength: 0, uniqueBuyers: null, capUsd: m.capUsd, out: 'price_frozen', clears: false };
   const out: OutReason | null = m.peakCapUsd > 0 && m.capUsd < bars.rugShareOfPeak * m.peakCapUsd ? 'fell_from_peak' : null;
   const noPool = m.liquidityUsd !== undefined && m.liquidityUsd !== null && (m.liquidityUsd < bars.minLiquidityUsd || m.capUsd > bars.maxCapToPool * m.liquidityUsd);
   return { address: c.address, evidence: c.evidence, visible, measured: true, strength: noPool ? 0 : Math.max(0, m.capUsd - bars.openingCapUsd), uniqueBuyers: null, capUsd: m.capUsd, out, clears: !noPool && out === null && m.capUsd >= bars.minCapUsd };
@@ -574,7 +607,7 @@ export function pickOneCoin(contenders: readonly Contender[], holder: Holder | n
     const challenger = ranked.find((s) => s.address !== holder.address);
     const holdStrength = Math.max(held.strength ?? 0, floor);
     /* On grace a rival takes it on the bar of a fresh pick against it; standing, only at the hand-over bar. */
-    const ratio = onGrace ? bars.leadRatio : bars.handOverRatio;
+    const ratio = onGrace ? bars.leadRatio : bars.switchRatio;
     if (challenger !== undefined && challenger.clears && strength(challenger) >= ratio * holdStrength) return picked(challenger.address, nowMs, holder.address);
     return picked(holder.address, holder.sinceMs, null, onGrace ? under : null);
   }
@@ -595,7 +628,7 @@ export function pickOneCoin(contenders: readonly Contender[], holder: Holder | n
  * (internal.one_coin_fit, 0113). Every bar not in the refit stays the policy's.
  */
 export function oneCoinBars(
-  p: { readonly judgeFromMs: number; readonly confirmByMs: number; readonly minCapUsd: number; readonly leadRatio: number; readonly minUniqueBuyers: number; readonly handOverRatio: number; readonly rugShareOfPeak: number; readonly rugFloorUsd: number; readonly rugGraceMs: number; readonly rugKeepAboveUsd: number; readonly creatorDumpShareOfPeak: number; readonly crashCapRatio: number; readonly openingCapUsd: number; readonly minLiquidityUsd: number; readonly maxCapToPool: number },
+  p: { readonly judgeFromMs: number; readonly confirmByMs: number; readonly minCapUsd: number; readonly leadRatio: number; readonly minUniqueBuyers: number; readonly handOverRatio: number; readonly switchRatio: number; readonly rugShareOfPeak: number; readonly rugFloorUsd: number; readonly rugGraceMs: number; readonly rugKeepAboveUsd: number; readonly creatorDumpShareOfPeak: number; readonly crashCapRatio: number; readonly openingCapUsd: number; readonly minLiquidityUsd: number; readonly maxCapToPool: number; readonly maxCapPerBuyer: number },
   fit: Partial<Pick<OneCoinBars, 'minCapUsd' | 'leadRatio' | 'handOverRatio' | 'minUniqueBuyers'>> | null = null,
 ): OneCoinBars {
   return {
@@ -605,6 +638,8 @@ export function oneCoinBars(
     leadRatio: fit?.leadRatio ?? p.leadRatio,
     minUniqueBuyers: fit?.minUniqueBuyers ?? p.minUniqueBuyers,
     handOverRatio: fit?.handOverRatio ?? p.handOverRatio,
+    /* Never from a refit: the owner set it (policy.v238). */
+    switchRatio: p.switchRatio,
     rugShareOfPeak: p.rugShareOfPeak,
     rugFloorUsd: p.rugFloorUsd,
     rugGraceMs: p.rugGraceMs,
@@ -614,5 +649,6 @@ export function oneCoinBars(
     openingCapUsd: p.openingCapUsd,
     minLiquidityUsd: p.minLiquidityUsd,
     maxCapToPool: p.maxCapToPool,
+    maxCapPerBuyer: p.maxCapPerBuyer,
   };
 }

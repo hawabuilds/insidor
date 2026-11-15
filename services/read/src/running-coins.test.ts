@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_POLICY } from '@insidor/contracts';
 
 import { SILENT } from './log.ts';
-import { RUNNING_COINS_SQL, createRunningCoins, runningCoins } from './running-coins.ts';
+import { NOTE_TAPE_SHOWN_SQL, RUNNING_COINS_SQL, createRunningCoins, runningCoins } from './running-coins.ts';
 import type { Row } from './queries.ts';
 import { handle } from './routes.ts';
 
@@ -105,8 +105,13 @@ test('at most maxCoins', () => {
 test('the route answers the list, read once per keepMs', async () => {
   let reads = 0;
   let t = NOW;
+  const noted: unknown[] = [];
   const db = {
-    async query(sql: string): Promise<readonly Row[]> {
+    async query(sql: string, params?: readonly unknown[]): Promise<readonly Row[]> {
+      if (sql === NOTE_TAPE_SHOWN_SQL) {
+        noted.push(params);
+        return [];
+      }
       if (sql !== RUNNING_COINS_SQL) throw new Error('unexpected statement');
       reads += 1;
       return [row('a', 29_000, 10)];
@@ -122,6 +127,18 @@ test('the route answers the list, read once per keepMs', async () => {
   t += DEFAULT_POLICY.runningCoins.keepMs;
   await handle('GET', '/running/coins', deps);
   assert.equal(reads, 2);
+  assert.deepEqual(noted, [[['a'], [29_000]], [['a'], [29_000]]], 'each fresh strip notes its coins and the caps it showed, for the chart\'s bubble (0174)');
+});
+
+test('★ a strip whose moments cannot be noted still answers (0174)', async () => {
+  const db = {
+    async query(sql: string): Promise<readonly Row[]> {
+      if (sql === NOTE_TAPE_SHOWN_SQL) throw new Error('permission denied');
+      return [row('a', 29_000, 10)];
+    },
+  };
+  const list = await createRunningCoins(() => NOW)(db);
+  assert.deepEqual(list.coins.map((c) => c.address), ['a']);
 });
 
 test('an empty strip is an empty list', async () => {

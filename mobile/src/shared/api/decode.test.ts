@@ -99,3 +99,38 @@ test('★ the Twitter World War coin: the coin\'s facts, an absence keeps its re
   assert.equal(decodeWarCoin(null), null);
   assert.equal(decodeNarratives({ tick: 1, stories: [], provenance: { kind: 'observed' } }).warCoin, null, 'an older server sends none: no coin, not an error');
 });
+
+test('a narrative card\'s row posts decode with their views, face and video; a broken one is dropped, never the card', () => {
+  const raw = fixtureStory(decodeBoardTick(fixtureBoard()).order[0] ?? '');
+  const mp4 = 'https://video.twimg.com/a.mp4';
+  const s = decodeStory({ ...(raw as object), rowPosts: [
+    { id: 'x:1', sourceLabel: 'X', authorLabel: '@a', permalink: 'https://x.com/a/status/1', excerpt: 'words', thumbUrl: 'https://pbs.twimg.com/a.jpg', postedAt: { at: 5 }, views: 1200, authorPictureUrl: 'https://pbs.twimg.com/p.jpg', thumbIsVideo: true, video: { playUrl: mp4, loops: false } },
+    { id: 'tt:2', sourceLabel: 'TikTok', authorLabel: '@b', excerpt: 'more', postedAt: 'nonsense', views: null },
+    { id: '', sourceLabel: 'X', authorLabel: '@c', excerpt: 'no id' },
+  ] });
+  assert.equal(s.rowPosts.length, 2);
+  assert.equal(s.rowPosts[0]?.views, 1200);
+  assert.deepEqual(s.rowPosts[0]?.video, { playUrl: mp4, loops: false });
+  assert.equal(s.rowPosts[0]?.authorPictureUrl, 'https://pbs.twimg.com/p.jpg');
+  assert.equal(s.rowPosts[1]?.views, null);
+  assert.equal(s.rowPosts[1]?.postedAt.known, false);
+  assert.equal(s.rowPosts[1]?.video, undefined);
+  assert.deepEqual(decodeStory(raw).rowPosts, []);
+});
+
+test('★ a coin paired with a token whose own name is one of our value words still decodes (SKYNET / ANTHROPIC, 2026-11-14)', async () => {
+  const { decodeCoinMarket } = await import('./decode.ts');
+  const m = decodeCoinMarket({
+    kind: 'read', timeframe: '1h', venue: 'pool', candles: [{ t: 1, o: 1, h: 1, l: 1, c: 1 }], chartFrom: null, trades: [], curveProgress: null,
+    pair: { token: { address: 'Pren1FvFX6J3E4kXhJuCiAD5aDmGEb7qJRncwA8Lkhw', ticker: 'ANTHROPIC', name: 'Anthropic PreStocks', imageUrl: 'https://prestocks.com/logos/anthropic.png', stock: false }, venue: { name: 'Raydium CPMM', launchpad: false, url: null }, liquidityUsd: { v: 38432 } },
+    coin: { ticker: 'SKYNET', name: 'Skynet' }, poolAddress: 'FVGTd1d9B14Pru6siQvPaHtAp1qmDKjthZgK6aBoU5r9',
+  });
+  assert.equal(m.kind === 'read' ? m.candles?.length : -1, 1);
+  assert.equal(m.kind === 'read' ? m.pair?.token?.ticker : null, 'ANTHROPIC');
+  assert.equal(m.kind === 'read' ? m.poolAddress : null, 'FVGTd1d9B14Pru6siQvPaHtAp1qmDKjthZgK6aBoU5r9');
+});
+
+test('the market reply still refuses one of our own field names', async () => {
+  const { decodeCoinMarket } = await import('./decode.ts');
+  assert.throws(() => decodeCoinMarket({ kind: 'read', timeframe: '1h', candles: [], trades: [], score: 3 }));
+});

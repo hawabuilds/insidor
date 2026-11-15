@@ -25,6 +25,18 @@ test('★ a bad print is dropped, never drawn as a wick', () => {
   assert.deepEqual(toLineData([p(0, 0), p(MIN, 1)]).map((d) => d.value), [1], 'a zero price is not drawn');
 });
 
+test('★ a wick far past its own body is dropped: one spike never flattens the chart (mihao, 2026-11-11)', () => {
+  /* The real hour: opened 0.012, closed 0.0153, "touched" 1.295 — 85x, under the 100x rule against the close. */
+  const spike = candleFromPoint(p(0, 0.0152691550993583, { open: 0.0120547322173764, high: 1.29544383082339, low: 0.00937472392331954 }));
+  assert.equal(spike.high, 0.0152691550993583, 'the candle ends at its body');
+  assert.equal(spike.low, 0.00937472392331954, 'a real low is kept');
+  const dip = candleFromPoint(p(0, 0.0232, { open: 0.0246, high: 0.0277, low: 1.97e-10 }));
+  assert.equal(dip.low, 0.0232, 'a low a hundred million times under the body is dropped');
+  assert.equal(dip.high, 0.0277, 'a real high is kept');
+  const real = candleFromPoint(p(0, 0.0144, { open: 0.0033, high: 0.0175, low: 0.0028 }));
+  assert.deepEqual([real.high, real.low], [0.0175, 0.0028], 'a run-up hour keeps both wicks');
+});
+
 test('★ a hole stays a hole: a long silence breaks the line in a few empty slots, never a made-up price', () => {
   const bars = [{ time: 0, value: 1 }, { time: 86_400, value: 2 }];
   const out = withCompressedBreaks(bars, [0, 86_400_000], gapBreakMsForWindow(chartWindowMs('1h')));
@@ -65,7 +77,7 @@ test("Trador's first view: 1m for a coin on its curve or under a day old, 1h oth
 test('an empty chart says why: loading, unread, or too little history for the view', () => {
   assert.equal(chartNote('loading', null, '1h'), 'Loading price history.');
   assert.equal(chartNote('ready', { kind: 'unavailable', timeframe: '1h' }, '1h'), 'Price history could not be read just now.');
-  assert.equal(chartNote('ready', { kind: 'read', timeframe: '4h', venue: 'pool', candles: [], chartFrom: null, trades: [], curveProgress: null, pair: null, coin: null }, '4h'), 'Not enough history for 4h');
+  assert.equal(chartNote('ready', { kind: 'read', timeframe: '4h', venue: 'pool', candles: [], chartFrom: null, trades: [], curveProgress: null, pair: null, coin: null, poolAddress: null }, '4h'), 'Not enough history for 4h');
 });
 
 test('★ a sample market: the same chart every time, and trades with no transaction that could be looked up', () => {
@@ -93,4 +105,13 @@ test('★ two candles for one minute are one candle, never a page the chart libr
   ]);
   assert.deepEqual(pts.map((p) => p.t), [0, 2 * MIN], 'oldest first, one per time');
   assert.deepEqual(pts[1], { t: 2 * MIN, price: 2.4, open: 3, high: 3, low: 2.4 }, 'first open, highest high, lowest low, last close');
+});
+
+test('★ the header move says how long it covers, never the candle size (mihao "46123% 1h", 2026-11-11)', async () => {
+  const { spanLabel } = await import('./chart-format.ts');
+  const H = 60 * MIN;
+  assert.equal(spanLabel(0, 45 * MIN), '45m');
+  assert.equal(spanLabel(0, 16 * H), '16h');
+  assert.equal(spanLabel(0, 15 * 24 * H), '15d');
+  assert.equal(spanLabel(0, 10_000), '1m', 'under a minute still reads as a minute');
 });

@@ -21,8 +21,15 @@
  *             the strip can be briefly empty at a quiet moment, so one pass is not enough.
  *   judged    fewer than 10 posts judged in the last 30 minutes. alarm.ts's judge alarm catches the
  *             judge being asked and refused; this one catches nothing being asked at all.
- *   names     name guesses in the last 3 hours under half the usual (the larger of the same hours one
- *   matching  and two days before), when the usual is at least 30; the same for coin-to-post ties.
+ *   names     name guesses per post For You took in the last 3 hours under half the usual rate (the
+ *             same hours one and two days before, pooled), with at least 10 posts each side to judge.
+ *             A count, as it was until 14 Nov, falls with For You itself (health-bars.ts `namesFallen`).
+ *   matching  coin-to-post ties in the last 3 hours under half the usual (the larger of the same hours
+ *             one and two days before), when the usual is at least 30.
+ *             ★ Both must hold for 30 minutes before the push (`CONFIRM_MS`): on a single 5-minute
+ *             pass they sat on the line and buzzed down-and-back pairs (14 Nov: names twice in half an
+ *             hour, each back in 5–15 minutes; matching 41 pushes in a week). Replayed 28 Oct–14 Nov,
+ *             matching went from 43 outages to 19, and every one dropped had cleared inside 30 minutes.
  *             ★ These watch OUTPUT. On 30 Oct the namer ran on every pass and named almost nothing
  *             (empty pictures after a picture change), and every bar above stayed green for a day.
  *
@@ -43,7 +50,7 @@
 
 import { minutesSince, optional, ownerIds, stepAlarms, type AlarmId, type Reading, type Tracked } from './alarm.ts';
 import { queue, type Db } from './deliver.ts';
-import { FLOW_WINDOW_HOURS, flowFallen, flowUsual, JUDGED_WINDOW_MS, judgingBroken, logoFailPct, logosBroken, LOGO_WINDOW_MS, picturesBroken, tapeBroken, type FlowStep } from './health-bars.ts';
+import { FLOW_WINDOW_HOURS, flowFallen, flowUsual, JUDGED_WINDOW_MS, namesFallen, namesPerPost, judgingBroken, logoFailPct, logosBroken, LOGO_WINDOW_MS, picturesBroken, tapeBroken, type FlowStep } from './health-bars.ts';
 import type { Facts } from './text.ts';
 
 /** How often the health alarm looks. */
@@ -52,7 +59,7 @@ export const HEALTH_LOOP_MS = 5 * 60_000;
 export type HealthId = Extract<AlarmId, 'pictures' | 'logos' | 'tape' | 'judged' | 'names' | 'matching'>;
 
 /** How long a condition must have been seen broken before it is down (0: on the first pass). */
-export const CONFIRM_MS: Readonly<Record<HealthId, number>> = { pictures: HEALTH_LOOP_MS, logos: 0, tape: 30 * 60_000, judged: 0, names: 0, matching: 0 };
+export const CONFIRM_MS: Readonly<Record<HealthId, number>> = { pictures: HEALTH_LOOP_MS, logos: 0, tape: 30 * 60_000, judged: 0, names: 30 * 60_000, matching: 30 * 60_000 };
 
 /* A fetch with no answer in this long has failed: storage that hangs is as broken as one that refuses. */
 const FETCH_TIMEOUT_MS = 10_000;
@@ -67,6 +74,8 @@ export interface HealthSeen {
   readonly judged?: number | undefined;
   /** Each step's output in the window and the same window one and two days before. */
   readonly flow?: ReadonlyMap<FlowStep, { readonly recent: number; readonly dayBefore: number; readonly twoDaysBefore: number }> | undefined;
+  /** Posts For You took in the same three windows: names are judged per post. Absent: names are not judged this pass. */
+  readonly forYou?: { readonly recent: number; readonly dayBefore: number; readonly twoDaysBefore: number } | undefined;
 }
 
 export interface HealthMemory {
@@ -108,6 +117,16 @@ export function healthReadings(seen: HealthSeen, badSince: Map<HealthId, number>
     out.push(reading('judged', judgingBroken(seen.judged), { judged: seen.judged, windowMinutes: Math.round(JUDGED_WINDOW_MS / 60_000) }, badSince, nowMs));
   }
   for (const [step, c] of seen.flow ?? []) {
+    if (step === 'names') {
+      /* Per post For You took (health-bars.ts): without For You's counts there is no claim. */
+      const f = seen.forYou;
+      if (f === undefined) continue;
+      const rate = namesPerPost(c.recent, f.recent);
+      const usualRate = namesPerPost(c.dayBefore + c.twoDaysBefore, f.dayBefore + f.twoDaysBefore);
+      const round = (v: number | null): number | null => (v === null ? null : Math.round(v * 10) / 10);
+      out.push(reading(step, namesFallen(rate, usualRate), { recent: c.recent, posts: f.recent, rate: round(rate), usualRate: round(usualRate), windowHours: FLOW_WINDOW_HOURS }, badSince, nowMs));
+      continue;
+    }
     const usual = flowUsual(c.dayBefore, c.twoDaysBefore);
     out.push(reading(step, flowFallen(c.recent, usual), { recent: c.recent, usual, windowHours: FLOW_WINDOW_HOURS }, badSince, nowMs));
   }
@@ -151,6 +170,14 @@ async function tapeCoins(deps: HealthDeps): Promise<number | null> {
 
 const toInt = (v: unknown): number => Number(v ?? 0);
 
+/** Posts For You took in the last $2 hours, and the same hours one and two days before (internal.flow_counts's windows). */
+const FOR_YOU_COUNTS_SQL = `
+  select count(*) filter (where first_shown_at > $1::timestamptz - make_interval(hours => $2) and first_shown_at <= $1::timestamptz)::int as recent,
+         count(*) filter (where first_shown_at > $1::timestamptz - interval '24 hours' - make_interval(hours => $2) and first_shown_at <= $1::timestamptz - interval '24 hours')::int as day_before,
+         count(*) filter (where first_shown_at > $1::timestamptz - interval '48 hours' - make_interval(hours => $2) and first_shown_at <= $1::timestamptz - interval '48 hours')::int as two_days_before
+    from public.feed_post
+   where feed_id = 'fyp' and first_shown_at > $1::timestamptz - interval '48 hours' - make_interval(hours => $2)`;
+
 /** One pass: read, step, queue for the owner. Returns how many alerts were queued. A failed database read throws and changes nothing. */
 export async function checkHealth(deps: HealthDeps, mem: HealthMemory): Promise<number> {
   const now = deps.now();
@@ -160,6 +187,10 @@ export async function checkHealth(deps: HealthDeps, mem: HealthMemory): Promise<
   const judged = await optional('judged_since', mem, deps, () => deps.db.query<{ n: unknown }>('select internal.judged_since($1) as n', [new Date(now - JUDGED_WINDOW_MS)]));
   const flowRows = await optional('flow_counts', mem, deps, () =>
     deps.db.query<{ step: string; recent: unknown; day_before: unknown; two_days_before: unknown }>('select step, recent, day_before, two_days_before from internal.flow_counts($1, $2)', [new Date(now), FLOW_WINDOW_HOURS]),
+  );
+  /* For You's posts in the same windows (public.feed_post, granted to notify): the names bar is per post. */
+  const forYou = flowRows === undefined || flowRows === null ? undefined : await optional('for_you_counts', mem, deps, () =>
+    deps.db.query<{ recent: unknown; day_before: unknown; two_days_before: unknown }>(FOR_YOU_COUNTS_SQL, [new Date(now), FLOW_WINDOW_HOURS]),
   );
   const p = pic?.[0];
   const [status, coins] = await Promise.all([p === undefined ? Promise.resolve(undefined) : pictureStatus(deps, p.stored_address), tapeCoins(deps)]);
@@ -171,6 +202,7 @@ export async function checkHealth(deps: HealthDeps, mem: HealthMemory): Promise<
     flow: flowRows === undefined || flowRows === null
       ? undefined
       : new Map(flowRows.flatMap((r) => (r.step === 'names' || r.step === 'matching' ? [[r.step, { recent: toInt(r.recent), dayBefore: toInt(r.day_before), twoDaysBefore: toInt(r.two_days_before) }] as const] : []))),
+    forYou: forYou?.[0] === undefined ? undefined : { recent: toInt(forYou[0].recent), dayBefore: toInt(forYou[0].day_before), twoDaysBefore: toInt(forYou[0].two_days_before) },
   };
 
   const { next, events } = stepAlarms(mem.tracked, healthReadings(seen, mem.badSince, now), now);

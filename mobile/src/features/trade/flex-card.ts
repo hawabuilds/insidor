@@ -257,6 +257,22 @@ export const multipleSpacing = (px: number): number => MULTIPLE_SPACING * px;
 export const LABEL_LETTER_SPACING = LABEL_SPACING;
 export const TICKER_LETTER_SPACING = -0.4;
 
+/** The picture folders the site passes through at `/pics/<folder>/…` (mobile/vercel.json). */
+const PASSED_FOLDERS = ['author-pics', 'post-pics', 'member-pics', 'coin-logos'] as const;
+
+/**
+ * A picture in our storage, as the card must load it: through the site's own `/pics/` route. The
+ * storage's public address sends no CORS header (seen 14 Nov 2026), so a canvas refuses every
+ * picture loaded from it, and a face that has no other source (the person's own uploaded picture)
+ * drew as a letter. Same-site, the canvas needs no header at all. Anything else is returned as it
+ * is: a source's link, or a storage path outside the passed folders.
+ */
+export function throughSite(src: string, storageOrigin: string): string {
+  if (storageOrigin === '' || !src.startsWith(`${storageOrigin}/`)) return src;
+  const path = src.slice(storageOrigin.length + 1);
+  return PASSED_FOLDERS.some((f) => path.startsWith(`${f}/`)) ? `/pics/${path}` : src;
+}
+
 /** The background a card is drawn on. */
 export type Backdrop = 'post' | 'insidor' | 'mine';
 
@@ -290,6 +306,6 @@ export function leftOff(card: Extract<SellCard, { kind: 'read' }>, hasPostPictur
     else if (card.profitSol.v === null) out.push("The amounts for this trade weren't recorded, so the profit is left off.");
   }
   if (card.post === null) out.push("No post is matched to this coin, so the card uses the Insidor background.");
-  else if (!hasPostPicture) out.push("The post's picture isn't stored with us, so the card uses the Insidor background.");
+  else if (!hasPostPicture) out.push(card.post.pictureFile === null && card.post.pictureUrl === null ? "The post has no picture, so the card uses the Insidor background." : "The post's picture couldn't be loaded, so the card uses the Insidor background.");
   return out;
 }

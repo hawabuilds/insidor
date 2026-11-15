@@ -318,8 +318,6 @@
 .thesisFacts { font-size: 11px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 3px; }
 .thesisFacts b { font-weight: 600; }
 
-/* "Trader bubbles (fomo) unavailable right now" — shown when fomo is configured but not reachable. */
-.thesesNote { margin-top: 4px; font-size: 11px; color: var(--text-3); }
 
 /* fomo theses section below the trades list. */
 .fomoTheses { padding: 12px 0 4px; border-top: 1px solid var(--border); }

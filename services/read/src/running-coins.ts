@@ -44,6 +44,7 @@ import { OBSERVED_ASSET_ORIGINS } from '@insidor/contracts/asset.ts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts';
 import { VENUE_ID } from '@insidor/venue-solana-pumpfun';
 
+import type { Logger } from './log.ts';
 import type { Db, Row } from './queries.ts';
 
 /**
@@ -133,14 +134,29 @@ export function runningCoins(rows: readonly Row[], nowMs: number, policy: Policy
   return { coins };
 }
 
+/**
+ * ★ THE STRIP IS A PLACE WE SHOW A COIN (the owner, 2026-11-14: "when a coin enters tape, show the
+ * Insidor logo on the chart where it first entered the tape, and what market cap"). Each fresh list is
+ * handed to public.note_tape_shown (0174), which keeps a coin's FIRST appearance in the app, with the
+ * cap the strip showed — the moment the token chart's bubble marks and the calls board measures from.
+ * A coin already shown on a card or in a notification keeps its moment.
+ */
+export const NOTE_TAPE_SHOWN_SQL = `select public.note_tape_shown($1::text[], $2::float8[])`;
+
 /** The route's reader: one list kept `keepMs` for everyone who asks. */
-export function createRunningCoins(now: () => number = Date.now, policy: Policy = DEFAULT_POLICY) {
+export function createRunningCoins(now: () => number = Date.now, policy: Policy = DEFAULT_POLICY, log?: Pick<Logger, 'info'>) {
   let kept: { readonly at: number; readonly list: RunningCoins } | null = null;
   return async function read(db: Db): Promise<RunningCoins> {
     const nowMs = now();
     if (kept !== null && nowMs - kept.at < policy.runningCoins.keepMs) return kept.list;
     const list = runningCoins(await db.query(RUNNING_COINS_SQL, []), nowMs, policy);
     kept = { at: nowMs, list };
+    /* Never in the strip's way: a failed note is logged and the list still answers. */
+    if (list.coins.length > 0) {
+      void db.query(NOTE_TAPE_SHOWN_SQL, [list.coins.map((c) => c.address), list.coins.map((c) => c.marketCapUsd)]).catch((e: unknown) => {
+        log?.info('running coins: the strip\'s moments could not be noted', { err: e instanceof Error ? e.message : String(e) });
+      });
+    }
     return list;
   };
 }

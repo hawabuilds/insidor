@@ -1046,6 +1046,27 @@ export class PgNarrativeRepo {
     return done;
   }
 
+  /**
+   * ★ POSTS TAKEN OUT OF A NARRATIVE THEY ARE NOT ABOUT (tools/narrative-subject-split.ts, the owner,
+   * 2026-11-14): each listed post leaves the narrative named, and nothing else. It is then in no
+   * narrative, so the next pass may group it again by the subject rule. Only from an open narrative;
+   * the narrative is recounted. Returns how many posts left.
+   */
+  async release(narrativeId: string, items: readonly string[]): Promise<number> {
+    if (items.length === 0 || !(await this.migrated())) return 0;
+    const gone = await this.#db.query<{ item_id: string }>(
+      `delete from internal.narrative_member m using internal.narrative n
+        where m.narrative_id = $1 and m.item_id = any($2::text[]) and n.narrative_id = m.narrative_id and n.state = 'open'
+        returning m.item_id`,
+      [narrativeId, [...items]],
+    );
+    if (gone.length > 0) {
+      await this.#db.query(`update internal.narrative set posts_changed_at = now(), updated_at = now() where narrative_id = $1`, [narrativeId]);
+      await this.#recount([narrativeId]);
+    }
+    return gone.length;
+  }
+
   readonly #columns = new Map<string, Promise<boolean>>();
   /** Whether internal.<table>.<column> is there; asked once, never caught (as `migrated`). */
   /** Whether merged_by's check names `value` (0126 adds 'same_story'); asked once. */
@@ -1081,9 +1102,10 @@ export class PgNarrativeRepo {
   }
 
   /**
-   * The coins the narrative pages name — each page's own coin first, then the coins its sheet lists
-   * — whose stored launch is not the create transaction's block time (minted_at_source other than
-   * chain_rpc), newest first, at most `limit`: the coins whose "launched" the page cannot print.
+   * The coins the narrative pages name — each page's own coin first, then the coins its sheet lists,
+   * then coins matched to posts (FYP popup) — whose stored launch is not the create transaction's
+   * block time (minted_at_source other than chain_rpc), newest first, at most `limit`: the coins
+   * whose "launched" the page cannot print.
    */
   async pageCoinsWithoutChainTime(limit: number): Promise<readonly string[]> {
     const rows = await this.#db.query<{ address: string }>(
@@ -1092,6 +1114,8 @@ export class PgNarrativeRepo {
            from public.story_view v where v.payload -> 'coins' ->> 'kind' = 'one'
          union all
          select s.address, 1 from public.same_name_coin s where s.subject_kind = 'story'
+         union all
+         select s.address, 2 from public.same_name_coin s where s.subject_kind = 'post'
        )
        select a.address from (select address, min(pref) as pref from named where address is not null group by address) c
          join public.asset a on a.chain = 'solana' and a.address = c.address

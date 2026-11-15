@@ -14,6 +14,7 @@
 
 import { useEffect, useState } from 'react';
 
+import { posthog } from '../../posthog.ts';
 import { fetchAlertSettings, saveAlertPrefs, sendTestPush, type AlertPrefs, type AlertSettings as Settings, type AlertSwitch } from '../../shared/api/people.ts';
 import { useLoad } from '../../shared/hooks.ts';
 import { useToast } from '../../shared/ui/ComingSoon.tsx';
@@ -28,6 +29,7 @@ import { Num } from '../../shared/ui/Num.tsx';
 const LISTED = 'In Notifications only, never pushed.';
 const ROWS: readonly { readonly key: AlertSwitch; readonly label: string; readonly hint: string }[] = [
   { key: 'launches', label: 'A coin launched for an FYP post', hint: "Pushed. When a coin launches after a post was on For You and people are buying it: the post's first coin only, never the ones after. A few a day at most." },
+  { key: 'everyPick', label: 'Every coin we match to a post', hint: "Pushed the moment we match it, in its first hours. Many a day, and most won't last: for people who never want to miss one. Off to start." },
   { key: 'watchedPosts', label: 'First coin for posts you save', hint: LISTED },
   { key: 'starredFirstCoin', label: 'First coin for narratives you star', hint: LISTED },
   { key: 'blowingUp', label: 'Blowing up on FYP', hint: `The fastest-rising posts and brand-new narratives taking off. ${LISTED}` },
@@ -72,12 +74,12 @@ function Switch({ on, label, onChange }: { on: boolean; label: string; onChange:
   );
 }
 
-/** Feed settings as Trador shows its notification settings: a titled sheet over Notifications. */
+/** Notification settings (called Feed settings until 2026-11-14) as Trador shows its notification settings: a titled sheet over Notifications. */
 export function SettingsSheet({ onClose }: { onClose: () => void }) {
   const [loaded] = useLoad('alert-settings', () => fetchAlertSettings());
   return (
-    <Sheet label="Feed settings" onClose={onClose}>
-      <SheetHead title="Feed settings" />
+    <Sheet label="Notification settings" onClose={onClose}>
+      <SheetHead title="Notification settings" />
       <SheetBody last>
         {loaded.state === 'loading' ? <p className={styles['sheetNote']}>Loading</p> : null}
         {loaded.state === 'failed' ? <p className={styles['sheetNote']}>Your settings couldn't be read just now.</p> : null}
@@ -135,6 +137,7 @@ function Body({ initial }: { initial: Settings }) {
     setTesting(true);
     const r = await sendTestPush().catch(() => ({ sent: 0, why: 'Notifications could not be reached just now.' }));
     setTesting(false);
+    if (r.sent > 0) posthog.capture('push_test_sent', { recipient_count: r.sent });
     toast(r.sent > 0 ? 'Test sent' : 'Nothing sent', r.why ?? 'Check your phone now.');
     setS(await fetchAlertSettings().catch(() => s));
   };
@@ -158,17 +161,17 @@ function Body({ initial }: { initial: Settings }) {
           <span>On iPhone, Safari only delivers notifications to apps on the Home Screen.</span>
         </div>
       ) : null}
-      {place === 'unsupported' ? <p className={styles['sheetNote']}>This browser can't show push notifications. Everything still lands in your feed.</p> : null}
-      {!serverPush ? <p className={styles['sheetNote']}>Your feed fills in here, but this server is not sending pushes yet.</p> : null}
+      {place === 'unsupported' ? <p className={styles['sheetNote']}>This browser can't show push notifications. Everything still lands in Notifications.</p> : null}
+      {!serverPush ? <p className={styles['sheetNote']}>Your notifications still land in Notifications, but this server is not sending pushes yet.</p> : null}
 
       {place === 'ready' && serverPush ? (
         <div className={styles['set']}>
           <div className={styles['setRow']}>
             <div>
-              <b>Feed notifications</b>
+              <b>Push notifications</b>
               <span>{device === 'denied' ? 'Blocked for Insidor on this phone.' : device === 'on' ? 'This phone gets your notifications.' : 'Turn on notifications on this phone.'}</span>
             </div>
-            {device !== 'denied' ? <Switch on={device === 'on'} label="Feed notifications" onChange={(on) => void togglePush(on)} /> : null}
+            {device !== 'denied' ? <Switch on={device === 'on'} label="Push notifications" onChange={(on) => void togglePush(on)} /> : null}
           </div>
           {device === 'denied' ? (
             <p className={styles['sheetNote']}>{blockedHow()}</p>

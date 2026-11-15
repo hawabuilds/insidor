@@ -115,6 +115,12 @@ export interface ReadConfig {
    * Solana address is shown. It rides in Aurora's URL path, so it is never logged.
    */
   readonly auroraIntentsKey: string | null;
+  /**
+   * PICTURE_BASE: the public bucket our picture copies sit in (its post-pics/, author-pics/ and
+   * coin-logos/ folders, the ones the phone loads first), read by the badge's picture route
+   * (badge.ts). Null: that route is a 404. Only an https address is taken.
+   */
+  readonly pictureBase: string | null;
 }
 
 export class ConfigError extends Error {
@@ -226,5 +232,6 @@ export function loadReadConfig(env: Env): ReadConfig {
     parseUrl: heliusKey === null ? null : `https://api.helius.xyz/v0/transactions?api-key=${heliusKey}`,
     fomoApiKey: trimmed(env, 'FOMOAPI_KEY'),
     auroraIntentsKey: trimmed(env, 'AURORA_INTENTS_KEY'),
+    pictureBase: ((u) => (u !== null && /^https:\/\/[^/]+/.test(u) ? u.replace(/\/+$/, '') : null))(trimmed(env, 'PICTURE_BASE')),
   };
 }

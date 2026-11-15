@@ -146,3 +146,34 @@ test('a "no route" answer is never kept as a route', async () => {
   const { routes } = await routesFor(['A', 'B', 'C'], last, keyOf, p, { ...OPTS, keepMs: 3_600_000 });
   assert.equal(routes.get('C'), null);
 });
+
+test('★ one refused coin does not silence the pass: the next coins are still asked, and the refusal is returned for the log (2026-11-14: the first coin refused, ~100 coins written "nobody asked", the Tape down to one coin)', async () => {
+  const p = ports({ A: 'complete', B: 'complete', C: 'complete' }, { A: 'rate limited', B: 'route', C: 'no route' });
+  const last = new Map([['solana:A', { takenAt: NOW - 40 * 60_000, tradable: true, quotedBy: 'solana:pool' }]]);
+  const { routes, counts, refusal } = await routesFor(['A', 'B', 'C'], last, keyOf, p, { ...OPTS, maxProbes: 10, keepMs: 3_600_000, stopAfterRefusals: 3 });
+  assert.equal(routes.get('A'), 'kept', 'the refused coin keeps the route it had');
+  assert.equal(routes.get('B'), 'pool');
+  assert.equal(routes.get('C'), 'none');
+  assert.equal(counts.unavailable, 1);
+  assert.deepEqual(p.asked, ['A', 'A', 'B', 'C']);
+  assert.equal(refusal, 'aggregator unavailable at quote: rate limited');
+});
+
+test('refusals in a row stop the asking; an answer between them resets the count', async () => {
+  const p = ports(
+    { A: 'complete', B: 'complete', C: 'complete', D: 'complete', E: 'complete', F: 'complete' },
+    { A: 'rate limited', B: 'route', C: 'rate limited', D: 'rate limited', E: 'route', F: 'route' },
+  );
+  const { routes, counts } = await routesFor(['A', 'B', 'C', 'D', 'E', 'F'], new Map(), keyOf, p, { ...OPTS, maxProbes: 10, stopAfterRefusals: 2 });
+  assert.equal(routes.get('B'), 'pool', 'one refusal, then asked on');
+  assert.equal(routes.get('E'), null, 'two in a row (C, D): nobody asked after them');
+  assert.equal(routes.get('F'), null);
+  assert.equal(counts.unavailable, 3);
+  assert.deepEqual(p.asked, ['A', 'A', 'B', 'C', 'C', 'D', 'D']);
+});
+
+test('a pass with no refusal returns none', async () => {
+  const p = ports({ A: 'complete' }, { A: 'route' });
+  const { refusal } = await routesFor(['A'], new Map(), keyOf, p, OPTS);
+  assert.equal(refusal, null);
+});

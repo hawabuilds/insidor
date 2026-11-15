@@ -62,10 +62,12 @@ export function readLanded(raw: unknown): { readonly ok: boolean; readonly payer
 /**
  * A wallet's token accounts for one coin → its balance. Several accounts are summed; none is a
  * balance of zero — an ANSWER that the wallet holds none, which an outage (a throw) never is.
+ * With no account there is no account to read the coin's decimals from, so they are null, never
+ * 0: a buy sheet that divided a quote by 10^0 showed a first buy a million times too large.
  */
-export function readTokenBalance(raw: unknown): { readonly amount: string; readonly decimals: number } {
+export function readTokenBalance(raw: unknown): { readonly amount: string; readonly decimals: number | null } {
   let total = 0n;
-  let decimals = 0;
+  let decimals: number | null = null;
   for (const entry of arr(rec(rec(raw).result).value)) {
     const amount = rec(rec(rec(rec(rec(rec(entry).account).data).parsed).info).tokenAmount);
     const raw = str(amount.amount);
@@ -187,8 +189,8 @@ export interface ChainClient {
   send(signedBase64: string): Promise<string>;
   /** A landed transaction: whether it succeeded, who paid for it, and the accounts it named. Null: not found. */
   landed(signature: string): Promise<{ readonly ok: boolean; readonly payer: string | null; readonly accounts: readonly string[] } | null>;
-  /** How much of a coin a wallet holds, in base units, with the coin's decimals. None held is zero. */
-  tokenBalance(owner: string, mint: string): Promise<{ readonly amount: string; readonly decimals: number }>;
+  /** How much of a coin a wallet holds, in base units, with the coin's decimals (null: no account to read them from). None held is zero. */
+  tokenBalance(owner: string, mint: string): Promise<{ readonly amount: string; readonly decimals: number | null }>;
 }
 
 export type Simulation =

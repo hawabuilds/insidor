@@ -15,6 +15,12 @@ export interface PersonRef {
   readonly rank: RankId;
 }
 
+/** A person Search found (services/social GET /people/search): who, how many follow them, whether you do. */
+export interface FoundPerson extends PersonRef {
+  readonly followers: number;
+  readonly iFollow: boolean;
+}
+
 export interface ProfileCard extends Omit<PersonRef, 'rank'> {
   readonly bio: string;
   /** Withheld (null) when their portfolio is private, as Trador withholds it; always theirs to see. */
@@ -99,7 +105,7 @@ export interface Alert {
   readonly story?: { readonly title: string; readonly newPosts: number | null; readonly viewsGained: number | null; readonly starred: boolean } | null;
 }
 
-export type AlertSwitch = 'follows' | 'replies' | 'useful' | 'holdings' | 'watchlist' | 'graduations' | 'rising' | 'narratives' | 'coins' | 'fypCoins' | 'proven' | 'storyCoins' | 'watchedPosts' | 'starredFirstCoin' | 'blowingUp' | 'starredSpeed' | 'bigAccounts' | 'createdCoins' | 'launches';
+export type AlertSwitch = 'follows' | 'replies' | 'useful' | 'holdings' | 'watchlist' | 'graduations' | 'rising' | 'narratives' | 'coins' | 'fypCoins' | 'proven' | 'storyCoins' | 'watchedPosts' | 'starredFirstCoin' | 'blowingUp' | 'starredSpeed' | 'bigAccounts' | 'createdCoins' | 'launches' | 'everyPick';
 export interface AlertPrefs {
   readonly muted: boolean;
   readonly on: Readonly<Record<AlertSwitch, boolean>>;

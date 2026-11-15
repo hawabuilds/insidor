@@ -8,12 +8,12 @@ import { SILENT } from './log.ts';
 import type { Row } from './queries.ts';
 import { handle } from './routes.ts';
 import { SAME_NAME_SQL } from './same-name.ts';
-import { addressIn, ASSET_FACTS_SQL, ASSET_SEARCH_SQL, coinHitFromQuote, createSearch, normaliseTerm, POST_SEARCH_SQL, STORY_SEARCH_SQL, TICKER_COUNT_SQL, type NamedSearch } from './search.ts';
+import { addressIn, ASSET_FACTS_SQL, ASSET_SEARCH_SQL, coinHitFromQuote, createSearch, normaliseTerm, POST_SEARCH_SQL, PUMP_FUN_ORIGIN_SQL, STORY_SEARCH_SQL, TICKER_COUNT_SQL, type CurvePlace, type NamedSearch } from './search.ts';
 
 const POLICY = DEFAULT_POLICY.search;
 
 const hit = (over: Partial<CoinSearchHit>): CoinSearchHit => ({
-  address: 'A', name: 'Jimothy', ticker: 'JIM', venue: 'curve', marketAddress: 'curveA', createdAt: 1_000, marketCapUsd: 5_000, imageUrl: null, source: 's', ...over,
+  address: 'A', name: 'Jimothy', ticker: 'JIM', venue: 'pool', marketAddress: 'poolA', createdAt: 1_000, marketCapUsd: 5_000, imageUrl: null, source: 's', ...over,
 });
 
 function source(answer: () => Promise<{ hits: readonly CoinSearchHit[]; capped: boolean }>): CoinSearch & { calls: number } {
@@ -34,12 +34,14 @@ const STORY_ROW: Row = {
   },
 };
 
-function harness(opts: { sources?: readonly NamedSearch[]; rows?: Partial<Record<string, readonly Row[]>>; curve?: (a: string) => Promise<number | null>; lookup?: (a: string) => Promise<CoinSearchHit | null> } = {}) {
+/* `notPumpFun`: addresses our launch feed never indexed as pump.fun; every other one was. */
+function harness(opts: { sources?: readonly NamedSearch[]; rows?: Partial<Record<string, readonly Row[]>>; curve?: (a: string) => Promise<number | null>; lookup?: (a: string) => Promise<CoinSearchHit | null>; notPumpFun?: readonly string[]; places?: (mints: readonly string[]) => Promise<ReadonlyMap<string, CurvePlace>> } = {}) {
   let now = 10_000;
   const queries: string[] = [];
   const db = {
-    query: async (sql: string) => {
+    query: async (sql: string, params?: readonly unknown[]) => {
       queries.push(sql);
+      if (sql === PUMP_FUN_ORIGIN_SQL) return (params?.[0] as string[]).filter((a) => !(opts.notPumpFun ?? []).includes(a)).map((address) => ({ address }));
       return opts.rows?.[sql] ?? [];
     },
   };
@@ -52,6 +54,7 @@ function harness(opts: { sources?: readonly NamedSearch[]; rows?: Partial<Record
     images: async (mints) => new Map(mints.filter((m) => m === 'A').map((m) => [m, 'https://ipfs.io/ipfs/a'])),
     market: { coin: async () => ({ pool: null, candles: [{ t: 1, o: 1, h: 0.004, l: 1, c: 1 }], trades: [] }) } as never,
     ...(opts.lookup === undefined ? {} : { lookup: opts.lookup }),
+    ...(opts.places === undefined ? {} : { curvePlaces: opts.places }),
     now: () => now,
   });
   return { search, queries, tick: (ms: number) => { now += ms; } };
@@ -80,7 +83,7 @@ test('★ one coin per address across the sources, biggest first, and only the p
   assert.equal(a.matched, null, 'a same-named coin is a coin with that name, nothing more');
   assert.equal(a.imageUrl, 'https://ipfs.io/ipfs/a', 'the coin\'s own picture, from its metadata');
   assert.equal(b.imageUrl, null, 'a source\'s hosted copy is never shown');
-  assert.deepEqual(a.curveProgress, { v: 0.25 });
+  assert.equal(a.curveProgress, null);
   assert.equal(r.coins.capped, false);
 });
 
@@ -147,12 +150,78 @@ test('★ an outage is not an empty list: every source down is "unavailable", on
   assert.equal(coins.capped, true, 'a source that cut its list says "Showing top results"');
 });
 
-test('★ chainwatch\'s own zero-trade coin is listed, with where it trades unknown rather than guessed', async () => {
+test('★ chainwatch\'s own zero-trade pump.fun coin is listed, with where it trades unknown rather than guessed', async () => {
   const { search } = harness({ sources: [{ name: 'dex', source: source(async () => ({ hits: [], capped: false })) }], rows: { [ASSET_SEARCH_SQL]: [{ address: 'Z', symbol: 'JIM', name: 'Jim', image_uri: null, minted_at: new Date(2_000) }] } });
   const [z] = body(await search.search('jim', 'c1')).coins.items;
   assert.equal(z.venue, null);
   assert.deepEqual(z.marketCapUsd, { v: null, why: 'no_market' });
   assert.deepEqual(z.launchedAt, { at: 2_000 });
+});
+
+test('★ only coins that went through pump.fun\'s curve: on it or graduated are kept; Meteora, another launchpad and a PumpSwap-only coin are dropped', async () => {
+  const dex = source(async () => ({
+    hits: [
+      hit({ address: 'BONDED', marketAddress: 'swapB', marketCapUsd: 900_000 }),
+      hit({ address: 'LAGGING', venue: 'curve', marketAddress: 'curveL', marketCapUsd: 70_000 }),
+      hit({ address: 'CURVE', venue: 'curve', marketAddress: 'curveC', marketCapUsd: 8_000 }),
+      hit({ address: 'METEORA', venue: 'curve', marketAddress: 'dbcM', marketCapUsd: 3_000_000 }),
+      hit({ address: 'LAUNCHLAB', marketAddress: 'poolL', marketCapUsd: 2_000_000 }),
+      hit({ address: 'SWAPONLY', marketAddress: 'swapS', marketCapUsd: 1_000_000 }),
+    ],
+    capped: false,
+  }));
+  const places = new Map<string, CurvePlace>([['BONDED', 'graduated'], ['LAGGING', 'graduated'], ['CURVE', 'curve'], ['METEORA', 'no_curve'], ['LAUNCHLAB', 'no_curve'], ['SWAPONLY', 'no_curve']]);
+  const asked: string[][] = [];
+  const h = harness({ sources: [{ name: 'dex', source: dex }], places: async (mints) => { asked.push([...mints]); return places; }, curve: async () => 0.5 });
+  const r = body(await h.search.search('jim', 'c1'));
+  assert.deepEqual(
+    r.coins.items.map((c: any) => [c.address, c.venue, c.curveProgress]),
+    [['BONDED', 'pool', null], ['LAGGING', 'pool', null], ['CURVE', 'curve', { v: 0.5 }]],
+    'a listing that still says curve is behind the chain; a PumpSwap pool with no pump.fun curve is not a pump.fun coin',
+  );
+  assert.equal(r.coins.capped, false, 'coins left out are not "more results"');
+  for (const a of ['METEORA', 'LAUNCHLAB', 'SWAPONLY']) assert.equal(h.search.recent(a), null, 'a dropped coin does not open as a search hit');
+  assert.notEqual(h.search.recent('CURVE'), null);
+  assert.equal(asked.length, 1, 'one chain read for the whole list');
+
+  /* A graduation is forever; anything else is asked again once its answer is old. */
+  h.tick(POLICY.keepMs);
+  await h.search.search('jim', 'c1');
+  assert.deepEqual(asked[1]?.sort(), ['CURVE', 'LAUNCHLAB', 'METEORA', 'SWAPONLY']);
+});
+
+test('★ the chain unreadable: our pump.fun launch index stands in, and a coin it does not name is left out', async () => {
+  const dex = source(async () => ({
+    hits: [
+      hit({ address: 'BONDED', marketAddress: 'swapB', marketCapUsd: 900_000 }),
+      hit({ address: 'CURVE', venue: 'curve', marketAddress: 'curveC', marketCapUsd: 8_000 }),
+      hit({ address: 'ELSEWHERE', marketAddress: 'swapE', marketCapUsd: 2_000_000 }),
+    ],
+    capped: false,
+  }));
+  const { search, queries } = harness({ sources: [{ name: 'dex', source: dex }], notPumpFun: ['ELSEWHERE'], places: async () => { throw new Error('responded 429'); } });
+  const r = body(await search.search('jim', 'c1'));
+  assert.deepEqual(r.coins.items.map((c: any) => [c.address, c.venue]), [['BONDED', 'pool'], ['CURVE', 'curve']]);
+  assert.ok(queries.includes(PUMP_FUN_ORIGIN_SQL), 'the launchpad is read from our own launch index');
+});
+
+test('★ a pasted address: a pump.fun coin on its curve or graduated is the hit; one created straight in a PumpSwap pool is not', async () => {
+  const empty = source(async () => ({ hits: [], capped: false }));
+  const lookup = async () => hit({ address: MEMEWAR, ticker: 'MEMEWAR', source: 'lookup' });
+  const onCurve = source(async () => ({ hits: [hit({ address: MEMEWAR, venue: 'curve', marketAddress: 'curveM' })], capped: false }));
+  const a = harness({ sources: [{ name: 'dex', source: onCurve }], places: async () => new Map([[MEMEWAR, 'curve' as const]]) });
+  assert.deepEqual(body(await a.search.search(MEMEWAR, 'c1')).coins.items.map((x: any) => [x.address, x.venue]), [[MEMEWAR, 'curve']]);
+
+  const b = harness({ sources: [{ name: 'dex', source: empty }], lookup, places: async () => new Map([[MEMEWAR, 'no_curve' as const]]) });
+  assert.deepEqual(body(await b.search.search(MEMEWAR, 'c1')).coins.items, [], 'listed in a PumpSwap pool, but no pump.fun curve of its own');
+
+  const c = harness({ sources: [{ name: 'dex', source: empty }], lookup, places: async () => new Map([[MEMEWAR, 'graduated' as const]]) });
+  assert.deepEqual(body(await c.search.search(MEMEWAR, 'c1')).coins.items.map((x: any) => [x.address, x.venue]), [[MEMEWAR, 'pool']]);
+});
+
+test('the pump.fun origin read: our launch index, and no row of ours on another venue', () => {
+  assert.match(PUMP_FUN_ORIGIN_SQL, /from public\.coin_name n/);
+  assert.match(PUMP_FUN_ORIGIN_SQL, /a\.venue_id <> 'solana:pumpfun'/);
 });
 
 test('★ a term reaches the sources at most once a minute, and one client is told to slow down', async () => {
@@ -255,7 +324,7 @@ const held = (address: string, over: Partial<Row> = {}): Row => ({
 test('★ an unsure post lists exactly the coins committed beside it, each as Search shows it', async () => {
   const dex = source(async () => ({
     hits: [
-      hit({ address: 'A', marketCapUsd: 5_000, marketAddress: 'curveA' }),
+      hit({ address: 'A', venue: 'curve', marketCapUsd: 5_000, marketAddress: 'curveA' }),
       hit({ address: 'B', venue: 'pool', marketAddress: 'poolB', marketCapUsd: 900_000, imageUrl: 'https://cdn.vendor.example/b.png' }),
       hit({ address: 'Z', marketCapUsd: 1 }),
     ],

@@ -28,3 +28,6 @@ reports/health/
 
 # Personal Claude Code settings
 .claude/settings.local.json
+
+# Per-teammate badge app folders, rebuilt by tools/badge-pack.mjs
+badge/out/

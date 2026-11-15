@@ -781,8 +781,8 @@ export interface QualifyPolicy {
 /** Which model asks one of the judge's other questions (JudgePolicy.askWith); `off` asks none. */
 export type AskWith = 'open' | 'main' | 'off';
 
-/** What our own model is taught to predict (JudgePolicy.coinModel; 0099's CHECK spells the same list). */
-export const COIN_MODEL_TARGETS = ['coined', 'viral'] as const;
+/** What our own model is taught to predict (JudgePolicy.coinModel; 0169's CHECK spells the same list). */
+export const COIN_MODEL_TARGETS = ['coined', 'viral', 'memeable'] as const;
 export type CoinModelTarget = (typeof COIN_MODEL_TARGETS)[number];
 
 export interface JudgePolicy {
@@ -1018,6 +1018,22 @@ export interface JudgePolicy {
    * failed the gate (the gate decides whether a fit may act, not whether it is watched); the live
    * target scores with its applied fit only. `viral.settleMs`: a post decided less than
    * this long ago has not had its day to go viral, so it is neither fitted nor tested on.
+   *
+   * ★ MEMEABLE, THE JUDGE IN TRAINING (the owner, 2026-11-13: "it needs to be able to replace
+   * Nemotron as a judge"; reports/model-judge-plan.md). Taught what the app is for — is this post
+   * memeable — and never whether it got coined: "not all memeable posts get coined". Its yes is the
+   * owner's: gold, his meme taps, his taught missed posts, and every post he saw and kept
+   * (`learning.seenKept`, at its `fitWeight`); its no is his Not a meme. Every other answered post is
+   * taught as a weak no at `memeable.unlabelledWeight`, sampled by hash at `negativeShare`: most
+   * posts we find are not memes, and without them it would never see the posts the judge turns
+   * away. Nemotron's answers are never its label — a model taught the judge's answers can at best
+   * copy it. Coins and runners are its scoreboard, not its teacher.
+   *
+   * It scores EVERY post the judge answers, at its first answer (`everyPost`), not only the judge's
+   * no's, so the two judges are read side by side on the same posts. Its threshold is the score at
+   * which it passes as many posts as the judge did on the validation slice (matched volume), and a
+   * refit replaces the applied one only when it ranks the owner's labels better on the same test
+   * posts. It is shadow whatever `on` says while `liveTarget` is not `memeable`.
    */
   readonly coinModel: {
     readonly on: boolean;
@@ -1036,8 +1052,12 @@ export interface JudgePolicy {
     readonly maxExtrasPerHour: number;
     readonly maxPerPass: number;
     readonly lookbackMs: number;
-    /** The re-tune slots (London clock, as `learning.retuneAt`) at which it is refitted. */
+    /** The slots (London clock) at which it is refitted, by its own job (tools/coin-model.ts due), not the re-tune. */
     readonly refitAt: readonly string[];
+    /** Targets scored on every post the judge answers, at its first answer, not only on its no's. */
+    readonly everyPost: readonly CoinModelTarget[];
+    /** The memeable target: an answered post with no label of the owner's is a no at this weight. */
+    readonly memeable: { readonly unlabelledWeight: number };
     readonly text: {
       readonly maxQuotedWords: number;
       readonly minCapsLetters: number;
@@ -1608,6 +1628,15 @@ export interface LaunchListingPolicy {
    */
   readonly dayCapPages: number;
   readonly paceSlackPages: number;
+  /**
+   * ★ THE RELAY LISTING (policy.v237; the owner, 2026-11-10: "could pump api replace these"). With the trade
+   * relay on, every launchpad `create` it sends is held (chainwatch relay-launches.ts) and added through this
+   * same listing every `everyMs`, with the coin's own name, ticker and metadata link and no page or chain read
+   * billed. Sampled 10 Nov: 37 creates in two minutes, every launch the store then held among them and 31 it did
+   * not yet hold. While a create arrived within `freshMs` the paid listing above reads nothing (`held: relay`);
+   * once the relay is quiet longer, it pages as before, so a relay outage costs lateness, never a launch.
+   */
+  readonly relay: { readonly on: boolean; readonly everyMs: number; readonly freshMs: number };
 }
 
 /* ── INGEST ───────────────────────────────────────────────────────────── */
@@ -2642,8 +2671,13 @@ export interface OneCoinPolicy {
   readonly leadRatio: number;
   /** …and when this many distinct wallets bought it. */
   readonly minUniqueBuyers: number;
-  /** A held coin is handed over only to a rival with this many times its net buying. */
+  /** A later name-only coin replaces an OLDER coin already trading on the post's name only at this many
+      times its strength (one-coin.ts `behindOlder`). A refit may set it. */
   readonly handOverRatio: number;
+  /** A held coin is handed over only to a rival with this many times its net buying (the one-coin keep
+      check) — and the runner hand-over moves a pick only at this many times the held coin's last hour of
+      dollars. No refit overrides it: the owner set it. */
+  readonly switchRatio: number;
   /** A coin whose cap fell under this share of its peak is out (the rugs of the replay)… */
   readonly rugShareOfPeak: number;
   /** …except a HELD coin, kept until its cap is also under this many USD… */
@@ -2693,6 +2727,29 @@ export interface OneCoinPolicy {
    * quote (`minLiquidityUsd`). A reading with no pool figure is unknown and passes, as there.
    */
   readonly maxCapToPool: number;
+  /**
+   * A coin whose market cap divided by its unique buyers exceeds this is a dev-pump: the price rose
+   * on concentrated buying, not organic distribution. Zero disables the check. policy.v232.
+   */
+  readonly maxCapPerBuyer: number;
+  /**
+   * ★ BUNDLED HOLDERS (policy.v233; the owner, 2026-11-09, $GTA6). Before a coin can be any post's or
+   * narrative's pick, the chain's twenty largest holders are read once (runner work/one-coin.ts
+   * `screenBundles`); `sameAmountMin` or more holding one whole-token amount is one holder in many
+   * wallets (core match/bundle.ts), and the coin is never picked. Coins at `fromCapUsd` or more are
+   * read, at most `perPass` a pass; a coin found clean is read again after `cleanForMs`, a bundle never
+   * is. A coin not read yet is not picked, and one already held keeps its pick until it is read.
+   */
+  readonly bundle: { readonly on: boolean; readonly sameAmountMin: number; readonly fromCapUsd: number; readonly perPass: number; readonly cleanForMs: number };
+  /**
+   * ★ A VOLUME BOT IS NEVER PICKED (policy.v236; the owner, 2026-11-10, $Grok: "that's clearly a scam"). A coin
+   * whose minute trades show both signs of core `volumeBot` — mostly returning wallets at `minBuyers`+ a minute
+   * under `newShareBelow` new, and a buy count steady within `steadyWithin` — each for `minutes` minutes in a row,
+   * within the last `lookbackMs`, is treated as the bundle screen treats a bundle: never picked, and a pick held on
+   * it is judged again without it, so it is never pushed. Replayed 3-10 Nov: no verified runner, 8 pushed coins, 7
+   * of them rugged within six hours.
+   */
+  readonly volumeBot: { readonly on: boolean; readonly minutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly steadyMinBuys: number; readonly steadyWithin: number; readonly lookbackMs: number };
   /**
    * ★ OUR OWN CANDLES OVER THE READINGS (policy.v209; the owner, 2026-10-29: "i approve 3"). For a
    * launchpad candidate we chart (0144), the newest one-minute close and the highest close stand in for
@@ -4069,6 +4126,26 @@ export interface NotifyPolicy {
      * is looked at again every pass. $baldcat (24 Oct) was picked 5h50m after its launch and never pushed.
      */
     readonly lateRunningMs: number;
+    /**
+     * ★ NO PUSH WITHOUT A REAL CAP (policy.v231; the owner, 2026-11-08: "build fix 1"). A coin whose cap at
+     * push time is missing or under this is not pushed; its post and coin stay unspent, so it is pushed on a
+     * later pass once a real cap is read, or never if it ages out first. 2-8 Nov: 26 of 116 pushes about a
+     * coin that did not run had no cap or ~$0.23 from a junk pool; no such push was ever about a runner.
+     * ★ $8K FROM policy.v234 (the owner, 2026-11-09: "fewer rugs, miss no real runner"). Over 19 Oct-9 Nov,
+     * 114 of 1,032 pushes went out under $8k and 111 of them rugged within six hours; none was a real runner
+     * (peak $250k+ or 10x, still $50k+ six hours in). A coin under the floor is held, not dropped, so a
+     * runner that passes $8k is still pushed.
+     */
+    readonly minPushCapUsd: number;
+    /**
+     * ★ EVERY PICK, OPT-IN (policy.v235; the owner, 2026-11-09: "don't miss any real runner", then "fewer,
+     * higher quality pushes"). Each coin the one-coin rule picks for a post, launched under `maxLaunchAgeMs`
+     * ago, on the launchpad and over `minPushCapUsd`, is pushed (`coin_picked`) the moment it is picked — to
+     * the people who switched "every pick" on, and nobody else. Replayed 19 Oct-9 Nov: it reaches 79 of 92
+     * real runners against 43 by the normal push, at about 130 pushes a day, most of which rug; that is why it
+     * is off for everyone until they choose it. Off here: nothing is queued.
+     */
+    readonly everyPick: { readonly on: boolean };
     readonly postsWithinMs: number;
     readonly ownerAlarmsPush: boolean;
   };
@@ -4367,6 +4444,20 @@ export interface LearningPolicy {
     readonly maxPerBlock: number;
     readonly afterCoined: boolean;
     readonly fitWeight: number;
+    /**
+     * Days the owner was not reviewing For You (the owner, 2026-11-13: "I haven't tapped it properly
+     * the last day and a half"). A post he first saw inside one of these is no soft yes: he scrolled
+     * past it without looking, so his silence says nothing. ISO times, `until` exclusive. His explicit
+     * calls inside them still count.
+     */
+    readonly notReviewing: readonly { readonly from: string; readonly until: string; readonly why: string }[];
+    /**
+     * The same, found without being told: a UTC day whose posts seen fall under `minSeenShare` of the
+     * median of the `baselineDays` before it, or whose share tapped Not a meme falls under
+     * `minNotShare` of theirs, is taken as a day he was not reviewing. Needs `minBaselineDays` days
+     * before it with anything seen; with fewer, no day is left out by the guard.
+     */
+    readonly guard: { readonly baselineDays: number; readonly minBaselineDays: number; readonly minSeenShare: number; readonly minNotShare: number };
   };
   /**
    * ★ PERIODS THE RE-TUNE DOES NOT TAKE AS NORMAL (the owner, 2026-10-18). A post first stored inside
@@ -4660,8 +4751,13 @@ export interface NarrativePolicy {
    * video (the platform adapter's video key) link whatever their words, within `maxGapMs`: a video post
    * has no picture vector, and captions in different languages read as different meanings. The owner's
    * "keep apart" and the average linkage still hold. Off: as before.
+   *
+   * `gifThumbMaxBits` (policy.v239; the owner, 2026-11-11, the boxing cat: one cat GIF reached X as two
+   * uploads, 23 posts and 5): two GIF uploads whose thumbnails' picture hashes differ by at most this
+   * many bits are one video (services/runner same-thumb.ts). 0: the same picture only — over three days
+   * of For You every such pair was one GIF re-uploaded, byte for byte. null: each upload is its own.
    */
-  readonly sameVideo: { readonly on: boolean; readonly maxGapMs: number };
+  readonly sameVideo: { readonly on: boolean; readonly maxGapMs: number; readonly gifThumbMaxBits: number | null };
   /**
    * ★ ONE DISTINCTIVE NAME (the owner, 2026-11-04: Elon's "Prophetic" over a Tolkien page on Gondor's
    * fallen kings and the Education Department's Aragorn clip "Get up, patriots", both judged ARAGORN,
@@ -4675,6 +4771,26 @@ export interface NarrativePolicy {
    * story told in different forms. The owner's "keep apart" and the average linkage still hold.
    */
   readonly rareName: { readonly on: boolean; readonly maxPosts: number; readonly minConfidence: number; readonly maxGapMs: number; readonly minMeaning: number };
+  /**
+   * ★ THE SUBJECT RULE (the owner, 2026-11-14: posts in one narrative must share "the same exact
+   * character or meme"). On, two posts link, two parts of a story join, two narratives merge as one
+   * story and a loose post joins a narrative only on the same distinctive subject name (core
+   * group/narrative.ts `sameSubjectNamed`) or the same picture at `pictureLikely` — never on a shared
+   * topic word, a generic name or closeness of meaning alone. Off: the rules before policy.v242.
+   */
+  readonly subject: { readonly on: boolean; readonly pictureLikely: number };
+  /**
+   * ★ WHEN A POST'S CONFIRMED COIN IS THE NARRATIVE'S (core group/narrative.ts `narrativeCoin`,
+   * policy.v242): the coin most of its posts carry, on at least `minShare` of its posts, and on at
+   * least `minPosts` unless the owner said it on one of them himself. The owner's call on the
+   * narrative itself is never held to it.
+   */
+  /**
+   * `pickMustFit` (policy.v243): the runner's narrative pick is shown only when it is carried by that
+   * share of the posts' own picks, or its ticker or name is the narrative's subject (core
+   * `pickFitsNarrative`); otherwise no coin.
+   */
+  readonly coin: { readonly minShare: number; readonly minPosts: number; readonly pickMustFit: boolean };
   /**
    * A group (or a post) whose posts are on average at least this alike to another group's average
    * vector, and that shares a detail with it — a link between their posts, or a name — is one story
@@ -4705,6 +4821,10 @@ export interface NarrativePolicy {
     readonly lookbackMs: number;
     /** A name this short or longer counts (Neo, Gus: three letters), after `group.genericSpans` and `genericNames` are out. */
     readonly minNameChars: number;
+    /** One name holding another whole is one name ("jensen" in "jensenhuang") when the shorter is at least this long. */
+    readonly familyMinChars: number;
+    /** The meaning bar when one narrative's title names the other's subject (the title is a second witness). */
+    readonly titledMeaning: number;
     /** Names that say what kind of thing, not which one: two different cats are not one story. */
     readonly genericNames: readonly string[];
   };
@@ -5637,7 +5757,7 @@ export interface RunnerLinkPolicy {
    * (Policy.market.readingFreshnessMs), BOTH hold:
    *   - it is running at the saved-post push's bars (Policy.notify.savedPost: dollars AND trades in the
    *     last hour) and trades at the pick's own cap bar (Policy.oneCoin.minCapUsd);
-   *   - its last hour's dollars are at least Policy.oneCoin.handOverRatio times the held coin's.
+   *   - its last hour's dollars are at least Policy.oneCoin.switchRatio times the held coin's.
    * Never over the owner's coin call. A coin it handed the pick to is never re-judged by the one-coin
    * rule; only this rule moves it again, and the coin it was taken from may take it back only by
    * this same test against the new one (core match/runner-handover.ts). No number of its own: every
@@ -6243,8 +6363,13 @@ const POLICY_V1: Policy = {
      dressed up as someone else has its posts left unstored, so they reach no feed, narrative or alert.
      v226 (2026-11-05) switches `ingest.reskin` off: a held post was never stored, so the coin-link
      pass asked X for the same 54 posts ~2,000 times in 80 minutes and the re-read day ran dry.
-     v227 (2026-11-05, the owner: auto buy) adds `notify.autoBuy`: owner-only and dry, nothing sent. */
-  version: 'policy.v230',
+     v227 (2026-11-05, the owner: auto buy) adds `notify.autoBuy`: owner-only and dry, nothing sent.
+     v239 (2026-11-11, the owner: the boxing cat) adds `narrative.sameVideo.gifThumbMaxBits`: two uploads
+     of one GIF, their thumbnails hashed alike, are one video for the narratives.
+     v241 (2026-11-13, the owner: our model replaces Nemotron as the judge) adds the `memeable` target
+     to `judge.coinModel` in shadow, scored on every answered post, refitted by its own nightly job;
+     drops `viral` from its targets; adds `learning.seenKept.notReviewing` and `.guard`. */
+  version: 'policy.v243',
 
   admit: {
     maxAgeMin: 240,
@@ -6611,7 +6736,8 @@ const POLICY_V1: Policy = {
     coinModel: {
       on: false,
       shadow: true,
-      targets: ['coined', 'viral'],
+      /* v241: viral out (failed its gate at all 12 fits), memeable in, in shadow beside the judge. */
+      targets: ['coined', 'memeable'],
       liveTarget: 'coined',
       viral: { settleMs: 86_400_000 }, // a day: the scorecard's 24-hour views
       threshold: null,
@@ -6626,6 +6752,9 @@ const POLICY_V1: Policy = {
       maxPerPass: 400,
       lookbackMs: 21_600_000, // six hours, For You's own age bar
       refitAt: ['00:00'],
+      everyPost: ['memeable'],
+      /* A fifth of a label: about 13,500 answered posts a day against a few hundred owner labels. */
+      memeable: { unlabelledWeight: 0.2 },
       text: { maxQuotedWords: 6, minCapsLetters: 3, shortWords: 8 },
     },
     /* answerTokensPerPost 120 from 150 (v129): sized from 20 measured ten-post calls (see JudgePolicy.open). */
@@ -6823,6 +6952,8 @@ const POLICY_V1: Policy = {
          446k of 500k at the other readers' month-to-date rate. The slack is an hour of the cap. */
       dayCapPages: 6_000,
       paceSlackPages: 250,
+      /* policy.v237: launches from the relay's creates; the paid listing only while the relay is quiet two minutes. */
+      relay: { on: true, everyMs: 10_000, freshMs: 120_000 },
     },
   },
 
@@ -7763,6 +7894,10 @@ const POLICY_V1: Policy = {
       maxPerBlock: 20,
       afterCoined: true,
       fitWeight: 0.5,
+      /* 11-13 Nov: 25, 78 and 4 posts seen and 14 taps, against 138-215 seen and 49-73 taps on 5-10 Nov. */
+      notReviewing: [{ from: '2026-11-11T00:00:00Z', until: '2026-11-14T00:00:00Z', why: 'the owner was not reviewing For You' }],
+      /* 12 Nov's 78 seen is under 0.6 of 5-10 Nov's median (about 160); the lowest normal day, 138, is over it. */
+      guard: { baselineDays: 7, minBaselineDays: 3, minSeenShare: 0.6, minNotShare: 0.4 },
     },
     /* The X language bug: from 16 Oct 23:20 UTC the posts supplier honoured only the last language
        asked, so the X search found almost only Japanese until the per-language fix at 09:22 on 18 Oct. */
@@ -7889,6 +8024,8 @@ const POLICY_V1: Policy = {
       dayMs: 86_400_000,
       maxLaunchAgeMs: 10_800_000, // three hours
       lateRunningMs: 86_400_000, // a day, while running (policy.v164)
+      minPushCapUsd: 8_000, // policy.v234: under $8k at push is almost always a rug (111 of 114, no real runner); v231 was $1k
+      everyPick: { on: true }, // policy.v235: opt-in per person (alert switch `everyPick`, off by default)
       postsWithinMs: 172_800_000, // two days, oneCoin.linkMaxAgeMs
       ownerAlarmsPush: true,
     },
@@ -7975,6 +8112,14 @@ const POLICY_V1: Policy = {
     leadRatio: 3,
     minUniqueBuyers: 15,
     handOverRatio: 3,
+    /* ★ THE SWITCH TO A LATER COIN (policy.v238, the owner, 2026-11-10: "3x the first coin isn't a good rule …
+       if the first one's at 30k, we're finding the other one at 90k plus"). Was the hand-over ratio: 3 for the
+       runner hand-over, 5 for the keep check through the 26 Oct refit. Replayed 2-9 Nov on the 26 owner-verified
+       runners with stored trades: 1.5x reached 25 against 3x's 18 in their first hour and missed none 3x
+       reached ($HODL at $970k, $RAMBO $621k, $VETO $377k/$633k, $PUSSY, $AMC, $MAGGIE newly reached); cost
+       about 4 more moves a day onto coins that never passed $30k, and 2 posts where the pick later left $VETO
+       for a $207k coin. 2x reached the same runners later; 1.5x off the first pick then 3x missed $MAGGIE. */
+    switchRatio: 1.5,
     rugShareOfPeak: 0.3,
     /* A held coin's dip (the owner's "more forgiving", 20 Oct, after $Laura blanked for 18 minutes).
        Replayed on readings since live: of 22 drops kept at $10k / 30 min, 12 came back over the
@@ -8002,6 +8147,18 @@ const POLICY_V1: Policy = {
        times), each holding a post's pick over its real runner ($8TJ1uh, $160M on our candles). Replayed on
        186 runner posts: three more runners picked, no dud more. */
     maxCapToPool: 1_000,
+    /* policy.v232. A smooth pump with 15 unique buyers at $113k reads $7.5k/buyer; the default $4k
+       lets through $60k / 15 buyers = $4k (the minimum cap with the minimum buyers) but stops the
+       dev-concentrated pattern. Zero disables. */
+    maxCapPerBuyer: 4_000,
+    /* policy.v233. GTA6 (9 Nov): 19 of its top 20 at exactly 301,080 tokens. Five of twenty: buyers
+       paying different prices almost never share a whole-token amount. $10k: the lowest cap any path
+       shows a coin at (the race); 405 candidate coins passed it in the 24 hours to 9 Nov and 192 coins
+       were held, so ~600 reads a day with a clean answer kept for a day. Twenty a pass reads them all
+       within minutes of a restart. */
+    bundle: { on: true, sameAmountMin: 5, fromCapUsd: 10_000, perPass: 20, cleanForMs: 86_400_000 },
+    /* policy.v236: the $Grok pattern; both signs for four minutes, as replayed (no verified runner marked). */
+    volumeBot: { on: true, minutes: 4, minBuyers: 100, newShareBelow: 0.3, steadyMinBuys: 30, steadyWithin: 2, lookbackMs: 7_200_000 },
     /* policy.v209. Replayed over 22-29 Oct on 186 posts whose launchpad coin passed $25k, beside v208's
        rules: runner picked 49% -> 52%, before take-off 17% -> 19%, dud picks unchanged (32 on runner
        posts, 8 of 186 posts where nothing ran). Half an hour: the replay's bar; a staler close falls back
@@ -8468,12 +8625,18 @@ const POLICY_V1: Policy = {
     maxSpanMs: 172_800_000, // two days
     minLinkShare: 0.5,
     /* Two days, the span a narrative may cover: further apart, the newer post joins through the live narrative's own path. */
-    sameVideo: { on: true, maxGapMs: 172_800_000 },
+    sameVideo: { on: true, maxGapMs: 172_800_000, gifThumbMaxBits: 0 }, // policy.v239: one GIF uploaded twice
     /* Six: a story's own name (ARAGORN, ANAKIN, PNUT) is on a handful of a pass's ~1,500 good posts,
        a kind's name (CAT, DOG) on dozens. 0.8: the judge sure of the name. Two days, as the video's. */
     /* 0.5: measured 4 Nov in the post space, the Aragorn pair 0.647 and two random posts 0.686 at the
        median, so meaning cannot tell them; the floor only stops posts with nothing in common (~0.1). */
     rareName: { on: true, maxPosts: 6, minConfidence: 0.8, maxGapMs: 172_800_000, minMeaning: 0.5 },
+    subject: { on: true, pictureLikely: 0.93 },
+    /* policy.v242, the live board of 14 Nov: the wrong coins came from 1 of 21 (Starship), 1 of 14 (cats),
+       3 of 14 (snow leopard), 3 of 18 (cute animals), 3 of 193 and 15 of 429 posts (Jensen). */
+    /* policy.v243, the live board after v242: the runner's pick named Starship ELON (1 of 23 posts picked it),
+       the Turkey and China war "Huang" (3 of 48) and a spelling joke GTA6 (0 of 3). */
+    coin: { minShare: 0.3, minPosts: 2, pickMustFit: true },
     /* Measured 2026-10-16 on the first dry run's 51 groups, each part's posts against the other part's
        average: the parts of one story 0.55 to 0.79 (the Roadster's dozen parts 0.65–0.73 from its
        biggest, GTA 6's 0.55–0.75, the Bend shooting hero's two 0.60); different stories at most 0.49
@@ -8493,7 +8656,15 @@ const POLICY_V1: Policy = {
       nameShare: 0.34,
       lookbackMs: 604_800_000,
       minNameChars: 3,
-      genericNames: ['cat', 'cats', 'dog', 'dogs', 'kitten', 'kitty', 'puppy', 'pepe', 'doge', 'frog', 'bear', 'monkey', 'penguin', 'raccoon', 'hippo', 'viralcat', 'viraldog', 'catcoin', 'dogcoin', 'elon', 'musk', 'trump', 'tesla', 'france', 'french'],
+      /* policy.v240 (the owner, 2026-11-12: every Jensen Huang story one; core narrative-same.ts).
+         Five: "huang", "jensen" reach into the longer spellings; "max", "kim" reach into nothing.
+         0.78: on 12 Nov the Jensen narratives titled "Jensen …" read 0.785 to 0.890 from the
+         270-post one ("Resigns From Nvidia" the lowest), under `meaning`, as a big narrative's
+         average drifts toward the feed's. baby, coin, elonmusk and seven animal kinds joined
+         `genericNames` with it: in the same dry run each linked unrelated narratives by name. */
+      familyMinChars: 5,
+      titledMeaning: 0.78,
+      genericNames: ['cat', 'cats', 'dog', 'dogs', 'kitten', 'kitty', 'puppy', 'pepe', 'doge', 'frog', 'bear', 'monkey', 'penguin', 'raccoon', 'hippo', 'viralcat', 'viraldog', 'catcoin', 'dogcoin', 'elon', 'musk', 'trump', 'tesla', 'france', 'french', 'elonmusk', 'baby', 'coin', 'coins', 'otter', 'horse', 'panda', 'hamster', 'shiba', 'marmot', 'rat'],
     },
     single: { on: false, minReach: 500_000, minPerMinute: 2_000, growthWindowMs: 3_600_000, growthMinSpanMs: 1_200_000 },
     /* Five minutes over the day, 288 numbers a page: the phone's finest chart interval is 5m, and it

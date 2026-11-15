@@ -9,8 +9,16 @@
       "destination": "/index.html"
     },
     {
+      "source": "/c/:name",
+      "destination": "/c/index.html"
+    },
+    {
       "source": "/api/read/:path*",
       "destination": "https://read-production-a6c0.up.railway.app/:path*"
+    },
+    {
+      "source": "/pics/:folder(author-pics|post-pics|member-pics|coin-logos)/:path*",
+      "destination": "https://pub-4a48d947a0584b948f54f35aea911c13.r2.dev/:folder/:path*"
     },
     {
       "source": "/api/fn/:service(read|trade|social|notify)/:path*",
@@ -24,6 +32,15 @@
   "headers": [
     {
       "source": "/api/read/:path*",
+      "headers": [
+        {
+          "key": "x-vercel-enable-rewrite-caching",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "source": "/pics/:path*",
       "headers": [
         {
           "key": "x-vercel-enable-rewrite-caching",

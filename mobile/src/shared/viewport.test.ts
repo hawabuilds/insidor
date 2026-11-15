@@ -20,3 +20,4 @@ test('only iPhones and iPads', () => {
   assert.equal(zoomsOnFocus('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', false), false);
   assert.equal(zoomsOnFocus('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/140.0 Mobile', true), false);
 });
+

@@ -19,6 +19,13 @@
  * chainwatch confirmed its subscription and while no cap, outage or restart ended it; a coin it
  * stopped measuring has no trade facts at all, so the rule reads it as unknown.
  *
+ * ★ LAUNCHPAD COINS ONLY (the owner, 2026-11-09: "we should only be showing tokens that have launched
+ * and pumped through the actual launch pad"). Every coin read here as a launch, a named coin or a
+ * candidate must carry the launchpad's venue (`LAUNCHPAD_VENUE`); a coin first seen in a pool, or whose
+ * row says it never had a curve, is not one, and a coin with no row is a coin we cannot place. The
+ * launch and name reads filter in their SQL; the candidate reads drop such coins after the mirror
+ * (`#onLaunchpad`), so a coin found before the rule, or relabelled since, leaves every judgement.
+ *
  * What breaks if changed carelessly: the trade roll-up. Net buying is the sum of the minutes, and
  * buyers the state's distinct count (else the minutes' new buyers summed); reading `buyers` per
  * minute and adding them counts a wallet that bought in two minutes twice, and the buyer bar with it.
@@ -103,6 +110,8 @@ export interface ExistingCoinRow {
   readonly launchedAtMs: number | null;
   readonly capUsd: number | null;
   readonly readAtMs: number | null;
+  /** The newest reading's pool liquidity; null when the reading had none (a coin on its curve) or there is no reading. */
+  readonly liquidityUsd: number | null;
   /** The coin's promotion (`PROMO_OF`): its description and the post its link names; null when none is on file. */
   readonly promo?: string | null;
 }
@@ -240,6 +249,18 @@ const HELD_PICKS_MAX = 20_000;
 /** Past this many coins `watched` holds, it starts over: a coin leaves the sweeps when its watch ends. */
 const HELD_WATCH_MAX = 50_000;
 
+/**
+ * The launchpad's venue id as its adapter writes it (adapters/venue/solana-pumpfun ids.ts `VENUE_ID`,
+ * notify coin-gate.ts `LAUNCHPAD_VENUE`). Spelled here because the store may not import an adapter.
+ */
+export const LAUNCHPAD_VENUE = 'solana:pumpfun';
+/**
+ * How long `#onLaunchpad` trusts its answer for a coin. A coin's venue changes only when a repair
+ * relabels it, so a held answer is right for minutes; asked again after this, a relabelled coin
+ * leaves the candidates within it, while the sweeps send each candidate address once a window.
+ */
+const LAUNCHPAD_HELD_MS = 10 * 60_000;
+
 export class PgOneCoinRepo {
   readonly #db: Db;
   /**
@@ -264,6 +285,8 @@ export class PgOneCoinRepo {
    * answer is the one before.
    */
   readonly #watchedHeld = new Map<string, boolean>();
+  /** `#onLaunchpad`'s answer by coin, and when it was read (epoch ms, this process's clock). */
+  readonly #launchpadHeld = new Map<string, { readonly on: boolean; readonly atMs: number }>();
 
   constructor(db: Db, opts: { readonly mirrorCandidates?: boolean } = {}) {
     this.#db = db;
@@ -439,7 +462,7 @@ export class PgOneCoinRepo {
          from public.asset a
          left join internal.coin_metadata m on m.asset_key = a.asset_key and m.outcome = 'read'
          left join internal.image_hash h on h.uri = coalesce(m.image_uri, a.image_uri) and h.version = ${hashAt} and h.bits is not null
-        where ${where}
+        where a.venue_id = '${LAUNCHPAD_VENUE}' and (${where})
         order by a.first_seen_at desc
         limit ${limitAt}`,
       [...params, limit, hashVersion],
@@ -580,8 +603,43 @@ export class PgOneCoinRepo {
     }
   }
 
-  /** Every candidate of posts with one found or launched since `sinceMs`: the subjects still being judged. */
+  /** Every candidate of posts with one found or launched since `sinceMs`: the subjects still being judged. Launchpad coins only. */
   async openCandidates(sinceMs: number, limit: number): Promise<readonly CandidateRow[]> {
+    return this.#onLaunchpad(await this.#openCandidates(sinceMs, limit));
+  }
+
+  /** Every candidate of these posts, open or not: a narrative is judged over all its posts'. Launchpad coins only. */
+  async candidatesOf(itemIds: readonly string[]): Promise<readonly CandidateRow[]> {
+    return this.#onLaunchpad(await this.#candidatesOf(itemIds));
+  }
+
+  /**
+   * These rows less the ones whose coin is not a launchpad coin (`LAUNCHPAD_VENUE`), or has no row.
+   * Only coins not held fresh are asked, and only the ones that fail come back.
+   */
+  async #onLaunchpad(rows: readonly CandidateRow[]): Promise<readonly CandidateRow[]> {
+    if (rows.length === 0) return rows;
+    const now = Date.now();
+    const held = this.#launchpadHeld;
+    /* Cleared before the asking, so every coin of these rows is asked again rather than dropped. */
+    if (held.size > HELD_WATCH_MAX) held.clear();
+    const ask = [...new Set(rows.map((r) => r.address))].filter((a) => {
+      const h = held.get(a);
+      return h === undefined || now - h.atMs >= LAUNCHPAD_HELD_MS;
+    });
+    if (ask.length > 0) {
+      const off = await this.#db.query<{ address: string }>(
+        `select x.address from unnest($1::text[]) as x(address)
+          where not exists (select 1 from public.asset a where a.chain = 'solana' and a.address = x.address and a.venue_id = $2)`,
+        [ask, LAUNCHPAD_VENUE],
+      );
+      const offSet = new Set(off.map((r) => r.address));
+      for (const a of ask) held.set(a, { on: !offSet.has(a), atMs: now });
+    }
+    return rows.filter((r) => held.get(r.address)?.on === true);
+  }
+
+  async #openCandidates(sinceMs: number, limit: number): Promise<readonly CandidateRow[]> {
     const mirror = this.#mirror;
     if (mirror !== null && (await this.#syncMirror(mirror)) && (mirror.prunedBelowMs === null || sinceMs >= mirror.prunedBelowMs)) {
       /* The statement below, over the mirror: posts with a candidate found or launched since
@@ -613,8 +671,7 @@ export class PgOneCoinRepo {
     }
   }
 
-  /** Every candidate of these posts, open or not: a narrative is judged over all its posts'. */
-  async candidatesOf(itemIds: readonly string[]): Promise<readonly CandidateRow[]> {
+  async #candidatesOf(itemIds: readonly string[]): Promise<readonly CandidateRow[]> {
     if (itemIds.length === 0) return [];
     const mirror = this.#mirror;
     if (mirror !== null) {
@@ -904,33 +961,38 @@ export class PgOneCoinRepo {
 
   /**
    * Coins named exactly one of these names (lower-cased name, upper-cased ticker, by public.coin_name's
-   * indexes), with their newest market cap: the second path's pool. Core decides which, if any.
+   * indexes), first seen on pump.fun's bonding curve (venue_id = 'solana:pumpfun'), with their newest
+   * market cap: the second path's pool. Core decides which, if any. Coins first seen on PumpSwap or
+   * another venue are excluded: they were not launched through the bonding curve and may be scam pools.
    */
   async coinsNamed(names: readonly string[], limit: number): Promise<readonly ExistingCoinRow[]> {
     const lower = [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))];
     const compact = [...new Set(names.map((n) => n.replace(/[^\p{L}\p{N}]+/gu, '').toUpperCase()).filter((n) => n !== ''))];
     if (lower.length === 0 && compact.length === 0) return [];
-    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; at: string | null; promo: string | null }>(
-      `select x.address, x.name, x.ticker, x.launched_at, x.cap, x.at, pr.promo
-         from (select n.address, n.name, n.ticker, n.launched_at, r.cap, r.at, a.asset_key
+    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; liq: number | null; at: string | null; promo: string | null }>(
+      `select x.address, x.name, x.ticker, x.launched_at, x.cap, x.liq, x.at, pr.promo
+         from (select n.address, n.name, n.ticker, n.launched_at, r.cap, r.liq, r.at, a.asset_key
                  from public.coin_name n
                  join public.asset a on a.address = n.address
-                 left join lateral (select market_cap_usd as cap, taken_at as at from public.market_reading m
+                 left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
                                      where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
-                where lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[])
+                where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
+                  and a.venue_id = '${LAUNCHPAD_VENUE}'
                 order by r.cap desc nulls last
                 limit $3) x
          ${PROMO_OF('x')}
         order by x.cap desc nulls last`,
       [lower, compact, limit],
     );
-    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), readAtMs: ms(r.at), promo: r.promo }));
+    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at), promo: r.promo }));
   }
 
   /**
    * Coins launched in [`fromMs`, `toMs`) named exactly one of these names, or whose ticker is one of
-   * these words (a post's own words: core decides whether the name goes with it), each with its
-   * newest market reading and that reading's pool liquidity: the second path's lookback pool.
+   * these words (a post's own words: core decides whether the name goes with it), first seen on
+   * pump.fun's bonding curve (venue_id = 'solana:pumpfun'), each with its newest market reading and
+   * that reading's pool liquidity: the second path's lookback pool. Coins first seen on PumpSwap or
+   * another venue are excluded for the same reason as `coinsNamed`.
    */
   async coinsLaunchedBetween(names: readonly string[], words: readonly string[], fromMs: number, toMs: number, limit: number): Promise<readonly PriorCoinRow[]> {
     const lower = [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))];
@@ -944,6 +1006,7 @@ export class PgOneCoinRepo {
                  left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
                                      where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
                 where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
+                  and a.venue_id = '${LAUNCHPAD_VENUE}'
                   and n.launched_at >= $3 and n.launched_at < $4
                 order by r.cap desc nulls last
                 limit $5) x
@@ -1161,6 +1224,123 @@ export class PgOneCoinRepo {
       if (h !== null) out.set(r.address, h);
     }
     return out;
+  }
+
+  /**
+   * The coins whose newest market reading is a frozen quote (core match/one-coin.ts `priceFrozen`):
+   * no pool, and a last hour the source counted, with no buy and no sell in it. A last hour the source
+   * did not report is unknown, never zero, so its coin is not in the set. One indexed newest reading
+   * a coin (market_reading_latest_idx); the runner asks it only for the second path's older coins.
+   */
+  /**
+   * Picks of `kind` held since `sinceMs` whose coin is not a launchpad coin (`LAUNCHPAD_VENUE`, or no
+   * row), each with its posts — a post's own id, a narrative's members: the runner's launchpad sweep
+   * judges these again on their candidates, which no longer hold the coin. Only these few rows come back.
+   */
+  async heldOffLaunchpadPicks(kind: PickKind, sinceMs: number, limit: number): Promise<readonly { readonly pick: StoredPick; readonly members: readonly string[] }[]> {
+    return this.#heldPicksWhere(kind, `not exists (select 1 from public.asset a where a.chain = 'solana' and a.address = p.address and a.venue_id = $3)`, sinceMs, limit, LAUNCHPAD_VENUE);
+  }
+
+  /** Picks of `kind` held since `sinceMs` on one of these coins, with their posts (as `heldOffLaunchpadPicks`). */
+  async heldPicksOn(kind: PickKind, addresses: readonly string[], sinceMs: number, limit: number): Promise<readonly { readonly pick: StoredPick; readonly members: readonly string[] }[]> {
+    if (addresses.length === 0) return [];
+    return this.#heldPicksWhere(kind, `p.address = any($3::text[])`, sinceMs, limit, [...new Set(addresses)]);
+  }
+
+  /**
+   * Each of these coins' trade minutes since `sinceMs` (0112 internal.coin_trade_minute), in time order: the
+   * volume-bot screen's input (Policy.oneCoin.volumeBot). A coin with no minute is absent. One indexed read a
+   * pass for the coins being screened, so it costs the database a few hundred small rows.
+   */
+  async botMinutes(addresses: readonly string[], sinceMs: number): Promise<ReadonlyMap<string, readonly { readonly t: number; readonly buys: number; readonly buyers: number; readonly newBuyers: number }[]>> {
+    if (addresses.length === 0) return new Map();
+    const rows = await this.#db.query<{ address: string; minute: string | Date; buys: number; buyers: number; new_buyers: number }>(
+      `select address, minute, buys, buyers, new_buyers from internal.coin_trade_minute where address = any($1::text[]) and minute >= $2 order by address, minute`,
+      [[...new Set(addresses)], new Date(sinceMs).toISOString()],
+    );
+    const out = new Map<string, { t: number; buys: number; buyers: number; newBuyers: number }[]>();
+    for (const r of rows) {
+      const list = out.get(r.address) ?? [];
+      list.push({ t: new Date(r.minute).getTime(), buys: Number(r.buys), buyers: Number(r.buyers), newBuyers: Number(r.new_buyers) });
+      out.set(r.address, list);
+    }
+    return out;
+  }
+
+  /**
+   * Every coin a post's or a narrative's pick has held since `sinceMs`: the coins on cards, the Tape
+   * and in pushes, for the runner's bundle screen. Addresses only (~200, every few minutes).
+   */
+  async heldPickCoins(sinceMs: number): Promise<readonly string[]> {
+    try {
+      const rows = await this.#db.query<{ address: string }>(
+        `select address from internal.post_coin_pick where outcome = 'picked' and address is not null and updated_at >= $1
+         union select address from internal.narrative_coin_pick where outcome = 'picked' and address is not null and updated_at >= $1`,
+        [new Date(sinceMs).toISOString()],
+      );
+      return rows.map((r) => r.address);
+    } catch (e) {
+      if (missingTable(e)) return [];
+      throw e;
+    }
+  }
+
+  /** Held picks of `kind` since `sinceMs` matching `where` (over `p`, its parameter `$3`), with their posts. */
+  async #heldPicksWhere(kind: PickKind, where: string, sinceMs: number, limit: number, third: unknown): Promise<readonly { readonly pick: StoredPick; readonly members: readonly string[] }[]> {
+    const { table, key } = PICK_TABLE[kind];
+    const members = kind === 'post' ? `array[p.${key}]` : `(select array_agg(m.item_id order by m.item_id) from internal.narrative_member m where m.narrative_id = p.${key})`;
+    try {
+      const rows = await this.#db.query<{ id: string; address: string; decided_at: string; evidence: Record<string, unknown>; members: string[] | null }>(
+        `select p.${key} as id, p.address, p.decided_at, p.evidence, ${members} as members
+           from ${table} p
+          where p.outcome = 'picked' and p.address is not null and p.updated_at >= $1 and ${where}
+          order by p.updated_at desc limit $2`,
+        [new Date(sinceMs).toISOString(), limit, third],
+      );
+      return rows.map((r) => ({ pick: { subjectId: r.id, address: r.address, outcome: 'picked' as const, decidedAtMs: new Date(r.decided_at).getTime(), evidence: r.evidence ?? {} }, members: r.members ?? [] }));
+    } catch (e) {
+      if (missingTable(e)) return [];
+      throw e;
+    }
+  }
+
+  /**
+   * Narrative picks held since `sinceMs` whose coin's newest reading is a frozen price (as
+   * `frozenPrices` reads it), with their members: the runner's narrative sweep judges these again,
+   * since a narrative is otherwise judged only while one of its posts is in its first hour. Only the
+   * few matching rows come back, so the evidence is read with them.
+   */
+  async heldFrozenNarrativePicks(sinceMs: number, limit: number): Promise<readonly { readonly pick: StoredPick; readonly members: readonly string[] }[]> {
+    try {
+      const rows = await this.#db.query<{ id: string; address: string; decided_at: string; evidence: Record<string, unknown>; members: string[] | null }>(
+        `select n.narrative_id as id, n.address, n.decided_at, n.evidence,
+                (select array_agg(m.item_id order by m.item_id) from internal.narrative_member m where m.narrative_id = n.narrative_id) as members
+           from internal.narrative_coin_pick n
+           join public.asset a on a.address = n.address
+           join lateral (select m.liquidity_usd, m.buys_1h, m.sells_1h from public.market_reading m
+                          where m.asset_key = a.asset_key and m.market_cap_usd is not null order by m.taken_at desc limit 1) r on true
+          where n.outcome = 'picked' and n.updated_at >= $1 and r.liquidity_usd is null and r.buys_1h = 0 and r.sells_1h = 0
+          order by n.updated_at desc limit $2`,
+        [new Date(sinceMs).toISOString(), limit],
+      );
+      return rows.map((r) => ({ pick: { subjectId: r.id, address: r.address, outcome: 'picked' as const, decidedAtMs: new Date(r.decided_at).getTime(), evidence: r.evidence ?? {} }, members: r.members ?? [] }));
+    } catch (e) {
+      if (missingTable(e)) return [];
+      throw e;
+    }
+  }
+
+  async frozenPrices(addresses: readonly string[]): Promise<ReadonlySet<string>> {
+    if (addresses.length === 0) return new Set();
+    const rows = await this.#db.query<{ address: string }>(
+      `select a.address
+         from public.asset a
+         join lateral (select m.liquidity_usd, m.buys_1h, m.sells_1h from public.market_reading m
+                        where m.asset_key = a.asset_key and m.market_cap_usd is not null order by m.taken_at desc limit 1) r on true
+        where a.address = any($1::text[]) and r.liquidity_usd is null and r.buys_1h = 0 and r.sells_1h = 0`,
+      [[...new Set(addresses)]],
+    );
+    return new Set(rows.map((r) => r.address));
   }
 
   /**

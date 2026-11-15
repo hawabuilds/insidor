@@ -61,6 +61,7 @@ test('★ served from our own data, the reply has the same shape, and the market
       if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
       if (sql === CHART_SQL) return [{ recorded_from: NOW - 600_000, from_launch: true, pool: 'pump', pool_address: 'curve1', quote_mint: SOL.address, symbol: 'Laura', name: 'Forever Laura', image_uri: null }];
       if (sql === CANDLES_SQL) return [{ t: NOW - 120_000, o: 1, h: 2, l: 0.5, c: 1.5 }];
+      if (sql.includes('coin_hour_history')) return [];
       throw new Error('unexpected');
     },
   };
@@ -75,7 +76,7 @@ test('★ served from our own data, the reply has the same shape, and the market
   });
   assert.equal(asked, 0);
   const body = JSON.parse(r!.body);
-  assert.deepEqual(Object.keys(body), ['kind', 'timeframe', 'venue', 'candles', 'chartFrom', 'trades', 'curveProgress', 'pair', 'coin']);
+  assert.deepEqual(Object.keys(body), ['kind', 'timeframe', 'venue', 'candles', 'chartFrom', 'trades', 'curveProgress', 'pair', 'coin', 'poolAddress']);
   assert.equal(body.chartFrom, null, 'recorded from launch: the chart says nothing about where it starts');
   assert.equal(body.venue, 'curve');
   assert.deepEqual(body.curveProgress, { v: 0.42 });
@@ -107,6 +108,73 @@ test('★ an older coin our candles do not cover is drawn by `olderCoins` (the f
   assert.deepEqual(asked, ['free']);
 });
 
+test('★ a coin the market source charts has its other views read behind the one asked for, in the background, once', async () => {
+  const { coinMarket, readAheadAt } = await import('./market.ts');
+  readAheadAt.clear();
+  const db = { query: async (sql: string) => (sql.includes('public.asset') ? [{ chain: 'solana', address: LAURA }] : []) };
+  const asked: { tf: string; background: boolean }[] = [];
+  const deps = {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async (_m: string, tf: string, o?: { background?: boolean }) => { asked.push({ tf, background: o?.background === true }); return { pool: null, candles: [], trades: [] } as never; }, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: false as const }),
+    readAhead: true,
+  };
+  await coinMarket(`solana:${LAURA}`, '1h', deps);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.deepEqual(asked, [{ tf: '1h', background: false }, { tf: '1m', background: true }, { tf: '5m', background: true }, { tf: '1D', background: true }]);
+  await coinMarket(`solana:${LAURA}`, '1h', deps);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(asked.length, 5, 'the page re-reading every few seconds sends no second round');
+});
+
+test('★ a coin the market source has nothing for (quoted in a token it does not price: DOOM in AMC) is charted from our own recording, labelled where it starts, with its trades', async () => {
+  const NOW = Date.now();
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL, CANDLES_SQL } = await import('./own-market.ts');
+  const AMC = 'AMC1qwR9KhiyrQBRPrxnfo4JfMeMZqEBvt5tgTytNNoc';
+  const db = {
+    query: async (sql: string) => {
+      if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
+      if (sql === CHART_SQL) return [{ recorded_from: NOW - 86_400_000, from_launch: true, pool: 'pump-amm', pool_address: 'poolAmc', quote_mint: AMC, symbol: 'DOOM', name: 'Doom', image_uri: null }];
+      if (sql === CANDLES_SQL) return [{ t: NOW - 180_000, o: 1, h: 2, l: 0.5, c: 1.5 }, { t: NOW - 120_000, o: 1.5, h: 2, l: 1, c: 1.8 }];
+      if (sql.includes('coin_hour_history')) return [];
+      throw new Error('unexpected');
+    },
+  };
+  const pool = { address: 'poolAmc', dex: 'pumpswap', dexName: 'PumpSwap', reserveUsd: 35_000, base: { address: LAURA, symbol: 'DOOM', name: 'Doom', imageUrl: null }, quote: { address: AMC, symbol: 'AMC', name: 'AMC', imageUrl: null } };
+  const trade = { tx: 's1', side: 'buy' as const, tokenAmount: 10, usd: 3, priceUsd: 0.3, at: NOW - 1000, maker: 'w1' };
+  const r = await coinMarket(`solana:${LAURA}`, '1m', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool, candles: [], trades: [] }) as never, pool: async () => pool as never },
+    curveProgress: null,
+    heldTrades: async () => ({ held: true, whole: false, trades: [trade] }),
+  });
+  const body = JSON.parse(r!.body);
+  assert.equal(body.candles.length, 2);
+  assert.deepEqual(body.chartFrom, { at: NOW - 180_000 }, 'labelled from our first priced candle, never the coin\'s launch');
+  assert.equal(body.trades.length, 1, 'its trades, never "No trades yet"');
+  assert.equal(body.poolAddress, 'poolAmc');
+});
+
+test('a coin quoted in a token the market source DOES price is still drawn by the market source', async () => {
+  const NOW = Date.now();
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL } = await import('./own-market.ts');
+  const db = { query: async (sql: string) => (sql === ASSET_SQL ? [{ chain: 'solana', address: LAURA }] : sql === CHART_SQL ? [{ recorded_from: NOW - 1, from_launch: true, quote_mint: 'MSFTx' }] : []) };
+  const r = await coinMarket(`solana:${LAURA}`, '1m', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool: null, candles: [{ t: 1, o: 1, h: 1, l: 1, c: 1 }], trades: [] }) as never, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: true, whole: false, trades: [] }),
+  });
+  assert.equal(JSON.parse(r!.body).candles.length, 1);
+  assert.equal(JSON.parse(r!.body).chartFrom, null);
+});
+
 test('★ an older coin our recording joined mid-life: our chart, labelled where it starts, when the source is slow or fails', async () => {
   const NOW = Date.now();
   const { coinMarket, ASSET_SQL } = await import('./market.ts');
@@ -117,6 +185,7 @@ test('★ an older coin our recording joined mid-life: our chart, labelled where
       if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
       if (sql === CHART_SQL) return [{ recorded_from: from, from_launch: false, pool: 'pump-amm', pool_address: 'pool1', quote_mint: SOL.address, symbol: 'Laura', name: 'Forever Laura', image_uri: null }];
       if (sql === CANDLES_SQL) return [{ t: NOW - 120_000, o: 1, h: 2, l: 0.5, c: 1.5 }];
+      if (sql.includes('coin_hour_history')) return [];
       throw new Error('unexpected');
     },
   };
@@ -195,4 +264,43 @@ test('★ a coin seconds old that the market source fails on outright is still r
   assert.deepEqual(fresh.candles, []);
   const none = JSON.parse(((await coinMarket(`solana:${LAURA}`, '1m', deps(null))) as { body: string }).body);
   assert.equal(none.kind, 'unavailable');
+});
+
+test('★ the pool\'s other token with no picture gets its own from the chain; one slow to answer is left for the next read (MSFTx, 2026-11-13)', async () => {
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL } = await import('./own-market.ts');
+  const db = { query: async (sql: string) => (sql === ASSET_SQL ? [{ chain: 'solana', address: LAURA }] : sql === CHART_SQL ? [] : []) };
+  const pool = { address: 'Pool1', dex: 'pumpswap', dexName: 'PumpSwap', reserveUsd: 10_000, base: { address: LAURA, symbol: '364', name: 'Microsoft 364', imageUrl: null }, quote: { address: 'Msftx1', symbol: 'MSFTx', name: 'Microsoft xStock', imageUrl: null } };
+  const deps = (picture: (mint: string) => Promise<string | null>) => ({
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool, candles: [], trades: [] }), pool: async () => pool },
+    curveProgress: null,
+    picture,
+  });
+  const read = async (picture: (mint: string) => Promise<string | null>) => JSON.parse(((await coinMarket(`solana:${LAURA}`, '1h', deps(picture))) as { body: string }).body);
+  const asked: string[] = [];
+  const found = await read(async (mint) => { asked.push(mint); return 'https://logos.example/MSFTx.png'; });
+  assert.deepEqual(asked, ['Msftx1'], 'only the other token is asked about');
+  assert.equal(found.pair.token.imageUrl, 'https://logos.example/MSFTx.png');
+  const slow = await read(() => new Promise((r) => setTimeout(() => r('https://late.example/x.png'), 2_000).unref()));
+  assert.equal(slow.pair.token.imageUrl, null, 'the page is not held for a picture');
+  const none = await read(async () => { throw new Error('rpc down'); });
+  assert.equal(none.pair.token.imageUrl, null);
+});
+
+test('★ a listed pool the source has nothing for, and we hold nothing for, is unread: never "no trades yet"', async () => {
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const db = { query: async (sql: string) => (sql === ASSET_SQL ? [{ chain: 'solana', address: LAURA }] : []) };
+  const pool = { address: 'poolAmc', dex: 'pumpswap', dexName: 'PumpSwap', reserveUsd: 35_000, base: { address: LAURA, symbol: 'DOOM', name: 'Doom', imageUrl: null }, quote: null };
+  const r = await coinMarket(`solana:${LAURA}`, '1m', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool, candles: [], trades: [] }) as never, pool: async () => pool as never },
+    curveProgress: null,
+    heldTrades: async () => ({ held: false as const }),
+  });
+  const body = JSON.parse(r!.body);
+  assert.equal(body.candles, null);
+  assert.equal(body.trades, null);
 });

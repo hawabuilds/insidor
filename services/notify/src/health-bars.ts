@@ -51,7 +51,8 @@ export const judgingBroken = (judged: number): boolean => judged < JUDGED_MIN;
  * above stayed green because each watches whether a step runs. These watch what two steps PRODUCE —
  * name guesses and coin-to-post ties — over the last `FLOW_WINDOW_HOURS`, against the same hours one
  * and two days before (0155 internal.flow_counts). The larger of the two is the usual, so one bad
- * day does not become the new normal.
+ * day does not become the new normal. Coin-to-post ties are judged so; name guesses are judged per
+ * post For You took (`namesFallen` below).
  */
 export const FLOW_WINDOW_HOURS = 3;
 /** Under this share of the usual is fallen: 30 Oct was ~10% of the usual for names, ~40% for ties. */
@@ -65,3 +66,24 @@ export type FlowStep = 'names' | 'matching';
 export const flowUsual = (dayBefore: number, twoDaysBefore: number): number => Math.max(dayBefore, twoDaysBefore);
 
 export const flowFallen = (recent: number, usual: number): boolean => usual >= FLOW_MIN_USUAL && recent < FLOW_FALLEN_SHARE * usual;
+
+/**
+ * ★ NAMES ARE JUDGED PER POST FOR YOU TOOK, NOT AS A COUNT (the owner, 2026-11-14: "a lot of
+ * notifications saying posts are not being named"). The namer names For You's posts and nothing else
+ * (981 of the 1,003 posts it named over 12–14 Nov were on For You), so its count rises and falls
+ * with For You: on the morning of 14 Nov For You took 7–11 posts an hour instead of 13–20, the count
+ * fell under half, and the owner was told twice in half an hour that naming had stopped while every
+ * post was being named at the usual ~4.6 guesses a post. Per post the rate held at 4.3–4.8 every day
+ * from 27 Oct to 14 Nov except 30 Oct, the real outage, at 2.4 for the day. Replayed 28 Oct–14 Nov:
+ * the count rule went down 28 times, this one 3 (30 Oct among them).
+ *
+ * The usual rate pools the same hours one and two days before (guesses over posts), so one quiet
+ * window does not swing it. Fewer than `NAMES_MIN_POSTS` For You posts now or in the usual is too
+ * few to judge, and says nothing either way: For You itself stopping is alarm.ts's `fyp`.
+ */
+export const NAMES_MIN_POSTS = 10;
+
+/** Name guesses per For You post; null when there are too few posts to judge. */
+export const namesPerPost = (guesses: number, posts: number): number | null => (posts < NAMES_MIN_POSTS ? null : guesses / posts);
+
+export const namesFallen = (rate: number | null, usualRate: number | null): boolean => rate !== null && usualRate !== null && rate < FLOW_FALLEN_SHARE * usualRate;

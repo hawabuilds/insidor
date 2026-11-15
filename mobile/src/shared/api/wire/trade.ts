@@ -49,5 +49,6 @@ export type BuildResult =
 
 export interface Holding {
   readonly amount: string;
-  readonly decimals: number;
+  /** Null when the wallet has no account for the coin yet, so none to read them from. */
+  readonly decimals: number | null;
 }

@@ -43,9 +43,9 @@
  * profile has answered.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { fetchCoinAbout, fetchCoinMarket, fetchCoinOdds, fetchCoinTheses, type CoinAbout, type CoinMarket, type CoinOdds, type CoinTheses, type MarketTimeframe, type Story } from '../../shared/api/index.ts';
+import { fetchCoinAbout, fetchCoinMarket, fetchCoinOdds, fetchCoinTheses, type Candle, type CoinAbout, type CoinMarket, type MarketTrade, type CoinOdds, type CoinTheses, type MarketTimeframe, type Story } from '../../shared/api/index.ts';
 import { LIVE_POLL_MS, noteMarket } from '../../shared/coin-cap.ts';
 import type { Measured } from '../../shared/format/measure.ts';
 import { useLoad, useNow } from '../../shared/hooks.ts';
@@ -58,7 +58,7 @@ import { BackIcon, CheckIcon, CopyIcon, ExternalIcon } from '../../shared/ui/ico
 import { useCopied } from '../../shared/useCopied.ts';
 import { Comments } from '../comments/Comments.tsx';
 import { TradeBar } from '../trade/TradeBar.tsx';
-import { defaultView, fetchTimeframe, type ChartView } from './chart-view.ts';
+import { allStepAfter, defaultView, fetchTimeframe, type ChartView } from './chart-view.ts';
 import { CoinChart } from './CoinChart.tsx';
 import { InfoPanel, latestPrice } from './InfoPanel.tsx';
 import { OddsLine } from './LaunchOdds.tsx';
@@ -75,6 +75,9 @@ import { pairChip, pairFrom, poolLiquidity, shownName, venueChip, type CoinListi
 export type { TokenFacts } from './token-facts.ts';
 import styles from './token.module.css';
 import { useLiveMarket } from './live-market.ts';
+import { steady, stillWaiting, type Kept } from './market-keep.ts';
+import { directCandles, directTrades } from './market-direct.ts';
+import { GIVE_UP_MS } from './chart-report.ts';
 import { tickerText } from '../../shared/format/ticker.ts';
 import { goBack } from '../../shared/nav.ts';
 import { useScreenActive } from '../../shared/screen-active.ts';
@@ -90,6 +93,8 @@ const PANELS: readonly { readonly key: Panel; readonly label: string }[] = [
 
 /** How often an open token page reads its market again: the shared live cadence, so the cap moves with the price. The server keeps trades 12s. */
 export const MARKET_POLL_MS = LIVE_POLL_MS;
+/** How soon a read missing its candles or trades is tried again. */
+const RETRY_MS = 1_500;
 
 /** "7xKXtg…sAsU": enough of each end to compare by eye, never presented as a label (Trador's shortAddress). */
 export function shortAddress(a: string, lead = 6): string {
@@ -126,7 +131,8 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   const launchedAt = facts.launchedAt.known ? facts.launchedAt.at : null;
   const [view, setView] = useState<ChartView>(() => defaultView({ onCurve: facts.venue === 'curve', launchedAt, now: Date.now() }));
   const ageMs = launchedAt === null ? null : Date.now() - launchedAt;
-  const tf: MarketTimeframe = fetchTimeframe(view, ageMs);
+  const [allStep, setAllStep] = useState(0);
+  const tf: MarketTimeframe = fetchTimeframe(view, ageMs, allStep);
   const [panel, setPanel] = useState<Panel>('trades');
   const [pickedTape, setTape] = useState<TapeFilter>('all');
   const tape = tapeFilterFor(pickedTape, account);
@@ -134,27 +140,90 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
   const [loaded, reload] = useLoad(`market:${facts.coinId}:${tf}`, (signal) => fetchCoinMarket(facts.coinId, tf, signal), 'memory');
   /* Kept behind another page for Back (App.tsx), the page polls nothing; back on screen it reads at once. */
   const active = useScreenActive();
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(reload, MARKET_POLL_MS);
-    return () => clearInterval(timer);
-  }, [reload, active]);
   /* ★ NEVER BLANK BETWEEN VIEWS (the owner, 2026-10-27: "took a long time for the intervals to
      load"): while a new view loads, the last one read stays drawn, and the Trades list with it. */
   const lastRead = useRef<CoinMarket | null>(null);
   if (loaded.state === 'ready') lastRead.current = loaded.value;
-  const readMarket: CoinMarket | null = loaded.state === 'ready' ? loaded.value : loaded.state === 'loading' ? lastRead.current : null;
+  /* ★ A SHORT READ NEVER TAKES DOWN WHAT IS SHOWN (market-keep.ts): a read of this view missing its
+     candles or trades takes them from the last whole read of the same view. A read still of the view
+     before (useLoad shows it until the new one lands) is shown, never kept for this one. */
+  const kept = useRef<Kept | null>(null);
+  const missing = useRef<{ tf: MarketTimeframe; candles: number | null; trades: number | null }>({ tf, candles: null, trades: null });
+  const readMarket: CoinMarket | null = useMemo(() => {
+    const next = loaded.state === 'ready' ? loaded.value : loaded.state === 'failed' ? null : undefined;
+    if (next === undefined || (next !== null && next.timeframe !== tf)) return kept.current?.tf === tf ? kept.current.last : lastRead.current;
+    const r = steady(kept.current, next, tf);
+    kept.current = r.kept;
+    return r.shown;
+  }, [loaded, tf]);
+  /* ★ WHAT THE READ SERVICE COULD NOT READ, THE PHONE ASKS FOR ITSELF (market-direct.ts): the market
+     source limits each network address, and ours share one. Only the missing part, of the read's own
+     pool, in the same units; the read service's answer wins the moment it has one. */
+  const readOfView = readMarket?.kind === 'read' && readMarket.timeframe === tf ? readMarket : null;
+  const directKey = `${facts.address}:${tf}`;
+  const [direct, setDirect] = useState<{ readonly key: string; readonly candles: readonly Candle[] | null; readonly trades: readonly MarketTrade[] | null }>({ key: '', candles: null, trades: null });
+  const pool = readOfView?.poolAddress ?? null;
+  const needCandles = readOfView !== null && readOfView.candles === null;
+  const needTrades = readOfView !== null && readOfView.trades === null;
+  useEffect(() => {
+    if (pool === null || !active || (!needCandles && !needTrades)) return undefined;
+    let current = true;
+    const put = (part: { candles?: readonly Candle[]; trades?: readonly MarketTrade[] }) => {
+      if (current) setDirect((d) => ({ ...(d.key === directKey ? d : { key: directKey, candles: null, trades: null }), ...part }));
+    };
+    /* An empty answer is the source not knowing this pool (one quoted in a token it does not price), never "none": it fills nothing. */
+    if (needCandles) directCandles(pool, facts.address, tf).then((candles) => { if (candles.length > 0) put({ candles }); }, () => undefined);
+    if (needTrades) directTrades(pool, facts.address).then((trades) => { if (trades.length > 0) put({ trades }); }, () => undefined);
+    return () => {
+      current = false;
+    };
+  }, [pool, needCandles, needTrades, directKey, active, loaded]);
+  /* Built once per change, never per render: every new market object goes to the shared price store,
+     whose update re-renders this page (a fresh object each render looped until React gave up, 2026-11-14). */
+  const filled: CoinMarket | null = useMemo(
+    () => (readOfView !== null && direct.key === directKey && (needCandles || needTrades)
+      ? { ...readOfView, candles: readOfView.candles ?? direct.candles, trades: readOfView.trades ?? direct.trades }
+      : readMarket),
+    [readMarket, readOfView, direct, directKey, needCandles, needTrades],
+  );
+  /* All read full: older history exists, so All steps one candle size coarser (chart-view.ts). */
+  const readCandles = filled?.kind === 'read' && filled.timeframe === tf && loaded.state !== 'loading' ? (filled.candles?.length ?? null) : null;
+  useEffect(() => {
+    const next = allStepAfter(allStep, view, ageMs, readCandles);
+    if (next !== allStep) setAllStep(next);
+  }, [readCandles, view]);
+  /* When this view's candles and trades first went missing: under GIVE_UP_MS that is "loading", not "could not be read". */
+  if (missing.current.tf !== tf) missing.current = { tf, candles: null, trades: null };
+  const shownRead = filled?.kind === 'read' && filled.timeframe === tf ? filled : null;
+  const at = Date.now();
+  missing.current = {
+    tf,
+    candles: shownRead?.candles != null ? null : (missing.current.candles ?? at),
+    trades: shownRead?.trades != null ? null : (missing.current.trades ?? at),
+  };
+  const chartWaiting = stillWaiting(missing.current.candles, at, GIVE_UP_MS);
+  const tradesWaiting = stillWaiting(missing.current.trades, at, GIVE_UP_MS);
+  const chartState: 'loading' | 'ready' | 'failed' = shownRead?.candles != null ? 'ready' : chartWaiting || loaded.state === 'loading' ? 'loading' : loaded.state;
+  const tradesState: 'loading' | 'ready' | 'failed' = shownRead?.trades != null ? 'ready' : tradesWaiting || loaded.state === 'loading' ? 'loading' : loaded.state;
+  /* Read again every few seconds; sooner while the read service's answer is still short, so a refused read is retried at once. */
+  const short = readOfView === null || readOfView.candles === null || readOfView.trades === null;
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(reload, short ? RETRY_MS : MARKET_POLL_MS);
+    return () => clearInterval(timer);
+  }, [reload, active, short]);
   /* Every read's price goes to the shared store, so every screen showing this coin agrees. */
   useEffect(() => {
-    if (readMarket !== null) noteMarket(facts.address, readMarket, Date.now());
-  }, [readMarket, facts.address]);
+    if (filled !== null) noteMarket(facts.address, filled, Date.now());
+  }, [filled, facts.address]);
   /* ★ Every trade as it lands, laid over the last read (live-market.ts): the chart's last candle and the Trades list move with each fill. */
-  const market = useLiveMarket(facts.address, readMarket, tf, active);
+  const market = useLiveMarket(facts.address, filled, tf, active);
+
   /* The links, day numbers, holders, creator and posts: read once when the page opens. */
   const [aboutLoad] = useLoad(`about:${facts.coinId}`, (signal) => fetchCoinAbout(facts.coinId, signal), 'phone');
   const about: CoinAbout | null = aboutLoad.state === 'ready' ? aboutLoad.value : null;
-  const minUsd = ageMs !== null && ageMs < 48 * 60 * 60 * 1000 ? 250 : 1000;
-  const [thesesLoad] = useLoad(`theses:${facts.coinId}:${minUsd}`, (signal) => fetchCoinTheses(facts.coinId, signal, minUsd), 'memory');
+  /* The $1,000 holding floor is the read service's, the same for every coin whatever its age (theses.ts). */
+  const [thesesLoad] = useLoad(`theses:${facts.coinId}`, (signal) => fetchCoinTheses(facts.coinId, signal), 'memory');
   const theses: CoinTheses | null = thesesLoad.state === 'ready' ? thesesLoad.value : null;
   /* What happened to launches that opened like this one (LaunchOdds.tsx): read once when the page opens, like the about read.
      ★ Owner only (the owner 2026-10-31): the odds line and the Info card are still being proven, so
@@ -234,7 +303,7 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
 
       {venue === 'curve' && progress !== null ? <CurveProgress pct={progress} /> : null}
 
-      <CoinChart market={market} state={loaded.state} view={view} onView={setView} ageMs={ageMs} notified={about?.notified ?? null} price={facts.price} change24h={facts.change24h} cap={capWaiting ? 'loading' : cap} liquidity={liquidity} theses={theses} />
+      <CoinChart market={market} state={chartState} view={view} onView={setView} ageMs={ageMs} allStep={allStep} notified={about?.notified ?? null} price={facts.price} change24h={facts.change24h} cap={capWaiting ? 'loading' : cap} liquidity={liquidity} theses={theses} />
 
       {viral !== null && about !== null ? <ViralPost posts={about.posts} launchedAt={launchedAt} /> : null}
 
@@ -256,7 +325,7 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
       </div>
 
       <div className={styles['panel']}>
-        {panel === 'trades' ? <TradesPanel ticker={ticker} trades={read?.trades != null && read.trades.length > 0 ? read.trades : null} note={tradesNote(loaded.state, market)} account={account} now={now} filter={tape} coinAddress={facts.address} theses={theses} /> : null}
+        {panel === 'trades' ? <TradesPanel ticker={ticker} trades={read?.trades != null && read.trades.length > 0 ? read.trades : null} note={tradesNote(tradesState, market)} account={account} now={now} filter={tape} coinAddress={facts.address} theses={theses} /> : null}
         {panel === 'comments' ? <Comments subject={`coin:${facts.coinId}`} holdersOf={named.ticker !== null ? tickerText(named.ticker) : 'this coin'} about={ticker} /> : null}
         {panel === 'info' ? <InfoPanel facts={facts} market={market} about={about} odds={odds} tradable={facts.tradable} now={now} insidor={insidor} pair={pair} /> : null}
       </div>

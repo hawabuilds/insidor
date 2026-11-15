@@ -17,8 +17,15 @@
  *   3. If the curve read fails, or there is no chain access, nobody is asked: every coin is
  *      `null`, written as not tradable with nobody named. An aggregator answer that is not
  *      "a route" or "no route" (a rate limit, a timeout) is waited out once (`retryAfterMs`) and
- *      the same coin asked again; a second failure stops the probing for this pass, so a
- *      struggling quote service is not asked forty more times.
+ *      the same coin asked again; a second failure leaves that coin unasked (its kept route, if
+ *      any) and the pass moves on. Only `stopAfterRefusals` coins refused in a row stop the
+ *      probing for this pass, so a struggling quote service is not asked forty more times.
+ *
+ * ★ ONE REFUSED COIN DOES NOT SILENCE THE PASS (2026-11-14). The first refusal used to stop all
+ * asking. Every full pass for two days had exactly one refusal, and on the 14th it fell on the
+ * pass's first coin: the pass asked one coin, wrote ~100 graduated coins "nobody asked", their
+ * kept routes ran out an hour later, and the Tape (which shows only tradable coins) was down to
+ * poorcat. The aggregator's refusal is returned (`refusal`) so the pass's log line names it.
  *
  * ★ THE PROBES ARE SPACED (`probeGapMs`), NOT SENT BACK TO BACK. Sent back to back, the
  * aggregator answered five and refused the sixth on every pass (the project service's log on
@@ -56,6 +63,8 @@ export interface RouteOptions {
   readonly retryAfterMs?: number;
   /** How long a route the aggregator gave may stand in for a coin this pass cannot ask (`keptRoute`); absent, never. */
   readonly keepMs?: number;
+  /** This many coins refused in a row (each after its retry) stop the probing for the pass; absent, the first does. */
+  readonly stopAfterRefusals?: number;
 }
 
 export interface RouteCounts {
@@ -76,7 +85,7 @@ export async function routesFor(
   keyOf: (address: string) => string,
   ports: RoutePorts,
   opts: RouteOptions,
-): Promise<{ readonly routes: ReadonlyMap<string, TradeRoute | null>; readonly counts: RouteCounts }> {
+): Promise<{ readonly routes: ReadonlyMap<string, TradeRoute | null>; readonly counts: RouteCounts; readonly refusal: string | null }> {
   const routes = new Map<string, TradeRoute | null>();
   const counts: RouteCounts = { curve: 0, pool: 0, kept: 0, none: 0, unavailable: 0, notAsked: 0, probed: 0, reused: 0 };
   const settle = (address: string, route: TradeRoute | null): void => {
@@ -95,10 +104,19 @@ export async function routesFor(
   }
   if (states === null) {
     for (const a of addresses) settle(a, null);
-    return { routes, counts };
+    return { routes, counts, refusal: null };
   }
 
   let probing = true;
+  let refusedInARow = 0;
+  let refusal: string | null = null;
+  /* The aggregator's own words for its last refusal, kept for the log; the route rule never sees them. */
+  let said: string | null = null;
+  const ask = (address: string) => (): Promise<unknown> =>
+    ports.probe(address).catch((e: unknown) => {
+      said = e instanceof Error ? e.message : String(e);
+      throw e;
+    });
   const pause = async (ms: number | undefined): Promise<void> => {
     if (ports.pause !== undefined && ms !== undefined && ms > 0) await ports.pause(ms);
   };
@@ -124,20 +142,23 @@ export async function routesFor(
     }
     if (counts.probed > 0) await pause(opts.probeGapMs);
     counts.probed += 1;
-    let route = await routeAfter(state, () => ports.probe(address));
+    let route = await routeAfter(state, ask(address));
     if (route === 'unavailable') {
       /* Once more after a wait: a rate limit clears in seconds, and stopping at the first one left the pass's other coins unasked. */
       await pause(opts.retryAfterMs);
-      route = await routeAfter(state, () => ports.probe(address));
+      route = await routeAfter(state, ask(address));
     }
     if (route === 'unavailable') {
-      /* Written as nobody answering (or its earlier route, kept), and the probing stops for this pass. */
-      probing = false;
+      /* Written as nobody answering (or its earlier route, kept); enough refusals in a row stop the probing for this pass. */
+      refusal = said;
+      refusedInARow += 1;
+      if (refusedInARow >= (opts.stopAfterRefusals ?? 1)) probing = false;
       counts.unavailable += 1;
       routes.set(address, opts.keepMs === undefined ? null : keptRoute(last.get(keyOf(address)), opts.nowMs, opts.keepMs));
       continue;
     }
+    refusedInARow = 0;
     settle(address, route);
   }
-  return { routes, counts };
+  return { routes, counts, refusal };
 }

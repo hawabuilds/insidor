@@ -48,7 +48,7 @@ test('★ before the first read the pair is not claimed, and an unreported depth
 test('the pair is kept across timeframes: a loading read does not unknow it, a new read replaces it', () => {
   assert.equal(pairFrom(null, laura), laura);
   assert.equal(pairFrom({ kind: 'unavailable', timeframe: '1m' }, laura), laura);
-  assert.equal(pairFrom({ kind: 'read', timeframe: '1m', venue: 'pool', candles: [], chartFrom: null, trades: [], curveProgress: null, pair: null, coin: null }, laura), null);
+  assert.equal(pairFrom({ kind: 'read', timeframe: '1m', venue: 'pool', candles: [], chartFrom: null, trades: [], curveProgress: null, pair: null, coin: null, poolAddress: null }, laura), null);
 });
 
 test('the wire: the pair is read whole; a link that is not https is no link; an older reply has no pair', () => {

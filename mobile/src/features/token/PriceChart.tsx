@@ -33,6 +33,7 @@ import {
 import {
   CHART_WINDOW_BARS,
   TIMEFRAME_MS,
+  candleFromPoint,
   gapBreakMsForWindow,
   isHistoryPrepend,
   isLiveEdgeUpdate,
@@ -44,6 +45,7 @@ import {
   toLineData,
   toUtcSeconds,
   withCompressedBreaks,
+  withQuietPeriodsFilled,
   type ChartPoint,
   type ChartStyle,
 } from './chart-data.ts';
@@ -54,6 +56,9 @@ import styles from './token.module.css';
 const HEIGHT = 200;
 /** A candle's width in px on every view but All, which fits the whole life: thin, as pump.fun's, never stretched. */
 const BAR_PX = 7;
+/** How often, and how many times, a chart with candles looks for its canvas on screen before it gives up (CoinChart then waits out chart-report.ts's GIVE_UP_MS). */
+const DRAWN_TRY_MS = 500;
+const DRAWN_TRIES = 20;
 
 /** The trader picture drawn over the candle the thesis was posted at: a small profile picture with fomo's badge. */
 interface ChartThesis { readonly id: string; readonly at: number; readonly handle: string; readonly pictureUrl: string | null }
@@ -107,7 +112,7 @@ const candleOptions = (c: Colours) => ({
 
 type Series = ISeriesApi<'Area'> | ISeriesApi<'Candlestick'>;
 
-export function PriceChart({ points, rising, windowMs, wholeLife = false, scale = null, notified = null, onNotifiedTap, style, emptyLabel, onScrub, theses = [], onThesisTap }: {
+export function PriceChart({ points, rising, windowMs, wholeLife = false, scale = null, notified = null, onNotifiedTap, style, emptyLabel, onScrub, theses = [], onThesisTap, onDrawn }: {
   points: readonly ChartPoint[];
   /** All: the whole life is fitted, candles as thin as it takes. Otherwise candles keep BAR_PX and the newest sit at the right. */
   wholeLife?: boolean;
@@ -127,6 +132,8 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
   theses?: readonly ChartThesis[];
   /** A thesis bubble was tapped: show its card at the given viewport position. */
   onThesisTap?: (id: string, x: number, y: number, width: number) => void;
+  /** The first time candles are on a canvas with a size on screen, with how many: the chart truly drew (CoinChart reports it). */
+  onDrawn?: (candles: number) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -137,6 +144,9 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
   const fittedKeyRef = useRef('');
   const lastTapRef = useRef(0);
   const onScrubRef = useRef(onScrub);
+  const onDrawnRef = useRef(onDrawn);
+  onDrawnRef.current = onDrawn;
+  const drawnRef = useRef(false);
   const markRef = useRef<HTMLButtonElement>(null);
   const thesisRefs = useRef(new Map<string, HTMLButtonElement>());
   const wholeLifeRef = useRef(wholeLife);
@@ -149,10 +159,12 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
   const intraday = windowMs / CHART_WINDOW_BARS <= TIMEFRAME_MS['5m'];
 
   const data = useMemo(() => {
-    const times = points.map((p) => p.t);
+    /* Quiet periods drawn as flat candles at the last price (chart-data.ts withQuietPeriodsFilled). */
+    const filled = withQuietPeriodsFilled(points, windowMs / CHART_WINDOW_BARS);
+    const times = filled.map((p) => p.t);
     const gapMs = gapBreakMsForWindow(windowMs);
     const k = scale !== null && scale > 0 ? scale : 1;
-    const shown = k === 1 ? points : points.map((p) => ({ ...p, price: p.price * k, ...(p.open === undefined ? {} : { open: p.open * k }), ...(p.high === undefined ? {} : { high: p.high * k }), ...(p.low === undefined ? {} : { low: p.low * k }) }));
+    const shown = k === 1 ? filled : filled.map((p) => ({ ...p, price: p.price * k, ...(p.open === undefined ? {} : { open: p.open * k }), ...(p.high === undefined ? {} : { high: p.high * k }), ...(p.low === undefined ? {} : { low: p.low * k }) }));
     return style === 'candles' ? withCompressedBreaks(toCandleData(shown), times, gapMs) : withCompressedBreaks(toLineData(shown), times, gapMs);
   }, [points, style, windowMs, scale]);
 
@@ -280,7 +292,7 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
       }
       const x = ch.timeScale().timeToCoordinate(toUtcSeconds(at.t) as UTCTimestamp);
       /* Just above the candle's wick, as pump.fun's bubbles sit: the candle stays readable under it. */
-      const y = ser.priceToCoordinate((at.high ?? at.price) * k);
+      const y = ser.priceToCoordinate(candleFromPoint(at).high * k);
       if (x === null || y === null) { hide(); return; }
       /* ★ WHERE WE TOLD PEOPLE, AS PUMP.FUN'S TRADER BUBBLES (the owner, 2026-10-27: "when we notified
          users of the coin"): our logo in a ringed circle just above the candle of our first push —
@@ -308,7 +320,7 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
         const pt = pts.find((p) => p.t === bucketT);
         if (pt === undefined) continue;
         const bx = ch.timeScale().timeToCoordinate(toUtcSeconds(bucketT) as UTCTimestamp);
-        const by = ser.priceToCoordinate((pt.high ?? pt.price) * k);
+        const by = ser.priceToCoordinate(candleFromPoint(pt).high * k);
         if (bx === null || by === null) continue;
         const pad = (THESIS_TAP_PX - THESIS_PX) / 2;
         const shown = list.slice(0, STACK_MAX);
@@ -341,7 +353,9 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
     const liveEdge = !changed && !newView && isLiveEdgeUpdate(prev, points);
     const prepend = !changed && !newView && isHistoryPrepend(prev, points);
     const visible = prepend ? chart.timeScale().getVisibleLogicalRange() : null;
-    const fitNow = shouldAutoFit({ hasFitted: fittedKeyRef.current === key, liveEdge, prepend, identityChanged: fittedKeyRef.current !== '' && fittedKeyRef.current !== key });
+    /* For the whole-life view, prepend means more history just loaded: refit so the full life is shown.
+       For other views the user may have panned left, so the visible window is preserved. */
+    const fitNow = shouldAutoFit({ hasFitted: fittedKeyRef.current === key, liveEdge, prepend: !wholeLifeRef.current && prepend, identityChanged: fittedKeyRef.current !== '' && fittedKeyRef.current !== key });
     const last = data[data.length - 1];
     if (liveEdge && last !== undefined && !isWhitespace(last)) {
       series.update(last as never);
@@ -358,6 +372,29 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
       fit();
     }
     placeMarkRef.current();
+    /* Drawn means seen, not fed: a canvas in the host that takes up room on the screen. Its own
+       width is no proof (an unsized or hidden canvas still says 300 by 150), so the box it fills is
+       read, and read again for a few seconds while the page lays out. */
+    if (!drawnRef.current && points.length >= 1) {
+      const host = hostRef.current;
+      const count = points.length;
+      let tries = 0;
+      let timer = 0;
+      const look = () => {
+        if (drawnRef.current) return;
+        const box = host?.querySelector('canvas')?.getBoundingClientRect();
+        if (box !== undefined && box.width > 0 && box.height > 0) {
+          drawnRef.current = true;
+          onDrawnRef.current?.(count);
+        } else if ((tries += 1) < DRAWN_TRIES) timer = window.setTimeout(look, DRAWN_TRY_MS);
+      };
+      const frame = requestAnimationFrame(look);
+      return () => {
+        cancelAnimationFrame(frame);
+        window.clearTimeout(timer);
+      };
+    }
+    return undefined;
   }, [data, fit, points, rising, style, windowMs, scale, notified, theses]);
 
   const reset = useCallback(() => {
@@ -416,7 +453,7 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
           <span className={styles['thesisBadge']} aria-hidden="true" />
         </button>
       ))}
-      {points.length < 2 ? <div className={styles['chartEmpty']}>{emptyLabel}</div> : null}
+      {points.length < 1 ? <div className={styles['chartEmpty']}>{emptyLabel}</div> : null}
     </div>
   );
 }

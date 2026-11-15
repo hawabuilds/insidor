@@ -21,8 +21,9 @@
  * and Buy, a top coin said as "Top coin, not checked" with Buy, or "No coin yet" with Create — and,
  * left of Create, "See N coins" when coins were made after its oldest post (the server's
  * `coinsMade`, the count its page's Choose coin lists), which opens the page on that pop-up. Buy
- * opens the existing Buy pop-up. A coin with Buy keeps its logo, name and Buy, and gets the same "See N
- * coins" left of Buy when more than one coin was made.
+ * opens the existing Buy pop-up. A top coin, not checked, keeps its logo, name and Buy, and gets the
+ * same "See N coins" left of Buy when more than one coin was made; a checked coin is the narrative's
+ * pick and is shown alone, with no "See N coins" (the owner, 2026-11-11).
  *
  * ★ FACTS ONLY. The order is the server's; the number behind it is never sent. A card shows only
  * what a reader can check: views, views gained, views a minute, posts, age.
@@ -38,10 +39,18 @@ import { BOARD_VIEW, fetchAllNarratives, type NarrativeListSort, type Narratives
 import type { Measured } from '../../shared/format/measure.ts';
 import { formatUsd } from '../../shared/format/number.ts';
 import { tickerText } from '../../shared/format/ticker.ts';
-import { useNow } from '../../shared/hooks.ts';
+import { useNow, useWatchlist } from '../../shared/hooks.ts';
+import { sharePage } from '../../shared/share-link.ts';
+import { watchlist } from '../../shared/watchlist.ts';
+import { useToast } from '../../shared/ui/ComingSoon.tsx';
+import { ShareIcon, StarIcon } from '../../shared/ui/icons.tsx';
+import rowStyles from '../../shared/ui/row.module.css';
+import starStyles from '../../shared/ui/watch-star.module.css';
 import { fresh, kept } from '../../shared/kept-reads.ts';
 import { firstPageKey, readFirstPage } from './first-page.ts';
 import { useScreenActive } from '../../shared/screen-active.ts';
+import { PullIndicator } from '../alerts/Parts.tsx';
+import { pullStyle, usePullToRefresh } from '../alerts/pull.ts';
 import { useCoinCap } from '../../shared/useCoinCap.ts';
 import { boardNotice } from '../../shared/notice.ts';
 import { hrefFor } from '../../shared/route.ts';
@@ -51,12 +60,13 @@ import { Thumb } from '../../shared/ui/Thumb.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
 import { NO_RISERS, SORTS, SPANS, gainedLine, speedLine, type ViewedSpan } from '../feed/feed-sort.ts';
 import feedStyles from '../feed/feed.module.css';
-import { LIVE_FEED } from '../feed/live-feed.ts';
 import { storyCoinState, type CoinFace } from '../narrative/story-coin.ts';
+import { sheetCoinRoute } from '../token/coin-opening.ts';
 import { BuyOpen, SheetToast, type SheetNote } from '../post-sheet/index.ts';
-import { NO_COIN_PILL, SITES, cardLine, seeCoinsText, gainedIn, hourGainText, listOf, loadChoice, realNarratives, saveChoice, speedsOf, viewsText, viralLine, type Choice } from './narrative-order.ts';
+import { SITES, cardLine, seeCoinsText, gainedIn, hourGainText, listOf, loadChoice, realNarratives, saveChoice, speedsOf, viewsText, viralLine, type Choice } from './narrative-order.ts';
 import { WindowList } from '../../shared/ui/WindowList.tsx';
 import { WarCard } from './WorldWar.tsx';
+import { NarrativeRow } from './NarrativeRow.tsx';
 import { itemKey, withWarUmbrella, type ListItem } from './world-war.ts';
 import { useIsOwner } from '../owner/hooks.ts';
 import { NarrativeHideBar, NotANarrativeStrip, useHiddenNarratives } from '../owner/OwnerNarrative.tsx';
@@ -103,13 +113,15 @@ export function Narratives({ onCreate }: { onCreate: (story: Story) => void }) {
   const glide = useGlide(items?.map(itemKey).join(' ') ?? '');
   const places = useMemo(() => new Map((items ?? []).map((x, i) => [itemKey(x), i])), [items]);
   const open = (s: Story) => (window.location.hash = hrefFor({ screen: 'story', storyId: s.id }));
+  /* Pull to refresh, as on For You: the first page is read again (the pages under it start over),
+     and the spinner stops when it is back. Only the list moves; the rows above stay still. */
+  const { pull, refreshing } = usePullToRefresh(list.refresh, useScreenActive());
 
   return (
     <section className={styles['screen']}>
       <ScreenHeader as="header" gutter className={styles['header']}>
+        {/* No "Live" beside the title (the owner, 2026-11-11): the list keeps itself current either way. */}
         <ScreenTitle>Narratives</ScreenTitle>
-        {/* Said only when the list really is kept current (VITE_LIVE_FEED). */}
-        {LIVE_FEED ? <span className={styles['live']}>Live</span> : null}
         <NotificationBell />
       </ScreenHeader>
       {/* The coins of the posts we found that are trading now (shared/ui/RunningCoins.tsx). */}
@@ -130,9 +142,6 @@ export function Narratives({ onCreate }: { onCreate: (story: Story) => void }) {
               {p.label}
             </button>
           ))}
-          <button type="button" className={`${feedStyles['quickPill']} ${choice.noCoin ? feedStyles['quickOn'] : ''}`} aria-pressed={choice.noCoin} onClick={() => setChoice({ ...choice, noCoin: !choice.noCoin })}>
-            {NO_COIN_PILL}
-          </button>
         </div>
         {choice.sort === 'most_viewed' ? (
           <div className={feedStyles['windows']} role="group" aria-label="Window">
@@ -145,6 +154,10 @@ export function Narratives({ onCreate }: { onCreate: (story: Story) => void }) {
         ) : null}
       </div>
 
+      {/* ★ Everything above stays still on a pull; only what is below the All / X / TikTok row
+          follows it, with the spinner in the gap above the first card (alerts/pull.ts). */}
+      <PullIndicator pull={pull} refreshing={refreshing} />
+      <div style={pullStyle(pull)}>
       <Notice notice={list.provenance === null ? null : boardNotice(list.provenance)} />
 
       {list.state === 'loading' && rows === null ? <p className={styles['empty']}>Loading.</p> : null}
@@ -181,6 +194,7 @@ export function Narratives({ onCreate }: { onCreate: (story: Story) => void }) {
         ) : null}
       </div>
       {list.next !== null ? <More onMore={list.more} busy={list.state === 'loading'} failed={list.state === 'failed'} /> : null}
+      </div>
       {buying !== null ? <BuyOpen mint={buying.address} ticker={buying.ticker ?? buying.name ?? ''} onClose={() => setBuying(null)} onNote={setNote} /> : null}
       <SheetToast note={note} onDone={() => setNote(null)} />
       {owner ? <NarrativeHideBar /> : null}
@@ -202,7 +216,7 @@ function keptFirst(key: string, sort: NarrativeListSort, on: 'x' | 'tiktok' | nu
   return k === undefined ? null : { key, rows: realNarratives(k.value.stories), next: k.value.next, pages: 1, provenance: k.value.provenance };
 }
 
-function useList(sort: NarrativeListSort, on: 'x' | 'tiktok' | null, noCoin: boolean): { readonly rows: readonly Story[] | null; readonly next: number | null; readonly provenance: NarrativesPage['provenance'] | null; readonly state: 'loading' | 'ready' | 'failed'; readonly more: () => void } {
+function useList(sort: NarrativeListSort, on: 'x' | 'tiktok' | null, noCoin: boolean): { readonly rows: readonly Story[] | null; readonly next: number | null; readonly provenance: NarrativesPage['provenance'] | null; readonly state: 'loading' | 'ready' | 'failed'; readonly more: () => void; readonly refresh: () => Promise<void> } {
   const key = `${sort}:${on ?? 'all'}:${noCoin ? 'no-coin' : 'any'}`;
   /* The list as this phone last read it, at once; the first page is read again under it. */
   const [got, setGot] = useState<Got | null>(() => keptFirst(key, sort, on, noCoin));
@@ -210,13 +224,14 @@ function useList(sort: NarrativeListSort, on: 'x' | 'tiktok' | null, noCoin: boo
   const asking = useRef<string | null>(null);
   const current = useRef(key);
   current.current = key;
-  const load = (offset: number, prev: readonly Story[], pages: number, quiet = false, standIn = false) => {
+  /* Resolves when the read is back either way (pull to refresh waits on it); a read already on its way is not asked twice. */
+  const load = (offset: number, prev: readonly Story[], pages: number, quiet = false, standIn = false): Promise<void> => {
     const ask = `${key}:${offset}:${pages}`;
-    if (asking.current === ask) return;
+    if (asking.current === ask) return Promise.resolve();
     asking.current = ask;
     if (!quiet) setState('loading');
     /* The first page goes through the kept reads, so a read ahead (shared/prefetch.ts) is shared, and the answer is kept for next time. */
-    (offset === 0 ? fresh(firstPageKey(sort, on, noCoin), readFirstPage(sort, on, noCoin), true) : fetchAllNarratives(BOARD_VIEW, sort, offset, on, noCoin)).then(
+    return (offset === 0 ? fresh(firstPageKey(sort, on, noCoin), readFirstPage(sort, on, noCoin), true) : fetchAllNarratives(BOARD_VIEW, sort, offset, on, noCoin)).then(
       (page) => {
         asking.current = null;
         if (current.current !== key) return;
@@ -242,7 +257,7 @@ function useList(sort: NarrativeListSort, on: 'x' | 'tiktok' | null, noCoin: boo
     const was = keptFirst(key, sort, on, noCoin);
     setGot(was);
     if (was !== null) setState('ready');
-    load(0, [], 0, was !== null, was !== null);
+    void load(0, [], 0, was !== null, was !== null);
     // `load` is a fresh closure every render; the sort, site and coin pill (all in `key`) decide a fresh list.
   }, [key]);
   const mine = got !== null && got.key === key ? got : null;
@@ -251,13 +266,13 @@ function useList(sort: NarrativeListSort, on: 'x' | 'tiktok' | null, noCoin: boo
   const active = useScreenActive();
   const wasActive = useRef(active);
   useEffect(() => {
-    if (active && !wasActive.current && firstOnly) load(0, [], 0, true);
+    if (active && !wasActive.current && firstOnly) void load(0, [], 0, true);
     wasActive.current = active;
   }, [active]);
   useEffect(() => {
     if (!firstOnly || !active) return;
     const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') load(0, [], 0, true);
+      if (document.visibilityState === 'visible') void load(0, [], 0, true);
     }, REFRESH_MS);
     return () => window.clearInterval(id);
   }, [key, firstOnly, active]);
@@ -267,8 +282,10 @@ function useList(sort: NarrativeListSort, on: 'x' | 'tiktok' | null, noCoin: boo
     provenance: mine?.provenance ?? null,
     state,
     more: () => {
-      if (mine !== null && mine.next !== null) load(mine.next, mine.rows, mine.pages);
+      if (mine !== null && mine.next !== null) void load(mine.next, mine.rows, mine.pages);
     },
+    /* Pull to refresh: the first page again, quietly over the list on screen, which it then replaces. */
+    refresh: () => load(0, [], 0, true),
   };
 }
 
@@ -323,6 +340,8 @@ function useGlide(key: string): (id: string) => (el: HTMLDivElement | null) => v
  */
 export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, extra = null }: { story: Story; place: number | null; view?: { readonly sort: Choice['sort']; readonly span: ViewedSpan }; hours?: number; now: number; line?: readonly string[]; onOpen: () => void; onBuy: (c: CoinFace) => void; onCreate: () => void; extra?: ReactNode }) {
   const coin = storyCoinState(story);
+  /* The swipeable row on the tab's own lists (`view` set) when the list sent its posts; Home's Watchlist keeps its card. */
+  const withRow = view !== undefined && story.rowPosts.length > 0;
   const seeCoins = seeCoinsText(story.coinsMade);
   const right = view === undefined ? hourGainText(story) : viewsText(story);
   const gained = view?.sort === 'most_viewed' ? gainedIn(story, view.span) : null;
@@ -333,14 +352,20 @@ export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, e
   const hourGain = view?.sort === 'trending' && speeds === null ? hourGainText(story) : null;
   const gainLine = view !== undefined && gained !== null ? gainedLine(gained, view.span) : hourGain !== null && hourGain !== '+0' && !hourGain.startsWith('-') ? { text: `${hourGain} last hour`, up: true } : null;
   return (
-    <article className={styles['card']} role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => {
-      if (e.key === 'Enter') onOpen();
-    }}>
+    /* ★ WITH THE ROW, THE CARD ITSELF OPENS NOTHING (the owner, 2026-11-11: "get rid of narratives pop
+       up", for the tab only): it is read and scrolled where it is, and a narrative with more posts than
+       its row shows ends the row with "See all N posts", which opens the page. Without a row (Home's
+       Watchlist, an older server) a tap opens the page as before. */
+    <article
+      className={withRow ? styles['cardStill'] : styles['card']}
+      {...(withRow ? {} : { role: 'button', tabIndex: 0, onClick: onOpen, onKeyDown: (e: { key: string }) => { if (e.key === 'Enter') onOpen(); } })}
+    >
       <div className={styles['top']}>
         {place !== null ? <span className={styles['place']}>{place}</span> : null}
-        <Thumb url={story.thumbUrl} file={story.thumbFile} size={64} radius={16} hideEmpty />
+        {/* With the row (the tab's lists), its posts are the pictures; without one, the narrative's picture as before. */}
+        {withRow ? null : <Thumb url={story.thumbUrl} file={story.thumbFile} size={64} radius={16} hideEmpty />}
         <div className={styles['text']}>
-          <b className={styles['title']}>{story.title}</b>
+          <b className={withRow ? styles['titleWrap'] : styles['title']}>{story.title}</b>
           <span className={styles['sub']}>
             {(line ?? cardLine(story, now)).map((w) => <span key={w}>{w}</span>)}
           </span>
@@ -356,30 +381,48 @@ export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, e
           {gainLine !== null ? <span className={gainLine.up ? styles['up'] : ''}>{gainLine.text}</span> : null}
         </div>
       </div>
+      {withRow ? <NarrativeRow story={story} now={now} onSeeAll={onOpen} /> : null}
       <div className={styles['coin']}>
         {coin.kind === 'checked' || coin.kind === 'top' ? (
           <>
-            <CoinLogo small address={coin.coin.address} ticker={coin.coin.ticker ?? coin.coin.name} imageUrl={coin.coin.imageUrl} size={28} />
-            <b className={styles['ticker']}>{tickerText(coin.coin.ticker ?? coin.coin.name ?? coin.coin.address.slice(0, 4))}</b>
-            <span className={styles['coinSub']}>
-              {coin.kind === 'top' ? 'Top coin, not checked' : <CardCap coin={coin.coin} story={story} />}
-            </span>
+            {/* The coin's logo and ticker open its chart (the owner, 2026-11-11), by the narrative
+                screen's own rule: a checked coin opens with this narrative around it, a top coin by
+                its own id, marked not proven. */}
+            <button type="button" className={styles['coinOpen']} aria-label={`Open ${tickerText(coin.coin.ticker ?? coin.coin.name ?? coin.coin.address.slice(0, 4))} chart`} onClick={(e) => {
+              e.stopPropagation();
+              const c = coin.coin;
+              window.location.hash = hrefFor(sheetCoinRoute(c.sheet ?? { coinId: `solana:${c.address}`, proven: coin.kind === 'checked' }, story.id));
+            }}>
+              <CoinLogo small address={coin.coin.address} ticker={coin.coin.ticker ?? coin.coin.name} imageUrl={coin.coin.imageUrl} size={28} />
+              {/* The ticker over its cap, as on a For You card: the ticker is always shown whole. */}
+              <span className={styles['coinText']}>
+                <b className={styles['ticker']}>{tickerText(coin.coin.ticker ?? coin.coin.name ?? coin.coin.address.slice(0, 4))}</b>
+                <span className={styles['coinSub']}>
+                  {coin.kind === 'top' ? 'Top coin, not checked' : <CardCap coin={coin.coin} story={story} />}
+                </span>
+              </span>
+            </button>
+            <span className={styles['coinActions']}>
             {/* More than one coin made after its oldest post (the owner, 2026-10-28): "See N coins" left of Buy,
-                as it sits left of Create; the coin, its name and Buy stay as they are. */}
-            {seeCoins !== null && (story.coinsMade ?? 0) > 1 ? (
+                as it sits left of Create; the coin, its name and Buy stay as they are. Only while the coin
+                is not picked (the owner, 2026-11-11): a narrative whose coin is checked shows that coin alone. */}
+            {coin.kind !== 'checked' && seeCoins !== null && (story.coinsMade ?? 0) > 1 ? (
               <button type="button" className={styles['seeCoins']} onClick={(e) => {
                 e.stopPropagation();
                 window.location.hash = hrefFor({ screen: 'story', storyId: story.id, coins: true });
               }}>{seeCoins}</button>
             ) : null}
+            {view !== undefined ? <CardIcons storyId={story.id} /> : null}
             <button type="button" className={styles['buy']} onClick={(e) => {
               e.stopPropagation();
               onBuy(coin.coin);
             }}>Buy</button>
+            </span>
           </>
         ) : coin.kind === 'none' ? (
           <>
             <span className={styles['coinNone']}>No coin yet</span>
+            <span className={styles['coinActions']}>
             {/* The coins made after its oldest post, as its page's Choose coin lists them (the owner, 2026-10-24). */}
             {seeCoins !== null ? (
               <button type="button" className={styles['seeCoins']} onClick={(e) => {
@@ -387,17 +430,54 @@ export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, e
                 window.location.hash = hrefFor({ screen: 'story', storyId: story.id, coins: true });
               }}>{seeCoins}</button>
             ) : null}
+            {view !== undefined ? <CardIcons storyId={story.id} /> : null}
             <button type="button" className={styles['create']} onClick={(e) => {
               e.stopPropagation();
               onCreate();
             }}>Create</button>
+            </span>
           </>
         ) : (
-          <span className={styles['coinNone']}>{coin.line}</span>
+          <>
+            <span className={styles['coinNone']}>{coin.line}</span>
+            {view !== undefined ? <span className={styles['coinActions']}><CardIcons storyId={story.id} /></span> : null}
+          </>
         )}
       </div>
       {extra}
     </article>
+  );
+}
+
+/**
+ * Share and the Watch star on a Narratives tab card, as For You's card draws them (the owner,
+ * 2026-11-11: "be consistent with the For You page"): plain icons with no box, left of Buy or Create,
+ * so Buy stays the only solid shape. Share sends the narrative's page; the star adds the narrative to
+ * the Watchlist, as the narrative screen's star does. Home's Watchlist cards draw neither: they are
+ * that list already.
+ */
+function CardIcons({ storyId }: { storyId: string }) {
+  const starred = useWatchlist().includes(storyId);
+  const toast = useToast();
+  return (
+    <>
+      <button type="button" className={rowStyles['iconButton']} aria-label="Share this narrative" onClick={(e) => {
+        e.stopPropagation();
+        void sharePage({ screen: 'story', storyId }, 'A narrative on Insidor').then((o) => {
+          if (o === 'copied') toast('Link copied');
+          else if (o === 'failed') toast("Couldn't share the link");
+        });
+      }}>
+        <ShareIcon size={18} />
+      </button>
+      <button type="button" className={`${starStyles['star']} ${starStyles['bare']} ${starred ? starStyles['on'] : ''}`} aria-pressed={starred} aria-label={starred ? 'Stop watching this narrative' : 'Watch this narrative'} onClick={(e) => {
+        e.stopPropagation();
+        watchlist.toggle(storyId);
+        toast(starred ? 'Removed from your Watchlist' : 'Added to your Watchlist');
+      }}>
+        <StarIcon size={18} filled={starred} />
+      </button>
+    </>
   );
 }
 

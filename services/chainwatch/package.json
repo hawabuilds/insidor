@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@insidor/contracts": "workspace:*",
+    "@insidor/market-dexscreener": "workspace:*",
     "@insidor/market-geckoterminal": "workspace:*",
     "@insidor/storage-supabase": "workspace:*",
     "@insidor/store": "workspace:*",

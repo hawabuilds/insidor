@@ -62,6 +62,8 @@ export interface MarketDeps {
   readonly market: Pick<MarketData, 'coin'> & Partial<Pick<MarketData, 'pool'>>;
   /** Where an older coin's chart is read when ours does not cover it; absent: `market`. */
   readonly olderCoins?: Pick<MarketData, 'coin'>;
+  /** Read a vendor-charted coin's other views behind the one asked for (`readAhead`); the service turns it on. */
+  readonly readAhead?: boolean;
   /**
    * chainwatch's latest trades of a coin (own-market.ts). Set, the chart and trades come from our own
    * data whenever it holds enough of the coin, and the market source is asked only otherwise; null or
@@ -78,7 +80,17 @@ export interface MarketDeps {
   readonly curveOfMint?: ((mint: string) => Promise<{ readonly address: string; readonly progress: number; readonly complete: boolean; readonly untouched: boolean } | null>) | null;
   /** True for an address a recent search returned (search.ts): openable without being in the universe. */
   readonly recent?: (address: string) => boolean;
+  /**
+   * A token's own picture, from its metadata on the chain; null when it has none. Asked only for the
+   * pool's other token when the pool's answer carried no picture of it (the owner, 2026-11-13: MSFTx
+   * showed a letter where its logo goes once the pool came from the pair source, which names no picture
+   * for the token on the other side).
+   */
+  readonly picture?: ((mint: string) => Promise<string | null>) | null;
 }
+
+/** How long a read waits for the other token's picture before answering without it; the next poll has it. */
+const PICTURE_WAIT_MS = 400;
 
 export interface MarketReply {
   readonly status: number;
@@ -143,6 +155,37 @@ export function coinOf(pool: Pool | null, mint: string): { ticker: string | null
 /** How long a coin our recording joined mid-life waits on the market source for its full history before ours answers. */
 const PARTIAL_WAIT_MS = 1_500;
 
+/**
+ * ★ EVERY INTERVAL READY BEFORE IT IS PRESSED (the owner, 2026-11-14: "every chart for every token
+ * should load instantly ... all the intervals"). A coin the market source charts costs one vendor read
+ * per view, so pressing 1m, 5m, 1h or 1D on it for the first time waited on the vendor, or found it
+ * refusing. When someone opens such a coin, the rail's other views are read behind the one asked for.
+ * As `background`, they go out only while half the minute is unspent, so a person opening a page is
+ * never held back by them. 15m and 4h (All for a young coin) are built from 5m and 1h (the adapter),
+ * so these four cover every view. Once per coin per `READ_AHEAD_EVERY_MS`: the page re-reads every few
+ * seconds, and each of those must not send four more.
+ */
+const READ_AHEAD_VIEWS: readonly Timeframe[] = ['1m', '5m', '1h', '1D'];
+const READ_AHEAD_EVERY_MS = 300_000;
+const READ_AHEAD_AFTER_MS = 500;
+export const readAheadAt = new Map<string, number>();
+
+function readAhead(source: Pick<MarketData, 'coin'>, mint: string, asked: Timeframe): void {
+  const now = Date.now();
+  const last = readAheadAt.get(mint);
+  if (last !== undefined && now - last < READ_AHEAD_EVERY_MS) return;
+  if (readAheadAt.size > 2_000) readAheadAt.clear();
+  readAheadAt.set(mint, now);
+  void (async () => {
+    /* After the read the person is waiting on has gone out, never ahead of it. */
+    await new Promise((resolve) => setTimeout(resolve, READ_AHEAD_AFTER_MS).unref());
+    for (const tf of READ_AHEAD_VIEWS) {
+      if (tf === asked) continue;
+      await source.coin(mint, tf, { background: true }).catch(() => undefined);
+    }
+  })();
+}
+
 async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): Promise<CoinMarket & { readonly chartFromMs?: number | null }> {
   const heldTrades = deps.heldTrades ?? null;
   let own: Awaited<ReturnType<typeof ownMarket>> = null;
@@ -154,7 +197,21 @@ async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): P
     }
   }
   const older = deps.olderCoins ?? deps.market;
-  if (own === null) return older.coin(mint, timeframe);
+  if (deps.readAhead === true && (own === null || own.fromMs !== null)) readAhead(older, mint, timeframe);
+  if (own === null) {
+    const source = await older.coin(mint, timeframe);
+    /* ★ THE MARKET SOURCE HAS NOTHING FOR THE COIN (a pool quoted in a token it does not price: DOOM in
+       AMC, 2026-11-14). "No trades yet" would be false for a coin trading hundreds of times a day: our
+       own recording answers instead, labelled where it starts (own-market.ts `anyQuote`). */
+    if (heldTrades !== null && (source.candles === null || source.candles.length === 0) && (source.trades === null || source.trades.length === 0)) {
+      const mine = await ownMarket(mint, timeframe, { db: deps.db, heldTrades, pool: async () => source.pool, now: Date.now }, { anyQuote: true }).catch(() => null);
+      if (mine !== null) return { pool: source.pool ?? mine.pool, candles: mine.candles, trades: mine.trades ?? source.trades, chartFromMs: mine.fromMs };
+      /* A listed pool (not a launchpad curve, where nothing traded yet can be true) that the source has
+         nothing for and we hold nothing for is unread, never "no trades yet": a pool exists because it traded. */
+      if (source.pool !== null && source.pool.dex !== 'pump-fun') return { pool: source.pool, candles: null, trades: null };
+    }
+    return source;
+  }
   /* ★ RECORDED MID-LIFE (an older coin): the market source's whole history if it answers within
      PARTIAL_WAIT_MS, else our own chart, labelled with where it starts (`fromMs`), and our latest trades. */
   if (own.fromMs !== null) {
@@ -168,7 +225,37 @@ async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): P
   return { pool: source?.pool ?? own.pool, candles: own.candles, trades: source?.trades ?? null };
 }
 
+/** A read slower than this is logged: the page's first draw waits on it. */
+const SLOW_READ_MS = 2_000;
+/** One line per coin per this long: a page polls every few seconds, and the first line says enough. */
+const NOTE_EVERY_MS = 60_000;
+const noted = new Map<string, number>();
+
+/**
+ * ★ A READ THAT LEFT THE PAGE WAITING OR EMPTY LEAVES A LINE (the owner, 2026-11-13: Ground "took a
+ * long while to load", and nothing in the log could say why). Which parts came back unread and how
+ * long the read took, so the next slow open is measured rather than guessed at.
+ */
+function noteRead(deps: MarketDeps, assetKey: string, timeframe: Timeframe, ms: number, parts: { readonly candles: boolean; readonly trades: boolean }): void {
+  if (ms < SLOW_READ_MS && parts.candles && parts.trades) return;
+  const now = Date.now();
+  if (now - (noted.get(assetKey) ?? 0) < NOTE_EVERY_MS) return;
+  noted.set(assetKey, now);
+  if (noted.size > 500) noted.delete(noted.keys().next().value ?? '');
+  deps.log.info('market read slow or partial', { asset: assetKey, tf: timeframe, ms, candles: parts.candles ? 'read' : 'unread', trades: parts.trades ? 'read' : 'unread' });
+}
+
+/** The pair with its other token's own picture filled in from the chain, when the pool's answer had none. */
+async function withPicture(pair: ReturnType<typeof pairOf>, deps: MarketDeps): Promise<ReturnType<typeof pairOf>> {
+  const token = pair.token;
+  if (token === null || token.imageUrl !== null || !deps.picture) return pair;
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), PICTURE_WAIT_MS).unref());
+  const imageUrl = await Promise.race([deps.picture(token.address).catch(() => null), timeout]);
+  return imageUrl === null ? pair : { ...pair, token: { ...token, imageUrl } };
+}
+
 export async function coinMarket(assetKey: string, rawTf: string | null, deps: MarketDeps): Promise<MarketReply | null> {
+  const started = Date.now();
   const timeframe = (TIMEFRAMES as readonly string[]).includes(rawTf ?? '') ? (rawTf as Timeframe) : rawTf === null ? '1m' : null;
   if (timeframe === null) return json(400, { error: 'bad request' });
   const rows = await deps.db.query(ASSET_SQL, [assetKey]);
@@ -213,6 +300,7 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
         progressWhy = 'not_read_yet';
       }
     }
+    noteRead(deps, assetKey, timeframe, Date.now() - started, { candles: market.candles !== null, trades: market.trades !== null });
     return json(200, {
       kind: 'read',
       timeframe,
@@ -232,11 +320,13 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
         maker: t.maker,
       })),
       curveProgress: onCurve ? measured(progress, progressWhy) : null,
-      pair: market.pool === null ? null : pairOf(market.pool, mint),
+      pair: market.pool === null ? null : await withPicture(pairOf(market.pool, mint), deps),
       coin: coinOf(market.pool, mint),
+      /* The chart's pool by address: what the phone asks the market source itself for when this read came back short (mobile market-direct.ts). */
+      poolAddress: market.pool?.address ?? null,
     });
   } catch (e) {
-    deps.log.error('market data unavailable', { asset: assetKey, err: e instanceof Error ? e.message : String(e) });
+    deps.log.error('market data unavailable', { asset: assetKey, ms: Date.now() - started, err: e instanceof Error ? e.message : String(e) });
     return json(200, { kind: 'unavailable', timeframe });
   }
 }

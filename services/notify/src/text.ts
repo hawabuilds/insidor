@@ -332,6 +332,15 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       const title = started !== null ? `${ticker(f)} launched from the post that started ${started}` : `${ticker(f)} launched for a post you may have seen`;
       return { title, body: `${post}.${mc === null ? '' : ` ${mc}.`}` };
     }
+    case 'coin_picked': {
+      /* Every pick (launch.ts queuePicks, opt-in): "$FALCON is the coin for @SpaceX's post" / '"Falcon 9 lands…". $48K MC.' */
+      const words = cutWords(f['excerpt'], EXCERPT_CHARS);
+      const who = s(f['author'], '');
+      const mc = cap(f);
+      const from = who === '' ? 'a post we found' : `${possessive(who)} post`;
+      const said = words !== null ? `"${words}".` : who === '' ? 'A post we found.' : `A post by ${who}.`;
+      return { title: `${ticker(f)} is the coin for ${from}`, body: `${said}${mc === null ? '' : ` ${mc}.`}` };
+    }
     case 'watched_first_coin': {
       /* "$FALCON is the first coin for a post you saved" / '"Falcon 9 lands…" (@SpaceX). $3K MC.' */
       const words = cutWords(f['excerpt'], EXCERPT_CHARS);
@@ -497,6 +506,16 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
         const usual = n(f['usual']);
         const hours = n(f['windowHours']) ?? 3;
         if (back) return { title: names ? 'Posts are named again' : 'Coins are matched to posts again', body: long === null ? 'Back to its usual output.' : `Back to its usual output after ${long}.` };
+        /* Names are judged per post For You took (health-bars.ts, 14 Nov); an older alert carries only counts. */
+        const rate = n(f['rate']);
+        const usualRate = n(f['usualRate']);
+        if (names && rate !== null && usualRate !== null) {
+          const posts = n(f['posts']);
+          return {
+            title: 'Posts are not being named',
+            body: `${rate} name guesses per post For You took in the last ${hours} hours${posts === null ? '' : ` (${recent ?? 'few'} for ${posts} ${posts === 1 ? 'post' : 'posts'})`}, against ${usualRate} usually. Coins are matched by name less, and alerts come later.`,
+          };
+        }
         return {
           title: names ? 'Posts are not being named' : 'Coins are not being matched to posts',
           body: `${recent ?? 'Few'} ${names ? 'name guesses' : 'coin matches'} in the last ${hours} hours, against ${usual ?? 'many more'} in the same hours the day before. ${names ? 'Coins are matched by name less, and alerts come later.' : 'Fewer coins reach posts, and alerts come later.'}`,
@@ -621,6 +640,16 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       return {
         title: 'Name guessing switched off',
         body: `You called ${wrong === null ? 'some' : wrong} of ${labelled === null ? 'the' : labelled} coins it found wrong or no coin${before === null ? '' : `, against ${share(before)} of shown coins the day before`}. Coins and Create are back to the judge's names.`,
+      };
+    }
+    case 'launch_intel': {
+      /* The nightly launch-intelligence summary (tools/launch-intel.ts), the owner's only: what was collected,
+         and what the copy-tests say a rule would have done. A number resting on too few cases says so. */
+      const pct = (v: unknown): string => (n(v) === null ? 'too few yet' : `${n(v)}%`);
+      const count = (v: unknown): string => (n(v) ?? 0).toLocaleString('en-US');
+      return {
+        title: `Launch data: ${count(f['launches'])} launches, ${count(f['smart'])} smart wallets, ${count(f['teams'])} teams`,
+        body: `Rug within an hour: ${pct(f['rugPct'])} of ${count(f['rugN'])}. Pushes about a coin that ran: ${pct(f['pushBefore'])}, ${pct(f['pushAfter'])} with a $13k early line (${count(f['pushN'])} pushes). Picks naming the biggest coin: ${pct(f['picksAsPicked'])} as picked, ${pct(f['picksWithRule'])} with the rug and smart-wallet rule (${count(f['picksN'])} posts). Nothing changed; yours to decide.`,
       };
     }
     case 'retune_summary': {

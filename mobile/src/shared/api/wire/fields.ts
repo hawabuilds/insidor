@@ -93,6 +93,8 @@ export const STORY_FIELDS = [
   'viewsGainedWeek',
   /* The Narratives card's "See N coins": coins made after its oldest post (services/read coins-made.ts). */
   'coinsMade',
+  /* The Narratives tab's swipeable row: the most viewed posts, each with its views (services/read narrative-rows.ts). */
+  'rowPosts',
 ] as const;
 
 /** A single post on the For You or Popular feed. See wire/rising.ts. */
@@ -123,6 +125,8 @@ export const RISING_POST_FIELDS = [
   'deletedAt',
   /* A huge account that just shared the post (services/project resurfaced.ts `sharedBy`). */
   'sharedBy',
+  /* The video the card plays in the feed (services/read card-video.ts). */
+  'video',
 ] as const;
 
 /** A huge account's share of a card's post (`RisingPost.sharedBy`). */

@@ -49,6 +49,7 @@ import { MS_PER_MINUTE } from '../math.ts';
 import { compactName } from '../match/post-coin.ts';
 import { isCommonWord, postWords, topicWords } from '../match/story-coin.ts';
 import { heldKind } from '../qualify/kinds.ts';
+import { oneFamily, subjectName } from './narrative-same.ts';
 import { postScoreReason } from '../qualify/post-score.ts';
 
 /* ── who counts ───────────────────────────────────────────────────────── */
@@ -111,6 +112,12 @@ export interface PostDetail {
   /** Fewer words than the story coins' `minWords` once hashtags, mentions and links are gone. */
   readonly thin: boolean;
   readonly hasPicture: boolean;
+  /**
+   * Its distinctive subject names (narrative-same.ts `subjectName`: generic kinds such as CAT, DOG,
+   * ELON out), and each one's own words, for the subject rule (`narrative.subject`).
+   */
+  readonly subjects: ReadonlySet<string>;
+  readonly subjectWords: readonly (readonly string[])[];
 }
 
 export function detailOf(post: NarrativePost, p: Policy): PostDetail {
@@ -120,11 +127,18 @@ export function detailOf(post: NarrativePost, p: Policy): PostDetail {
   const words = postWords(post.text);
   const names = new Set<string>();
   const nameWords: string[][] = [];
+  const subjects = new Set<string>();
+  const subjectWords: string[][] = [];
   for (const n of post.names) {
     const key = compactName(n);
     if (key.length >= bars.minNameChars && !genericKeys.has(key)) names.add(key);
     const w = postWords(n).filter((x) => x.length >= bars.minTopicChars && !isCommonWord(x, generic));
     if (w.length > 0) nameWords.push(w);
+    const subject = subjectName(n, p);
+    if (subject !== null) {
+      subjects.add(subject);
+      if (w.length > 0) subjectWords.push(w);
+    }
   }
   return {
     names,
@@ -133,6 +147,8 @@ export function detailOf(post: NarrativePost, p: Policy): PostDetail {
     said: new Set(words),
     thin: words.length < bars.minWords,
     hasPicture: post.hasPicture,
+    subjects,
+    subjectWords,
   };
 }
 
@@ -142,12 +158,35 @@ export const groupable = (d: PostDetail): boolean => !d.thin || d.hasPicture;
 export type SharedDetailKind = 'name' | 'picture' | 'topic';
 
 /**
+ * Whether two posts name the same subject: a distinctive name of one is the other's, or of one
+ * family with it ("jensen" in "jensenhuang", narrative-same.ts `oneFamily`), or one post's subject
+ * is said word for word in the other's text ("Liftoff of Starship!" beside a post named STARSHIP).
+ */
+export function sameSubjectNamed(a: PostDetail, b: PostDetail, familyMinChars: number): boolean {
+  for (const x of a.subjects) for (const y of b.subjects) if (oneFamily(x, y, familyMinChars)) return true;
+  const says = (names: readonly (readonly string[])[], said: ReadonlySet<string>) => names.some((ws) => ws.every((w) => said.has(w)));
+  return says(a.subjectWords, b.said) || says(b.subjectWords, a.said);
+}
+
+/**
  * The one detail two posts share besides their meaning, or null: the same name, the same picture
  * (the caller's picture check), a name one of them gives that the other says in plain words, or a
  * topic word both say. Hashtags are not words here, so two posts that share only hashtags share
  * nothing; a thin post (a picture and a few words) shares only a name or its picture.
+ *
+ * ★ THE SUBJECT RULE (`narrative.subject`, the owner, 2026-11-14: "posts grouped into the same
+ * narrative where they don't share the same exact character or meme"). With `p` given and the rule
+ * on, only two details make two posts one narrative: the same distinctive subject
+ * (`sameSubjectNamed`), or the same picture — the caller's picture check, made at
+ * `subject.pictureLikely` (near-identical, not two cats that look alike). A shared topic word, a
+ * shared generic name (CAT, KITTEN, ELON) and closeness of meaning never do: they are how "Cute Cat
+ * Photos" held a dozen different cats and the "don't ignore this cat" posts held a dog and a monkey.
  */
-export function sharedDetail(a: PostDetail, b: PostDetail, samePicture: boolean): SharedDetailKind | null {
+export function sharedDetail(a: PostDetail, b: PostDetail, samePicture: boolean, p?: Policy): SharedDetailKind | null {
+  if (p !== undefined && p.narrative.subject.on) {
+    if (samePicture && a.hasPicture && b.hasPicture) return 'picture';
+    return sameSubjectNamed(a, b, p.narrative.same.familyMinChars) ? 'name' : null;
+  }
   for (const n of a.names) if (b.names.has(n)) return 'name';
   if (samePicture && a.hasPicture && b.hasPicture) return 'picture';
   const says = (names: readonly (readonly string[])[], said: ReadonlySet<string>) => names.some((ws) => ws.every((w) => said.has(w)));
@@ -400,7 +439,7 @@ export function groupNarratives(input: GroupNarrativesInput, p: Policy): Grouped
     if (da === undefined || db === undefined) continue;
     if (Math.abs((atOf.get(pair.a) ?? 0) - (atOf.get(pair.b) ?? 0)) > n.maxGapMs) continue;
     if (input.calls.apart.has(pairKey(pair.a, pair.b))) continue;
-    const kind = sharedDetail(da, db, pair.samePicture);
+    const kind = sharedDetail(da, db, pair.samePicture, p);
     /* ★ A shared name links at `nameMeaning`; a shared topic word or picture only at `sameMeaning`. */
     if (kind === null || pair.meaning < (kind === 'name' ? n.nameMeaning : n.sameMeaning)) continue;
     links[kind] += 1;
@@ -529,12 +568,27 @@ export function groupNarratives(input: GroupNarrativesInput, p: Policy): Grouped
     }
     return k === 0 ? null : total / k;
   };
+  /* ★ THE SUBJECT RULE (`narrative.subject`): a group's main subject is the distinctive name most of
+     its named posts carry. Two parts join only when both have one and they are one family: an
+     average of many posts reads like the feed's own average, so closeness alone let a blob of
+     crypto chatter take every cat, hippo and pope that came near it. */
+  const strict = n.subject.on;
+  const mainSubject = (members: readonly string[]): string | null => {
+    const count = new Map<string, number>();
+    for (const m of members) for (const s of details.get(m)?.subjects ?? []) count.set(s, (count.get(s) ?? 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+  };
+  const sameMainSubject = (a: readonly string[], b: readonly string[]): boolean => {
+    const x = mainSubject(a);
+    const y = mainSubject(b);
+    return x !== null && y !== null && oneFamily(x, y, n.same.familyMinChars);
+  };
   if (vectors !== undefined) {
     for (;;) {
       const candidates = new Set<string>();
       for (const [x, row] of between) for (const y of row.keys()) if (x < y) candidates.add(`${x}|${y}`);
       const byName = new Map<string, Set<number>>();
-      for (const [g, group] of groups) for (const m of group.members) for (const name of details.get(m)?.names ?? []) {
+      for (const [g, group] of groups) for (const m of group.members) for (const name of (strict ? details.get(m)?.subjects : details.get(m)?.names) ?? []) {
         const set = byName.get(name) ?? new Set<number>();
         set.add(g);
         byName.set(name, set);
@@ -550,6 +604,8 @@ export function groupNarratives(input: GroupNarrativesInput, p: Policy): Grouped
         const gy = groups.get(y);
         if (gx === undefined || gy === undefined) continue;
         if (Math.max(gx.maxAt, gy.maxAt) - Math.min(gx.minAt, gy.minAt) > n.maxSpanMs) continue;
+        /* ★ Under the subject rule, two parts are one story only when their main subjects are one. */
+        if (strict && !sameMainSubject(gx.members, gy.members)) continue;
         /* The smaller part's posts, against the bigger part's average: an average of many posts drifts
            toward the feed's own average, so two big groups' averages look alike when their posts do not. */
         const [small, big] = gx.members.length <= gy.members.length ? [gx, y] : [gy, x];
@@ -758,8 +814,12 @@ export function narrativeShown(goodPosts: number, single: boolean, hidden: boole
 
 export interface NarrativeMemberCoin {
   readonly itemId: string;
-  /** The owner's own coin on the post ("This is the coin"), or the coin he confirmed for its story. */
-  readonly confirmed: { readonly address: string; readonly atMs: number } | null;
+  /**
+   * The owner's own coin on the post ("This is the coin"), or the coin he confirmed for its story.
+   * `owner` is true when he said it on this post himself, false when the post took it from a story
+   * like it (match/story-coin.ts); absent is read as his own.
+   */
+  readonly confirmed: { readonly address: string; readonly atMs: number; readonly owner?: boolean } | null;
   /** The coin the post's own evidence proves (it links the post, the same picture after it…). */
   readonly proven: string | null;
   /** The post's plausible coins by its name ("See N coins"), best first; null when not searched yet. */
@@ -785,14 +845,30 @@ export function narrativeCoin(
   members: readonly NarrativeMemberCoin[],
   call: NarrativeCoinCall | null,
   maxListed: number,
+  share?: Policy['narrative']['coin'],
 ): NarrativeCoin {
   const wrong = call?.wrong ?? new Map<string, number>();
   if (call?.right !== null && call?.right !== undefined && !wrong.has(call.right.address)) return { kind: 'confirmed', address: call.right.address };
-  const confirmed = members
-    .map((m) => m.confirmed)
-    .filter((c): c is { address: string; atMs: number } => c !== null && !wrong.has(c.address))
-    .sort((a, b) => b.atMs - a.atMs)[0];
-  if (confirmed !== undefined) return { kind: 'confirmed', address: confirmed.address };
+  /* ★ A POST'S CONFIRMED COIN IS THE NARRATIVE'S ONLY WHEN ENOUGH OF ITS POSTS CARRY IT (`share`,
+     policy.v242; the owner, 2026-11-14: "narratives where you are coin matching it with the wrong
+     token"). One kitten post's coin was the 2,000-post Jensen narrative's, one "Liftoff!" post from
+     October named Starship's, one Korean cat post a whole page of cats' — each a story coin on one
+     or a few posts of many. Now the coin most posts carry must be on `minShare` of the posts and,
+     unless the owner said it on one of them himself, on `minPosts`. Short of that it is not the
+     narrative's confirmed coin; the caller's next answer (the runner's pick, or none) stands. */
+  const backers = new Map<string, { count: number; owner: boolean; atMs: number }>();
+  for (const m of members) {
+    const c = m.confirmed;
+    if (c === null || wrong.has(c.address)) continue;
+    const have = backers.get(c.address) ?? { count: 0, owner: false, atMs: c.atMs };
+    backers.set(c.address, { count: have.count + 1, owner: have.owner || c.owner !== false, atMs: Math.max(have.atMs, c.atMs) });
+  }
+  const top = [...backers].sort((x, y) => (share === undefined ? y[1].atMs - x[1].atMs : 0) || y[1].count - x[1].count || y[1].atMs - x[1].atMs || x[0].localeCompare(y[0]))[0];
+  if (top !== undefined) {
+    const [address, b] = top;
+    const enough = share === undefined || (b.count >= share.minShare * members.length && (b.owner || b.count >= share.minPosts));
+    if (enough) return { kind: 'confirmed', address };
+  }
   const provenBy = new Map<string, number>();
   for (const m of members) if (m.proven !== null && !wrong.has(m.proven)) provenBy.set(m.proven, (provenBy.get(m.proven) ?? 0) + 1);
   if (provenBy.size > 0) {
@@ -815,6 +891,40 @@ export function narrativeCoin(
     return { kind: 'fitting', addresses };
   }
   return searched ? { kind: 'none' } : { kind: 'pending' };
+}
+
+/**
+ * ★ THE RUNNER'S PICK IS THE NARRATIVE'S COIN ONLY WHEN IT FITS THE NARRATIVE (policy.v243; the
+ * owner, 2026-11-14: "narratives where you are coin matching it with the wrong token"). The runner
+ * picks a narrative's coin from every candidate any of its posts has, so one post's tie can name the
+ * whole story's coin: Starship's page showed ELON, the Turkey and China meme war "Huang", a spelling
+ * joke GTA6. Its pick stands when either
+ *
+ *   carried   at least `coin.minShare` of the posts, and `coin.minPosts` of them, picked it themselves
+ *   named     the coin's own ticker or name is one of the narrative's subjects: the distinctive judge
+ *             name most of its posts carry (narrative-same.ts `subjectName`), or any other on `minShare`
+ *             of them — the same, one family with it, or one starting the other ("GTA" before "gta6")
+ *
+ * and is no coin otherwise — "we cannot tell" is a dash, never the higher guess. The owner's own call
+ * never comes here. `names` are the posts' judge names, each post's own list.
+ */
+export function pickFitsNarrative(input: { readonly names: readonly (readonly string[])[]; readonly coinNames: readonly (string | null)[]; readonly carrying: number }, p: Policy): boolean {
+  const share = p.narrative.coin;
+  const posts = input.names.length;
+  if (input.carrying >= share.minPosts && input.carrying >= share.minShare * posts) return true;
+  const count = new Map<string, number>();
+  for (const names of input.names) for (const key of new Set(names.map((n) => subjectName(n, p)).filter((k): k is string => k !== null))) count.set(key, (count.get(key) ?? 0) + 1);
+  const ranked = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  /* Its subjects: the top one, and any other carried by `minShare` of its posts (GTA6 beside JASON). */
+  const subjects = ranked.filter(([, c], i) => i === 0 || (c >= share.minShare * posts && c >= share.minPosts)).map(([k]) => k);
+  if (subjects.length === 0) return false;
+  const min = p.narrative.same.minNameChars;
+  return input.coinNames.some((raw) => {
+    if (raw === null) return false;
+    const k = compactName(raw);
+    if (k.length < min) return false;
+    return subjects.some((main) => oneFamily(k, main, p.narrative.same.familyMinChars) || main.startsWith(k) || k.startsWith(main));
+  });
 }
 
 /* ── views ────────────────────────────────────────────────────────────── */

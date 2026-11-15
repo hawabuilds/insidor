@@ -14,15 +14,26 @@
  * ★ ONLY OBSERVED ROWS. A seeded narrative is a fiction and a fixture coin is a fiction; a
  * surface that says "this exists" filters to what was observed, as the product rule says.
  *
- * ★ AN OUTAGE IS NOT AN EMPTY LIST. Both sources down is `{ kind: 'unavailable' }`, shown as a
- * dash with a reason. One source down is still a list, with that source named as missing.
+ * ★ AN OUTAGE IS NOT AN EMPTY LIST. Every source down is `{ kind: 'unavailable' }`, shown as a
+ * dash with a reason. One source down is still a list, with that source named as missing. Since
+ * 2026-11-13 main.ts gives one source, the keyless pair source: the market source's free minute is
+ * kept for token pages' charts, so with the pair source down a search says unavailable.
+ *
+ * ★ ONLY PUMP.FUN COINS THAT WENT THROUGH ITS CURVE (the owner, 2026-11-14): one still on the
+ * curve, or one that completed it and moved to its pool. Every other coin is left out: another
+ * launchpad's, and one created straight in a PumpSwap pool without the curve. The proof is the
+ * chain: the curve is the account pump.fun's program derives from the mint, so one owned by that
+ * program proves the coin launched there, and its `complete` flag says whether it graduated. A PumpSwap
+ * pool alone, or the mint's "pump" ending, is not proof and is not read. With the chain unreadable,
+ * our pump.fun launch index (0037) stands in, so an outage does not empty every list; a coin
+ * neither can place is left out, never guessed in.
  *
  * ★ A PICTURE IS THE COIN'S OWN, NEVER A SOURCE'S COPY. A market source hosts its copy under its
  * own name, and a vendor's name reaching the screen is a leak the app's decoder refuses. The
  * picture is the one in the coin's metadata: ours when chainwatch read it, else the chain's.
  *
  * What breaks if changed carelessly: the per-client limit and the one-minute cache are what keep
- * two free sources answering. A term reaches a source at most once a minute however many people
+ * the free sources answering. A term reaches a source at most once a minute however many people
  * type it, and one client cannot type faster than `perClient` a minute. A coin a search returned
  * may then be opened as a token page for `openableMs`; so may a coin a token page asked for by its
  * address that a market source lists (`open`, a held coin we never indexed), under its own limit;
@@ -169,6 +180,21 @@ select q.address, coalesce(a.symbol, n.ticker) as symbol, coalesce(a.name, n.nam
  where n.address is not null or a.address is not null
  limit 1`;
 
+/* The stand-in when the chain cannot be read (the header): of these addresses, the ones our pump.fun
+   launch feed indexed and no row of ours places on another venue. */
+export const PUMP_FUN_ORIGIN_SQL = `
+select n.address
+  from public.coin_name n
+ where n.address = any($1)
+   and not exists (select 1 from public.asset a
+                    where a.chain = 'solana' and a.address = n.address and a.venue_id <> 'solana:pumpfun')`;
+
+/** Where a coin's pump.fun curve stands: still trading on it, graduated off it, or no such curve. */
+export type CurvePlace = 'curve' | 'graduated' | 'no_curve';
+
+/** The most graduated coins remembered; a graduation is forever, so they are kept until this many. */
+const GRADUATED_KEPT = 50_000;
+
 export interface NamedSearch {
   readonly name: string;
   readonly source: CoinSearch;
@@ -191,6 +217,8 @@ export interface SearchDeps {
    * by its address alone (see `open`).
    */
   readonly lookup?: ((address: string) => Promise<CoinSearchHit | null>) | null;
+  /** Each mint's pump.fun curve, from the chain, many a call. Throws on an outage. Absent: the stand-in rule. */
+  readonly curvePlaces?: ((mints: readonly string[]) => Promise<ReadonlyMap<string, CurvePlace>>) | null;
   readonly now: () => number;
 }
 
@@ -359,6 +387,9 @@ export function createSearch(deps: SearchDeps) {
   const looked = new Map<string, { readonly at: number; readonly hit: CoinSearchHit | null }>();
   const opens: number[] = [];
   const opening = new Map<string, Promise<CoinSearchHit | null>>();
+  /* What the chain said of each curve: a graduation is kept for good, anything else for `keepMs`. */
+  const graduated = new Set<string>();
+  const notGraduated = new Map<string, { readonly at: number; readonly place: CurvePlace }>();
 
   /** True when this client may search now; records the search when it may. */
   function allow(client: string, now: number): boolean {
@@ -379,6 +410,38 @@ export function createSearch(deps: SearchDeps) {
     for (const [k, v] of named) if (now - v.at >= deps.policy.keepMs) named.delete(k);
     for (const [k, v] of lists) if (now - v.at >= deps.policy.keepMs) lists.delete(k);
     for (const [k, v] of looked) if (now - v.at >= deps.policy.keepMs) looked.delete(k);
+    for (const [k, v] of notGraduated) if (now - v.at >= deps.policy.keepMs) notGraduated.delete(k);
+    if (graduated.size > GRADUATED_KEPT) graduated.clear();
+  }
+
+  /**
+   * Of these hits, the coins that went through pump.fun's curve (the header), each with where it
+   * trades: 'curve' still on it, 'pool' graduated, null a pump.fun coin whose place is not known
+   * (only from the stand-in, for a coin no market lists). A coin absent from the map is left out.
+   */
+  async function pumpFunPlaces(hits: readonly CoinSearchHit[], listed: ReadonlySet<string>, now: number): Promise<ReadonlyMap<string, 'curve' | 'pool' | null>> {
+    if (hits.length === 0) return new Map();
+    if (deps.curvePlaces !== undefined && deps.curvePlaces !== null) {
+      const ask = hits.map((h) => h.address).filter((a) => !graduated.has(a) && !notGraduated.has(a));
+      try {
+        if (ask.length > 0) {
+          const places = await deps.curvePlaces(ask);
+          for (const a of ask) {
+            const place = places.get(a) ?? 'no_curve';
+            if (place === 'graduated') graduated.add(a);
+            else notGraduated.set(a, { at: now, place });
+          }
+        }
+        return new Map(hits.flatMap((h): [string, 'curve' | 'pool'][] => {
+          if (graduated.has(h.address)) return [[h.address, 'pool']];
+          return notGraduated.get(h.address)?.place === 'curve' ? [[h.address, 'curve']] : [];
+        }));
+      } catch (e) {
+        deps.log.info('curve places unavailable, search uses the launch index', { err: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    const indexed = new Set((await deps.db.query(PUMP_FUN_ORIGIN_SQL, [hits.map((h) => h.address)])).flatMap((r) => str(r['address']) ?? []));
+    return new Map(hits.flatMap((h): [string, 'curve' | 'pool' | null][] => (indexed.has(h.address) ? [[h.address, listed.has(h.address) ? h.venue : null]] : [])));
   }
 
   /** A coin a recent search returned, by address; null when none did. */
@@ -616,7 +679,11 @@ export function createSearch(deps: SearchDeps) {
       }
     }
     const listed = new Set(read.flatMap((r) => r.hits.map((h) => h.address)));
-    const merged = mergeHits([...read.map((r) => r.hits), ours]);
+    /* Only coins that went through pump.fun's curve (the header), each where the chain says it
+       trades, whatever a lagging listing still calls its venue. */
+    const all = mergeHits([...read.map((r) => r.hits), ours]);
+    const places = await pumpFunPlaces(all, listed, now);
+    const merged = all.filter((h) => places.has(h.address));
     const matched = new Map<string, { storyId: string | null; title: string }>(shownStories.flatMap((s) => s.settled.map((c) => [c.address, { storyId: s.storyId, title: s.title }] as const)));
     const ranked = [...merged].sort((a, b) => (b.marketCapUsd ?? -1) - (a.marketCapUsd ?? -1)).slice(0, p.coinsShown);
 
@@ -641,7 +708,7 @@ export function createSearch(deps: SearchDeps) {
     const curves = new Map<string, Measured>();
     if (deps.curveProgress !== null) {
       const reader = deps.curveProgress;
-      const toRead = ranked.filter((h) => h.venue === 'curve' && h.marketAddress !== null && listed.has(h.address)).slice(0, p.curvesRead);
+      const toRead = ranked.filter((h) => places.get(h.address) === 'curve' && h.venue === 'curve' && h.marketAddress !== null).slice(0, p.curvesRead);
       await Promise.all(toRead.map(async (h) => {
         try {
           curves.set(h.address, measured(await reader(h.marketAddress ?? ''), 'unreadable'));
@@ -687,9 +754,9 @@ export function createSearch(deps: SearchDeps) {
               imageUrl: h.imageUrl,
               marketCapUsd: measured(h.marketCapUsd, isListed ? 'not_reported' : 'no_market'),
               launchedAt: instant(h.createdAt, 'not_reported'),
-              /* A coin only we hold has no market anyone lists: where it trades is not known. */
-              venue: isListed ? h.venue : null,
-              curveProgress: isListed && h.venue === 'curve' ? (curves.get(h.address) ?? measured(null, deps.curveProgress === null ? 'not_reported' : 'not_read_yet')) : null,
+              /* Where the chain says it trades; unknown only for an unlisted coin read off the stand-in. */
+              venue: places.get(h.address) ?? null,
+              curveProgress: places.get(h.address) === 'curve' ? (curves.get(h.address) ?? measured(null, deps.curveProgress === null ? 'not_reported' : 'not_read_yet')) : null,
               matched: matched.get(h.address) ?? null,
             };
           }),

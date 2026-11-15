@@ -58,7 +58,7 @@ import { billingAlerts, SUPPLIER_NAMES } from './billing-alerts.ts';
 import { languageAlarm } from './language-alarm.ts';
 import { diskAlarm } from './disk-alarm.ts';
 import { judgeCostAlarm } from './judge-cost-alarm.ts';
-import { onOutOfCredit } from '@insidor/vendor-kit';
+import { onOutOfCredit, VendorUnavailable } from '@insidor/vendor-kit';
 import { EXAMPLES_RECHECK_MS, learnedJudge } from './learned-examples.ts';
 import type { CoinPostCheckPort, JudgePort } from '@insidor/contracts/ports/judge.ts';
 import { LEARN_ENDPOINT_PREFIX, type Meter } from '@insidor/contracts/ports/meter.ts';
@@ -135,6 +135,7 @@ import {
 
 import type { RunnerConfig } from './config.ts';
 import { storeArrivals } from './work/arrivals.ts';
+import { gatewayRest, isRateLimit } from './work/gateway-rest.ts';
 import { laneLedger, type LaneLedger } from './work/lane-ledger.ts';
 import { scorePosts, type ScoringResult } from './work/score-posts.ts';
 import { earlyJudge, type EarlyResult } from './work/early-judge.ts';
@@ -170,13 +171,14 @@ import { searchWordClock, searchWordsPass, type SearchWordResult } from './work/
 import { trendingFeedClock, trendingFeedPass, type TrendingFeedResult } from './work/trending-feed.ts';
 import { CREDIT_CHECK_MS, CREDIT_RATE_WINDOW_MS, creditWatch } from './open-credit.ts';
 import { secondVendorWatch } from './second-vendor.ts';
-import { chainClient, fetchDeclaredMetadata, fetchMetadata } from '@insidor/venue-solana-pumpfun';
+import { chainClient, fetchDeclaredMetadata, fetchMetadata, topHolders } from '@insidor/venue-solana-pumpfun';
 import { dexscreenerSearch, dexscreenerStandings } from '@insidor/market-dexscreener';
 import { geckoterminal } from '@insidor/market-geckoterminal';
 import { keepCoins } from './work/coin-keep.ts';
 import { lookUpCoins } from './work/coin-lookup.ts';
 import { addOwnerCoins } from './work/owner-coins.ts';
 import { checkOlderCoins } from './work/older-coins.ts';
+import { readCallHistory } from './work/call-history.ts';
 import type { DiscoverDeps } from './work/discover.ts';
 import { measureDiscovery } from './work/discovery-settings.ts';
 import { sourceHandles } from './work/handle-cache.ts';
@@ -185,10 +187,12 @@ import { embedCoinPictures, pictureCoinMatches } from './work/coin-match.ts';
 import { newOneCoinState, oneCoinPass, type OneCoinResult } from './work/one-coin.ts';
 import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
 import { missedRunnerPass, newMissedRunnerState } from './work/missed-runners.ts';
-import { hashPictures } from './work/picture-hashes.ts';
+import { gifThumbHashes, hashPictures } from './work/picture-hashes.ts';
 
 /** A coin search is abandoned after this long; the next pass asks again. */
 const SEARCH_TIMEOUT_MS = 8_000;
+/** One holder read for the bundle screen: a slow answer leaves the coin unread for this pass, never clean. */
+const HOLDERS_TIMEOUT_MS = 8_000;
 /**
  * The posts supplier's endpoints on the X day's bill (`feed.searchDay`), as its adapter records them.
  * Not `responses`: the reply reads (work/crypto-attention.ts) keep their own count, `attention.postsPerDay`,
@@ -1307,18 +1311,22 @@ export async function withRuntime<T>(
       const platforms = watchedRegistry(resolvePlatforms(cfg.sourceEnv, runtimeDeps), watch);
 
       /* Each coin's metadata document, through each gateway in turn; the last one's failure is the
-         coin's, retried later. Shared by the universe loop and the coin-link finder. */
+         coin's, retried later. Shared by the universe loop and the coin-link finder. A gateway that
+         answers 429 rests a minute (work/gateway-rest.ts), and while all rest nothing is asked. */
+      const gatewaysRest = gatewayRest(60_000, () => Date.now());
       const metadataReader: MetadataReader = {
         read: async (uri) => {
           let failure: unknown = null;
           for (const gateway of cfg.metadataGateways) {
+            if (!gatewaysRest.usable(gateway)) continue;
             try {
               return await fetchMetadata(uri, { gateway, fetch: globalThis.fetch, timeoutMs: policy.universe.metadataTimeoutMs, maxBytes: policy.universe.metadataMaxBytes });
             } catch (e) {
+              if (isRateLimit(e)) gatewaysRest.rest(gateway);
               failure = e;
             }
           }
-          throw failure ?? new Error('no metadata gateway configured');
+          throw failure ?? new VendorUnavailable('ipfs-gateway', 'GET /ipfs/{cid}', 'every gateway is resting after a 429', 429);
         },
       };
       /* The documents the universe loop reads first, handed to the coin-link finder for their links
@@ -1598,6 +1606,14 @@ export async function withRuntime<T>(
              whether the older coins it saw are trading since their posts (work/older-coins.ts),
              read through the lookup's own on-chain instance so one per-minute count covers both. */
           lookUpCoins: async () => {
+            /* A call's hourly history from its own pool, for the calls board's peaks
+               (work/call-history.ts, 0171): one coin a pass, and only a call our own candles miss.
+               First, on the same on-chain instance, because after the lookups the minute is spent. */
+            try {
+              await readCallHistory({ db, market: onChainMarket, log: log.child({ step: 'call-history' }), now: () => Date.now() });
+            } catch (e) {
+              log.warn("calls' price history could not be read this pass; tried again next pass", { err: e instanceof Error ? e.message : String(e) });
+            }
             const looked = await lookUpCoins({
               older: new PgOlderCoinRepo(db),
               coins: new PgCoinUniverseRepo(db),
@@ -1743,6 +1759,8 @@ export async function withRuntime<T>(
                     return new Set([...newest].filter(([, v]) => v !== 'cleared').map(([id]) => id));
                   },
                   ...(embed === null ? {} : { embed: (coins: readonly { readonly assetKey: string; readonly uri: string }[]) => embedCoinPictures(pictures, coins, 'one coin') }),
+                  /* The bundle screen's holder reads (Policy.oneCoin.bundle): one chain call a coin, on the runner's own endpoint. */
+                  ...(cfg.chainRpcUrl === null ? {} : { holders: (mint: string) => topHolders({ rpcUrl: cfg.chainRpcUrl as string, fetch: globalThis.fetch, timeoutMs: HOLDERS_TIMEOUT_MS }, mint) }),
                   /* The judge's "no" on a name-only coin (work/coin-post-check.ts): read only while the check is on, so off undoes it whole. */
                   ...(policy.oneCoin.postCheck.on ? { refused: (pairs: readonly { readonly itemId: string; readonly address: string }[]) => new PgCoinPostCheckRepo(db).refused(pairs) } : {}),
                   policy,
@@ -1976,6 +1994,7 @@ export async function withRuntime<T>(
                     }),
               embed: embedding,
               keepVectors: (rows, postSpace) => new PgPostEmbeddingRepo(db).putMany(rows, postSpace),
+              gifHashes: (uris) => gifThumbHashes({ hashes: new PgImageHashRepo(db), fetch: globalThis.fetch, policy, log: log.child({ step: 'narratives' }), now: () => Date.now() as Millis }, uris),
               meter,
               mode: cfg.spend.kind,
               policy,

@@ -11,14 +11,9 @@
 }
 
 /* The title row is the shared one (shared/ui/screen-header.module.css): its place and the title's face are
-   set there, the same as every tab. Here only "Live" at its right end. */
+   set there, the same as every tab. Here only the notification bell at its right end. */
 .header {
   justify-content: space-between;
-}
-
-.live {
-  color: var(--text-2);
-  font-size: var(--type-body);
 }
 
 .empty {
@@ -44,15 +39,22 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 0 16px;
+  /* The same 10px from the screen's edge as a For You card (shared/ui/row.module.css .card), so the
+     two tabs' cards sit at one width (the owner, 2026-11-11). */
+  padding: 0 10px;
 }
 
-.card {
+.card,
+.cardStill {
   display: block;
   padding: 14px;
   border: 1px solid var(--card-line);
   border-radius: var(--r-card);
   background: var(--card);
+}
+
+/* A card that opens its page on a tap; a card with the swipeable row (`cardStill`) opens nothing itself. */
+.card {
   cursor: pointer;
 }
 
@@ -75,6 +77,16 @@
   white-space: nowrap;
   font-size: var(--type-section);
   font-weight: var(--type-section-weight);
+}
+
+/* A card with the swipeable row has no picture beside its title, so the title wraps to its full
+   length instead of being cut ("names are far too long… cut offs", the owner, 2026-11-11). */
+.titleWrap {
+  font-size: var(--type-section);
+  font-weight: var(--type-section-weight);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .sub {
@@ -135,10 +147,15 @@
   color: var(--down);
 }
 
+/* ★ NOTHING LEAVES THE CARD (the owner, 2026-11-11: Buy broke out beside "See 8 coins"): the coin
+   on the left takes what room is left and the buttons stay together on the right; when they do not
+   fit beside it, they move to their own line, right-aligned, as on a For You card. */
 .coin {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  row-gap: 6px;
   min-height: 36px;
   /* Apart from the story above by space, not a rule: the same as a For You card's foot. */
   margin-top: 14px;
@@ -146,10 +163,48 @@
 
 .ticker {
   font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.coinText {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  text-align: left;
+  line-height: 1.2;
+}
+
+.coinActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex: none;
+}
+
+.coinActions > :last-child {
+  margin-left: 6px;
+}
+
+/* The coin's logo, ticker and cap as one tap that opens its chart. */
+.coinOpen {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 
 .coinSub {
-  flex: 1;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -160,6 +215,7 @@
 
 .coinNone {
   flex: 1;
+  min-width: 0;
   color: var(--text-2);
   font-size: var(--type-body);
 }

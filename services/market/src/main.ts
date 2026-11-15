@@ -80,6 +80,8 @@ const TAPE_READS_PER_PASS = 24;
  */
 const PROBE_GAP_MS = 1_200;
 const PROBE_RETRY_AFTER_MS = 5_000;
+/* Three coins refused in a row (each after its retry) is the aggregator struggling; one is a coin. */
+const PROBE_STOP_AFTER_REFUSALS = 3;
 /** A coin this pass cannot ask keeps a route the aggregator gave it this recently (reading.ts `keptRoute`). */
 const KEPT_ROUTE_MS = 3_600_000;
 
@@ -244,7 +246,7 @@ async function main(): Promise<void> {
     const probeLamports = BigInt(Math.round(DEFAULT_POLICY.trade.probeSol * LAMPORTS_PER_SOL));
     const keyOf = (address: string): string => String(assetKey({ chain: CHAIN, address }));
     const addresses = assets.map((row) => row.address);
-    const { routes, counts: routeCounts } = await routesFor(
+    const { routes, counts: routeCounts, refusal } = await routesFor(
       addresses,
       await lastAnswers(asDb(pool), addresses.map(keyOf)),
       keyOf,
@@ -261,6 +263,7 @@ async function main(): Promise<void> {
         probeGapMs: PROBE_GAP_MS,
         retryAfterMs: PROBE_RETRY_AFTER_MS,
         keepMs: KEPT_ROUTE_MS,
+        stopAfterRefusals: PROBE_STOP_AFTER_REFUSALS,
       },
     );
 
@@ -305,7 +308,8 @@ async function main(): Promise<void> {
         `spent_usd=${meter.spentUsd().toFixed(4)} ` +
         `route curve=${routeCounts.curve} pool=${routeCounts.pool} kept=${routeCounts.kept} none=${routeCounts.none} ` +
         `not_asked=${routeCounts.notAsked} unavailable=${routeCounts.unavailable} ` +
-        `probed=${routeCounts.probed} reused=${routeCounts.reused}${rpcUrl === null ? ' (no HELIUS_API_KEY: nobody asked)' : ''}`,
+        `probed=${routeCounts.probed} reused=${routeCounts.reused}${rpcUrl === null ? ' (no HELIUS_API_KEY: nobody asked)' : ''}` +
+        `${refusal === null ? '' : ` refusal="${refusal}"`}`,
     );
 
     /* A pass in which every call failed is an outage, not an empty market, and the two

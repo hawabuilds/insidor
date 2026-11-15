@@ -14,7 +14,7 @@
  * 'loading' is a placeholder the size of the number, in its place: never "$0", never empty.
  */
 
-import { Suspense, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { CoinMarket, CoinTheses, Thesis } from '../../shared/api/index.ts';
 import type { Measured } from '../../shared/format/measure.ts';
@@ -24,9 +24,12 @@ import { CandleIcon, LineChartIcon } from '../../shared/ui/icons.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
 import { CHART_WINDOW_BARS, candleFromPoint, changePctForPoints, hoveredCandleChangePct, mergeTradesIntoChart, pointsOf, type ChartPoint, type ChartStyle } from './chart-data.ts';
 import { VIEWS, fetchTimeframe, periodMs, tradesToCandles, viewLabel, type ChartView } from './chart-view.ts';
-import { chartNote, clock, movePercent } from './chart-format.ts';
+import { chartNote, clock, movePercent, spanLabel } from './chart-format.ts';
 import { readChartStyle, writeChartStyle } from './chart-style.ts';
 import { PRICE_CHART } from '../../shared/preload.ts';
+import { GIVE_UP_MS, chartOutcome, type ChartOutcome } from './chart-report.ts';
+import { useScreenActive } from '../../shared/screen-active.ts';
+import { posthog } from '../../posthog.ts';
 import styles from './token.module.css';
 
 /* ★ THE CHART LIBRARY LOADS WITH THE FIRST CHART, NOT WITH THE APP (shared/preload.ts fetches it
@@ -39,13 +42,15 @@ const CHART_HEIGHT = 200;
 /** "17.2x" under a hundred, "240x" above; under one, "0.4x". */
 export const multipleText = (m: number): string => `${m >= 100 ? Math.round(m) : m.toFixed(1)}x`;
 
-export function CoinChart({ market, state, view, onView, ageMs, notified, price, change24h, cap, liquidity, theses = null }: {
+export function CoinChart({ market, state, view, onView, ageMs, allStep = 0, notified, price, change24h, cap, liquidity, theses = null }: {
   market: CoinMarket | null;
   state: 'loading' | 'ready' | 'failed';
   view: ChartView;
   onView: (view: ChartView) => void;
   /** How long ago the coin launched; null when unknown. Picks All's candle size (chart-view.ts). */
   ageMs: number | null;
+  /** How many sizes All has stepped coarser to reach the launch (chart-view.ts `allStepAfter`). */
+  allStep?: number;
   /** When we first pushed this coin to phones, and the market cap the push carried: our bubble goes there. Null: none. */
   notified: { readonly at: number; readonly marketCapUsd: number | null } | null;
   /** The coin's own price and 24-hour change, shown when there are no candles to read. */
@@ -72,8 +77,8 @@ export function CoinChart({ market, state, view, onView, ageMs, notified, price,
   };
   const read = market?.kind === 'read' ? market : null;
 
-  const period = periodMs(view, ageMs);
-  const tf = fetchTimeframe(view, ageMs);
+  const period = periodMs(view, ageMs, allStep);
+  const tf = fetchTimeframe(view, ageMs, allStep);
   /* 1s is built from the trades alone; every other view is the source's candles with the newest trades folded in. */
   const points = useMemo(
     () => (view === '1s' ? tradesToCandles(read?.trades ?? [], period) : mergeTradesIntoChart(pointsOf(read?.candles ?? []), read?.trades ?? [], period)),
@@ -89,7 +94,9 @@ export function CoinChart({ market, state, view, onView, ageMs, notified, price,
   const fallback = formatChangePercent(change24h);
   const direction = move !== null ? (move > 0 ? 'up' : move < 0 ? 'down' : 'flat') : fallback.direction;
   const moveText: Rendered = move !== null ? value(movePercent(move)) : fallback.text;
-  const label = scrubbed !== null ? clock(scrubbed.t) : move !== null ? viewLabel(view) : '24H';
+  /* All says All; every other view says how long its move covers (chart-format.ts `spanLabel`). */
+  const firstT = points[0]?.t;
+  const label = scrubbed !== null ? clock(scrubbed.t) : move === null ? '24H' : view === 'all' || firstT === undefined ? viewLabel(view) : spanLabel(firstT, Date.now());
   /* ★ THE AXIS IN MARKET CAP (the owner, 2026-10-27): every price times the supply the cap was read at
      (cap over the latest price). Unknown cap: the axis stays in price, never a guessed supply. */
   const supply = cap !== 'loading' && cap.known && latest !== null && latest > 0 ? cap.amount / latest : null;
@@ -97,6 +104,36 @@ export function CoinChart({ market, state, view, onView, ageMs, notified, price,
   const sinceMultiple = notified?.marketCapUsd != null && notified.marketCapUsd > 0 && cap !== 'loading' && cap.known ? cap.amount / notified.marketCapUsd : null;
   const ohlc = scrubbed !== null && supply !== null ? candleFromPoint(scrubbed, points[points.findIndex((p) => p.t === scrubbed.t) - 1]?.price) : null;
   const shownCap: Measured | 'loading' = cap !== 'loading' && cap.known && shown !== null && latest !== null && latest > 0 ? { known: true, amount: cap.amount * (shown / latest) } : cap;
+
+  /* ★ WHAT THIS PERSON'S CHART SHOWED, reported once per chart opened (chart-report.ts says why and
+     what each outcome means). `drawn` comes from the chart's own canvas, never from the data. */
+  const [drawnCandles, setDrawnCandles] = useState<number | null>(null);
+  const [late, setLate] = useState(false);
+  const opened = useRef(Date.now());
+  const reported = useRef(false);
+  const active = useScreenActive();
+  const sendReport = (outcome: ChartOutcome, candles: number) => {
+    if (reported.current) return;
+    reported.current = true;
+    posthog.capture('chart_shown', { outcome, candles, timeframe: tf, view, style, ms: Date.now() - opened.current });
+  };
+  useEffect(() => {
+    const t = setTimeout(() => setLate(true), GIVE_UP_MS);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    if (reported.current) return;
+    const drawn = drawnCandles !== null;
+    if (!drawn && !active) {
+      sendReport('left_before_shown', points.length);
+      return;
+    }
+    const outcome = chartOutcome({ state, market, candles: drawnCandles ?? points.length, drawn, waitedMs: late ? GIVE_UP_MS : Date.now() - opened.current });
+    if (outcome !== null) sendReport(outcome, drawnCandles ?? points.length);
+  });
+  useEffect(() => () => {
+    if (!reported.current) sendReport('left_before_shown', 0);
+  }, []);
 
   const pick = (next: ChartStyle) => {
     setStyle(next);
@@ -146,11 +183,11 @@ export function CoinChart({ market, state, view, onView, ageMs, notified, price,
         <Suspense
           fallback={
             <div className={styles['chart']} style={{ height: CHART_HEIGHT }}>
-              {points.length < 2 ? <div className={styles['chartEmpty']}>{chartNote(state, market, tf)}</div> : null}
+              {points.length < 1 ? <div className={styles['chartEmpty']}>{chartNote(state, market, view === '1s' ? '1s' : tf)}</div> : null}
             </div>
           }
         >
-          <PriceChart points={points} rising={rising} windowMs={period * CHART_WINDOW_BARS} wholeLife={view === 'all'} scale={supply} notified={notified} style={style} emptyLabel={chartNote(state, market, tf)} onScrub={scrub} onNotifiedTap={() => setAlerted((a) => !a)} theses={thesisList} onThesisTap={(id, x, y, w) => setOpenThesis({ id, x, y, width: w })} />
+          <PriceChart points={points} rising={rising} windowMs={period * CHART_WINDOW_BARS} wholeLife={view === 'all'} scale={supply} notified={notified} style={style} emptyLabel={chartNote(state, market, view === '1s' ? '1s' : tf)} onScrub={scrub} onNotifiedTap={() => setAlerted((a) => !a)} theses={thesisList} onThesisTap={(id, x, y, w) => setOpenThesis({ id, x, y, width: w })} onDrawn={setDrawnCandles} />
         </Suspense>
         {shownThesis !== null && openThesis !== null ? (
           <ThesisCard thesis={shownThesis} x={openThesis.x} y={openThesis.y} width={openThesis.width} onClose={() => setOpenThesis(null)} />
@@ -161,9 +198,8 @@ export function CoinChart({ market, state, view, onView, ageMs, notified, price,
           <div className={styles['chartFrom']}>Chart from {new Date(read.chartFrom).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</div>
         ) : null}
       </div>
-      {theses?.kind === 'missing' && theses.why !== 'not_configured' ? (
-        <div className={styles['thesesNote']}>Trader bubbles (fomo) unavailable right now</div>
-      ) : null}
+      {/* fomo's bubbles unread draw no bubbles and no line (the owner, 2026-11-14: no "unavailable" messages
+          on the chart): they lay a picture over the candles, they are not a number the page owes. */}
 
       <div className={styles['tfRow']}>
         <div className={styles['tfs']} role="group" aria-label="Chart timeframe">

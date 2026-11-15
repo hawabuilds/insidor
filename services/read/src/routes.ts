@@ -23,17 +23,20 @@
  */
 
 
+import { badgeChart, badgeFeed, type BadgePics, type Caps } from './badge.ts';
 import { coinAbout, type AboutDeps } from './coin-about.ts';
 import { coinMarket, type MarketDeps } from './market.ts';
 import { FEED_PAGE_FEEDS, FEED_PAGE_SIZE, FEED_PAGE_SQL, FOR_YOU_PAGE_SQL, FOR_YOU_START_SQL, feedPage, forYouKeptFrom, parseCursor, startCursor } from './feed-page.ts';
 import { createNarrativeLists, parseNarrativeList } from './narrative-sorts.ts';
 import { createSorts, parseSort } from './post-sorts.ts';
 import { createRunningCoins } from './running-coins.ts';
+import { isCallsWindow, type createCalls } from './calls.ts';
 import { createLaunchOdds } from './launch-odds.ts';
 import { pictureFiles, pictureLinks, withFile, withPictureFiles } from './post-pics.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { withStoryTags } from './story-tags.ts';
 import { withTranslations } from './translations.ts';
+import { withCardVideos } from './card-video.ts';
 import { errorText, type Logger } from './log.ts';
 import type { PostSheet } from './post-sheet.ts';
 import type { Search } from './search.ts';
@@ -95,6 +98,12 @@ export interface Deps {
   readonly theses?: (address: string, minUsd?: number) => Promise<ThesesReply>;
   /** Deposits from other chains into a wallet as SOL (deposits.ts). Absent: both routes answer "not_configured". */
   readonly deposits?: Deposits;
+  /** Insidor's own calls, the Feed tab's Calls list (calls.ts), kept in memory. Absent: /calls/:window is a 404. */
+  readonly calls?: ReturnType<typeof createCalls>;
+  /** Our copies of pictures as the badge's pixel rows (badge.ts). Absent: /badge/pic is a 404. */
+  readonly badgePics?: BadgePics;
+  /** Market caps for the badge feed's unread coin rows (badge.ts `Caps`). Absent: those rows keep their dash. */
+  readonly badgeCaps?: Caps;
 }
 
 /*
@@ -343,15 +352,17 @@ async function rising(feedId: string, deps: Deps): Promise<Reply> {
 
 /**
  * A feed's cards with their English (translations.ts), their narrative (story-tags.ts), our copy
- * of their picture (post-pics.ts) and the face of the account a card quotes (quote-faces.ts), the
- * four reads sent at once. Each leaves a card it adds nothing
+ * of their picture (post-pics.ts), the face of the account a card quotes (quote-faces.ts) and the
+ * video the card can play (card-video.ts), the five reads sent at once. Each leaves a card it adds nothing
  * to as the same object, so the answers are put together card by card.
  */
 async function withCardAdditions(db: Deps['db'], cards: readonly unknown[]): Promise<readonly unknown[]> {
-  const [translated, tagged, files, faces] = await Promise.all([withTranslations(db, cards), withStoryTags(db, cards), pictureFiles(db, cards.flatMap(pictureLinks)), quoteFaces(db, cards)]);
+  const [translated, tagged, files, faces, videos] = await Promise.all([withTranslations(db, cards), withStoryTags(db, cards), pictureFiles(db, cards.flatMap(pictureLinks)), quoteFaces(db, cards), withCardVideos(db, cards)]);
   return translated.map((card, i) => {
     const tag = tagged[i];
-    const out = tag === cards[i] || typeof tag !== 'object' || tag === null ? card : { ...(card as Record<string, unknown>), inStory: (tag as Record<string, unknown>)['inStory'] };
+    const withTag = tag === cards[i] || typeof tag !== 'object' || tag === null ? card : { ...(card as Record<string, unknown>), inStory: (tag as Record<string, unknown>)['inStory'] };
+    const video = videos[i] === cards[i] ? undefined : (videos[i] as Record<string, unknown> | undefined)?.['video'];
+    const out = video === undefined ? withTag : { ...(withTag as Record<string, unknown>), video };
     return withQuoteFace(withFile(out, files), faces);
   });
 }
@@ -664,6 +675,22 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
 
     /* The running coins strip on For You and the Narratives tab (running-coins.ts). */
     if (segments.length === 2 && head === 'running' && param === 'coins') return json(200, await (deps.runningCoins ?? createRunningCoins())(deps.db));
+
+    /* Insidor's own calls for a window, the Feed tab's Calls list (calls.ts). */
+    if (deps.calls !== undefined && segments.length === 2 && head === 'calls') {
+      const window = param ?? null;
+      return isCallsWindow(window) ? json(200, deps.calls.read(window)) : NOT_FOUND;
+    }
+
+    /* The Breakpoint badge's cut of the phone's own replies (badge.ts): asked of this same handler. */
+    if (head === 'badge') {
+      const ask = (path: string) => handle('GET', path, deps, client);
+      const query = new URLSearchParams(rawUrl.split('?')[1] ?? '');
+      if (segments.length === 2 && param === 'feed') return await badgeFeed(query.get('cursor'), ask, deps.badgeCaps);
+      if (segments.length === 3 && param === 'chart' && segments[2] !== undefined) return await badgeChart(segments[2], query.get('tf'), ask);
+      if (segments.length === 4 && param === 'pic' && deps.badgePics !== undefined) return await deps.badgePics(segments[2] ?? '', segments[3] ?? '', query.get('size'), Number(query.get('part') ?? '0'));
+      return NOT_FOUND;
+    }
 
     if (segments.length === 2 && param !== undefined) {
       if (head === 'board') return await board(param, deps);

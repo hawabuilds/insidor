@@ -99,3 +99,38 @@ test('a restart is a gap: outcomes over it are not complete, and the book comes 
   const one = files.find((f) => f.path.startsWith('outcomes/1h/'));
   assert.equal(decodeOutcomes(one!.body)[0]?.complete, false);
 });
+
+test('a name that arrives after the launch (the listing, minutes later) still reaches the launch file; the first one seen wins', () => {
+  const b = new LaunchBook();
+  b.launched(COIN, T0, 'dev');
+  b.meta(COIN, { name: 'Corgi', symbol: 'CORGI', creator: null, metadataUri: 'https://x/m.json' }, T0 + 4 * M);
+  b.meta(COIN, { name: 'Other', symbol: 'OTHER', creator: 'someone', metadataUri: null }, T0 + 5 * M);
+  const r = b.launchRecord(b.coins.get(COIN)!);
+  assert.equal(r.name, 'Corgi');
+  assert.equal(r.symbol, 'CORGI');
+  assert.equal(r.creator, 'dev');
+  assert.equal(r.metadataUri, 'https://x/m.json');
+});
+
+test('top-10 holder share comes from each wallet’s own trades; a sale lowers it', () => {
+  const b = launched();
+  const o1 = b.outcomeRecord(b.coins.get(COIN)!, '1h');
+  assert.equal(o1.holders, 4);
+  assert.equal(o1.top10Share, (50 + 30 + 30 + 1) / 1_000);
+  tr(b, 'sell', 'b1', T0 + 2 * M, 6_000, 30_000_000);
+  const o2 = b.outcomeRecord(b.coins.get(COIN)!, '1h');
+  assert.equal(o2.holders, 3);
+});
+
+test('take-off marks: the first time a coin reached each cap and each multiple of its opening, kept per horizon', () => {
+  const b = launched();
+  tr(b, 'buy', 'x', T0 + 20 * M, 16_000);
+  tr(b, 'buy', 'y', T0 + 3 * H, 120_000);
+  const c = b.coins.get(COIN)!;
+  const one = b.outcomeRecord(c, '1h');
+  assert.equal(one.reachedAt['15k'], T0 + 20 * M);
+  assert.equal(one.reachedAt['2x'], T0 + 20 * M);
+  assert.equal(one.reachedAt['100k'], undefined);
+  assert.equal(b.outcomeRecord(c, '24h').reachedAt['100k'], T0 + 3 * H);
+  assert.equal(b.outcomeRecord(c, '24h').reachedAt['10x'], T0 + 3 * H);
+});

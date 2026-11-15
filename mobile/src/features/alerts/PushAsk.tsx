@@ -83,7 +83,7 @@ export function PushAskView({ initial, publicKey, onDone }: { initial: PushAskSt
     const r = await turnOnPush(publicKey);
     setBusy(false);
     if (r.kind === 'on') {
-      toast('Notifications are on', 'Change any kind in Feed settings.');
+      toast('Notifications are on', 'Change any kind in Notification settings.');
       onDone();
       return;
     }
@@ -103,7 +103,7 @@ export function PushAskView({ initial, publicKey, onDone }: { initial: PushAskSt
         {state === 'allow' ? (
           <>
             <p className={styles['askText']}>New posts on For You, coins launched or found for them, and coins for posts you watch, sent to this phone as they happen.</p>
-            <p className={styles['sheetNote']}>Each kind has its own switch in Feed settings.</p>
+            <p className={styles['sheetNote']}>Each kind has its own switch in Notification settings.</p>
             {stopped !== null ? <p className={styles['sheetNote']}>{stopped}</p> : null}
           </>
         ) : null}

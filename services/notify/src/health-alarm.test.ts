@@ -127,6 +127,7 @@ function fake(): { db: Db; fetch: typeof globalThis.fetch; queued: { userId: str
         if (w.before0152) throw Object.assign(new Error('function does not exist'), { code: '42883' });
         return [{ step: 'names', recent: 250, day_before: 270, two_days_before: 260 }, { step: 'matching', recent: 3000, day_before: 3100, two_days_before: 3200 }] as R[];
       }
+      if (sql.includes('public.feed_post')) return [{ recent: 55, day_before: 58, two_days_before: 57 }] as R[];
       if (sql.includes('people.profile')) {
         assert.deepEqual(params?.[0], ['OwnerWa11et'], 'only the owner\'s wallets are looked up');
         return [{ userId: 'owner-1' }] as R[];
@@ -215,6 +216,33 @@ test('★ output bars: 30 Oct\'s namer (10 guesses against ~270 the day before) 
   /* A bad yesterday does not become the usual: the day before that still counts. */
   assert.equal(flowFallen(30, flowUsual(25, 270)), true);
   const badSince = new Map();
-  const r = healthReadings({ flow: new Map([['names', { recent: 30, dayBefore: 270, twoDaysBefore: 250 }], ['matching', { recent: 900, dayBefore: 1000, twoDaysBefore: 1100 }]]) }, badSince, 1_000);
-  assert.deepEqual(r.map((x) => [x.id, x.down]), [['names', true], ['matching', false]]);
+  const flow = new Map([['names', { recent: 30, dayBefore: 270, twoDaysBefore: 250 }], ['matching', { recent: 300, dayBefore: 1000, twoDaysBefore: 1100 }]] as const);
+  const forYou = { recent: 55, dayBefore: 58, twoDaysBefore: 57 };
+  /* Broken on the first pass, but not yet down: both wait 30 minutes (14 Nov's down-and-back pairs). */
+  assert.deepEqual(healthReadings({ flow, forYou }, badSince, 1_000).map((x) => [x.id, x.down]), [['names', false], ['matching', false]]);
+  assert.deepEqual(healthReadings({ flow, forYou }, badSince, 1_000 + 25 * 60_000).map((x) => [x.id, x.down]), [['names', false], ['matching', false]]);
+  assert.deepEqual(healthReadings({ flow, forYou }, badSince, 1_000 + 30 * 60_000).map((x) => [x.id, x.down]), [['names', true], ['matching', true]]);
+  /* A healthy pass between clears the wait: a blip never adds up to an outage. */
+  const blip = new Map();
+  healthReadings({ flow, forYou }, blip, 0);
+  healthReadings({ flow: new Map([['names', { recent: 260, dayBefore: 270, twoDaysBefore: 250 }], ['matching', { recent: 1000, dayBefore: 1000, twoDaysBefore: 1100 }]]), forYou }, blip, 20 * 60_000);
+  assert.deepEqual(healthReadings({ flow, forYou }, blip, 35 * 60_000).map((x) => [x.id, x.down]), [['names', false], ['matching', false]]);
+});
+
+test('★ names are judged per post For You took (14 Nov): a quiet For You is not a broken namer', async () => {
+  const { namesFallen, namesPerPost } = await import('./health-bars.ts');
+  const at = (names: { recent: number; dayBefore: number; twoDaysBefore: number }, forYou: { recent: number; dayBefore: number; twoDaysBefore: number }) =>
+    healthReadings({ flow: new Map([['names', names]]), forYou }, new Map([['names', 0]]), 60 * 60_000)[0];
+  /* 14 Nov 10:36 UTC: 94 guesses for 21 posts (4.5 a post); the two days before ~4.6 a post on twice the posts. The count rule said down. */
+  const quiet = at({ recent: 94, dayBefore: 160, twoDaysBefore: 197 }, { recent: 21, dayBefore: 35, twoDaysBefore: 43 });
+  assert.equal(quiet?.down, false);
+  assert.deepEqual([quiet?.facts['rate'], quiet?.facts['usualRate'], quiet?.facts['posts']], [4.5, 4.6, 21]);
+  /* 30 Oct: the namer ran and named almost nothing while For You took posts as usual. */
+  assert.equal(at({ recent: 20, dayBefore: 250, twoDaysBefore: 260 }, { recent: 55, dayBefore: 55, twoDaysBefore: 57 })?.down, true);
+  /* Too few posts to judge, now or usually: no claim either way (For You stopping is alarm.ts's). */
+  assert.equal(namesPerPost(0, 9), null);
+  assert.equal(namesFallen(namesPerPost(0, 9), 4.6), false);
+  assert.equal(at({ recent: 2, dayBefore: 40, twoDaysBefore: 40 }, { recent: 12, dayBefore: 4, twoDaysBefore: 5 })?.down, false);
+  /* For You's counts not read this pass: names are not judged at all. */
+  assert.deepEqual(healthReadings({ flow: new Map([['names', { recent: 0, dayBefore: 270, twoDaysBefore: 250 }]]) }, new Map(), 0), []);
 });

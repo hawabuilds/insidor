@@ -71,8 +71,14 @@
   /* Flat rows, 22px gutters. A row is a line on the page, not a card on it. */
   --gutter: 22px;
 
-  /* Room the floating tab bar takes at the bottom, so the last row can scroll clear of it. */
-  --tabbar-space: calc(96px + env(safe-area-inset-bottom));
+  /* Where the floating tab bar sits above the screen's bottom edge (ui.module.css `.tabbar`):
+     clear of the home indicator, 48px up on a Face ID iPhone and 14px in a browser. 22px (2026-11-10)
+     only looked right while iOS left the page 47pt short; once the page reached the bottom of the
+     screen it sat too low (the owner, 2026-11-12: "now it's too low, go back a step"). */
+  --tabbar-bottom: calc(14px + env(safe-area-inset-bottom));
+  /* Room the floating tab bar takes at the bottom, so the last row can scroll clear of it:
+     its height (58px) and 24px of air above where it sits. */
+  --tabbar-space: calc(var(--tabbar-bottom) + 82px);
 
   /* Room the phone's status bar takes at the top. Opened from the home screen the app draws
      under it (viewport-fit=cover, black-translucent in index.html), so without this the top
@@ -170,6 +176,31 @@ body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
+}
+
+/* ★ THE PAGE REACHES THE BOTTOM OF THE GLASS (the owner, 2026-11-12: "at the bottom of the screen
+   there's like a black block preventing you from seeing the post"). Opened from the home screen, iOS
+   26 and 27 can give the page a box short of the screen by the status bar's height (WebKit bug
+   301994): the owner's iPhone read 844 screen, 797 page, 47 status bar, 100lvh 844. The column, 100%
+   of that box, stopped 47pt up over a strip of bare background, and the tab bar, fixed to the same
+   box, sat 47pt too high.
+   The page is stretched to the smaller of the whole screen (100lvh) and itself plus the status bar:
+   on a phone with the bug that is the screen; on one without, both are already the page, so nothing
+   moves. CSS, not a measurement: a size read in script at launch came before iOS had settled it and
+   the stretch never switched on (2026-11-12). The body is then the box every fixed bar and sheet is
+   placed in (the transform), so the tab bar's `bottom` counts from the true bottom of the screen;
+   the body never moves, since the page never scrolls.
+   What breaks if changed carelessly: 100lvh alone in a browser tab would hide the column under
+   Safari's toolbar (hence only the installed app), and without the body's transform the column
+   reaches the glass while the tab bar stays 47pt up. */
+@media (display-mode: standalone) {
+  html {
+    height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
+  }
+
+  body {
+    transform: translateZ(0);
+  }
 }
 
 button {

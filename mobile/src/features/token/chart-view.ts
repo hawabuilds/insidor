@@ -39,16 +39,41 @@ export function allTimeframe(ageMs: number | null): MarketTimeframe {
   return '1D';
 }
 
-/** What is asked of the market source for a view. */
-export function fetchTimeframe(view: ChartView, ageMs: number | null): MarketTimeframe {
+/**
+ * All's next size when a read came back full: the next one whose read reaches further back. 15m and
+ * 4h are built from the 5m and 1h reads (the market adapter), so they hold no more time than those
+ * and are stepped over.
+ */
+const COARSER: Readonly<Record<MarketTimeframe, MarketTimeframe>> = { '1m': '5m', '5m': '1h', '15m': '1h', '1h': '1D', '4h': '1D', '1D': '1D' };
+/** The most candles one read returns; a read this full has older history it could not hold. */
+export const FULL_READ = 1_000;
+
+/**
+ * ★ ALL STARTS AT THE LAUNCH, WHATEVER THE AGE SAID (the owner, 2026-11-14: "is it showing the full
+ * chart from the token's launch date?"). All's candle size comes from the coin's age, and an unknown
+ * age reads 1h: a thousand hours, 41 days, so SKYNET at 67 days drew a chart that looked born 41 days
+ * ago. A read that comes back full (`FULL_READ` candles) has older history, so the page steps All one
+ * size coarser (`step`) until the whole life fits. Pure: the page counts the steps.
+ */
+export function allStepAfter(step: number, view: ChartView, ageMs: number | null, candles: number | null): number {
+  if (view !== 'all' || candles === null || candles < FULL_READ) return step;
+  return fetchTimeframe('all', ageMs, step) === '1D' ? step : step + 1;
+}
+
+/** What is asked of the market source for a view; `step` sizes All up from what the age gave. */
+export function fetchTimeframe(view: ChartView, ageMs: number | null, step = 0): MarketTimeframe {
   if (view === '1s') return '1m';
-  if (view === 'all') return allTimeframe(ageMs);
+  if (view === 'all') {
+    let tf = allTimeframe(ageMs);
+    for (let i = 0; i < step; i++) tf = COARSER[tf];
+    return tf;
+  }
   return view;
 }
 
 /** One candle's length on screen, in ms. */
-export function periodMs(view: ChartView, ageMs: number | null): number {
-  return view === '1s' ? 1_000 : TIMEFRAME_MS[fetchTimeframe(view, ageMs)];
+export function periodMs(view: ChartView, ageMs: number | null, step = 0): number {
+  return view === '1s' ? 1_000 : TIMEFRAME_MS[fetchTimeframe(view, ageMs, step)];
 }
 
 /** The first view: All for a coin on its curve or under a day old, else 1h. */
@@ -66,7 +91,9 @@ const MIN_FILL_USD = 1e-6;
 /** Candles of `bucketMs` built from trades alone, oldest first; a bad print is left out. */
 export function tradesToCandles(trades: readonly MarketTrade[], bucketMs: number): ChartPoint[] {
   const fills = trades
-    .flatMap((t) => (t.at.known && t.priceUsd.known && t.usd.known && t.usd.amount > MIN_FILL_USD && isPlausiblePrice(t.priceUsd.amount) ? [{ t: t.at.at as number, price: t.priceUsd.amount }] : []))
+    /* A fill whose dollar size went unreported is still a fill at its price (our own trade feed leaves some unsized):
+       only a size known to be dust is left out. Requiring the size left a quiet coin's 1s view empty. */
+    .flatMap((t) => (t.at.known && t.priceUsd.known && (!t.usd.known || t.usd.amount > MIN_FILL_USD) && isPlausiblePrice(t.priceUsd.amount) ? [{ t: t.at.at as number, price: t.priceUsd.amount }] : []))
     .sort((a, b) => a.t - b.t);
   const out: ChartPoint[] = [];
   for (const f of fills) {
