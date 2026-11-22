@@ -8,6 +8,7 @@ import type { CoinQuote } from '@insidor/market-dexscreener';
 import { createPostSheet, SHEET_COINS_SQL } from './post-sheet.ts';
 import { MEMBERS_MAX, STORY_COINS_SQL, STORY_EXISTS_SQL, STORY_FOUND_SQL, STORY_MEMBERS_FRAME_SQL, STORY_MEMBERS_OF_SQL, STORY_MEMBERS_SQL } from './story-sheet.ts';
 import type { Row } from './queries.ts';
+import { SCAM_AMONG_SQL } from './scam-coins.ts';
 
 const SILENT = { info: () => undefined, error: () => undefined } as never;
 const quote = (cap: number): CoinQuote => ({
@@ -114,4 +115,15 @@ test('★ the next screenful of a long narrative: only the posts asked for, boun
   assert.match(STORY_MEMBERS_OF_SQL, /= any\(\$2::text\[\]\)/);
   assert.equal((await s.storyPosts('st_1', Array.from({ length: MEMBERS_MAX + 1 }, (_, i) => `x:${i}`))).status, 400);
   assert.equal((await sheet({}).storyPosts('st_gone', ['x:1'])).status, 404);
+});
+
+test('★ a scam coin is not among the narrative\'s coins, its own coin included (scam-coins.ts)', async () => {
+  const s = sheet({
+    [STORY_MEMBERS_SQL]: [{ item_id: 'x:1', posted_at: 100, post: null, listed: 1, coins: ONE }],
+    [STORY_COINS_SQL]: [{ address: 'A' }, { address: 'S' }],
+    [SHEET_COINS_SQL]: [{ address: 'A', symbol: 'AAA' }, { address: 'S', symbol: 'GTA' }],
+    [SCAM_AMONG_SQL]: [{ address: 'S' }],
+  }, new Map([['A', quote(5_000)], ['S', quote(10_000)]]));
+  const body = JSON.parse((await s.story('st_1')).body);
+  assert.deepEqual(body.coins.map((c: { ticker: string }) => c.ticker), ['AAA']);
 });

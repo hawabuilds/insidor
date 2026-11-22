@@ -815,6 +815,54 @@ export interface JudgePolicy {
    * media news are named by the kind question but not held.
    */
   readonly heldKinds: readonly string[];
+  /**
+   * ★ THE ADULT QUESTION (policy.v246; the owner, 2026-11-19: "make sure porn related content never reaches
+   * the app"). Asked of every post the kind question is asked of, before it, one post a call
+   * (services/runner work/adult-screen.ts): an ADULT post is filed as a held kind and written to
+   * internal.adult_post (0181), which every surface reads. `on` false: the kind question alone names ADULT.
+   */
+  readonly adult: { readonly on: boolean };
+  /**
+   * ★ THE NAMES AND ACCOUNTS THE OWNER KEEPS TURNING DOWN (policy.v250; the owner, 2026-11-22: "make
+   * sure you never pick up those type of posts again … be more specific: the type of account that posted
+   * them, or the particular character or name"). Every `rebuildEveryMs` the project schedule rebuilds
+   * internal.owner_repeat_hold (0183) from the owner's taps (core owner-repeat.ts); the projector files a post
+   * that matches as the held kind OWNER_REPEAT, which `heldKinds` holds and `viral.liftsKinds` may lift.
+   *
+   *   minRejects     "Not a meme" taps on posts carrying the same name, or from the same account,
+   *                  before it is held; and never one post of it kept or listed as a meme
+   *   minNameLength  letters and digits a name needs to be held at all (AI, US … are not names)
+   *   genericNames   words that are a kind of thing, not one subject: a new animal or person can carry
+   *                  them, and the animals are where runners come from. Never held, however often
+   *   runnerPeakUsd  a name is never held while any coin of that ticker on our candles peaked here or
+   *                  higher, nor an account while any coin was ever linked to one of its posts
+   *   maxCoinsPerName more charted coins with that ticker than this and the name is too common to hold
+   *   supplyTokens   tokens a launchpad coin has: its peak price times this is its peak cap
+   *
+   * ★ AN ACCOUNT THE OWNER TURNS DOWN BY THE DOZEN (policy.v253; the owner, 2026-11-22: "im seeing too
+   * much mario nawfal", a month after the account share). One kept post or one coin of any size spared an
+   * account for good, so a news account whose every post is coined by bots was never held: @MarioNawfal had
+   * 48 "Not a meme" taps, one post on the meme list and 1,530 linked coins, four of them over
+   * `runnerPeakUsd` — all four from one post (LIBTARD, 6 Nov, not on the verified runner list).
+   *   accountRejectsPerSave  an account is held while its "Not a meme" taps are at least this many times
+   *                  its saves: its posts kept or listed as memes, plus its posts with a linked coin that
+   *                  peaked at `runnerPeakUsd` (a post, not a coin: four copies of one launch are one save).
+   *                  Null: as v250, any kept post or any linked coin spares the account.
+   * Measured 2026-11-22 over the 102 accounts with three or more taps and none kept: at 10, @MarioNawfal
+   * (48 taps, 2 saves) and the accounts with 3+ taps whose coins never ran are held; an account with a
+   * runner post and fewer than ten taps a save (@KobeissiLetter, @visegrad24, @RapidResponse47) is not.
+   */
+  readonly ownerRepeat: {
+    readonly on: boolean;
+    readonly rebuildEveryMs: number;
+    readonly minRejects: number;
+    readonly minNameLength: number;
+    readonly genericNames: readonly string[];
+    readonly runnerPeakUsd: number;
+    readonly maxCoinsPerName: number;
+    readonly supplyTokens: number;
+    readonly accountRejectsPerSave: number | null;
+  };
   /** The answer budget for the same-subject question: one word in a small JSON object. */
   readonly pairMaxOutputTokens: number;
   /** For the pre-call estimate only: characters per input token, set low so the estimate runs high. */
@@ -2733,6 +2781,14 @@ export interface OneCoinPolicy {
    */
   readonly maxCapPerBuyer: number;
   /**
+   * ★ A PRICE NOBODY BOUGHT (policy.v245; the owner, 2026-11-19, $CHUD BNksz…: "one wallet holds 49% and we
+   * received notification"). On market readings, a coin our trade record watched from within
+   * `recordFromLaunchMs` of its launch, with fewer than `minUniqueBuyers` buyers ever and a cap over
+   * `maxCapPerBuyer` a buyer, is out (core match/one-coin.ts `thin_buyers`): $CHUD read $83K on 4 buyers and
+   * was pushed to everyone. Replayed on the 95 real runners of 19 Oct-9 Nov: none put out, none delayed.
+   */
+  readonly thinBuyers: { readonly on: boolean; readonly recordFromLaunchMs: number };
+  /**
    * ★ BUNDLED HOLDERS (policy.v233; the owner, 2026-11-09, $GTA6). Before a coin can be any post's or
    * narrative's pick, the chain's twenty largest holders are read once (runner work/one-coin.ts
    * `screenBundles`); `sameAmountMin` or more holding one whole-token amount is one holder in many
@@ -2748,8 +2804,14 @@ export interface OneCoinPolicy {
    * within the last `lookbackMs`, is treated as the bundle screen treats a bundle: never picked, and a pick held on
    * it is judged again without it, so it is never pushed. Replayed 3-10 Nov: no verified runner, 8 pushed coins, 7
    * of them rugged within six hours.
+   *
+   * `drip` (policy.v244; the owner, 2026-11-18, $GTA6 A4BeF: "this token is clearly a scam") is the same screen for a
+   * smaller script: `minutes` minutes in a row of `minBuys`+ buys within `steadyWithin` of the first, at most
+   * `maxSells` sells and under `newShareBelow` new buyers (core `dripRun`). Read over its own `lookbackMs`, two days, so
+   * a coin whose drip ended hours ago is still caught after a restart. Replayed on every minute we hold (19 Oct-18
+   * Nov): two coins, both $GTA6 the owner called a scam, and none of the 56 verified runners with minutes.
    */
-  readonly volumeBot: { readonly on: boolean; readonly minutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly steadyMinBuys: number; readonly steadyWithin: number; readonly lookbackMs: number };
+  readonly volumeBot: { readonly on: boolean; readonly minutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly steadyMinBuys: number; readonly steadyWithin: number; readonly lookbackMs: number; readonly drip: { readonly on: boolean; readonly minutes: number; readonly minBuys: number; readonly maxSells: number; readonly newShareBelow: number; readonly steadyWithin: number; readonly lookbackMs: number } };
   /**
    * ★ OUR OWN CANDLES OVER THE READINGS (policy.v209; the owner, 2026-10-29: "i approve 3"). For a
    * launchpad candidate we chart (0144), the newest one-minute close and the highest close stand in for
@@ -2761,6 +2823,15 @@ export interface OneCoinPolicy {
   readonly candles: { readonly on: boolean; readonly freshMs: number; readonly readEveryMs: number };
   /** The trade feed counts as running when any watched coin's trades were updated this recently. */
   readonly tradeFeedFreshMs: number;
+  /**
+   * ★ AN OLDER COIN'S OLD TRADE RECORD, CONTRADICTED (policy.v248; the owner, 2026-11-19: "right now the
+   * wrong fiona is attached to posts"). The trade feed measures a coin for its first hour and never again,
+   * so an older coin's record is that hour's. When the feed is not measuring it now (store `measuringNow`)
+   * and its fresh market cap is at least `ratio` times the record's cap and at least `minCapUsd`, the
+   * record is not today's: the coin is unmeasured and the post is judged on readings (runner work/one-coin.ts
+   * `contendersOf`). "Fiona the Hippo" read $2.4K and net selling on trades while it traded at $1.2M.
+   */
+  readonly staleRecord: { readonly ratio: number; readonly minCapUsd: number };
   /** Picture evidence: hashes this close are the same picture; an embedding this similar is too. */
   readonly picture: { readonly maxHashDistance: number; readonly minSimilarity: number };
   /**
@@ -3287,6 +3358,29 @@ export interface RisingPolicy {
   readonly varietyPerWindow: number;
   readonly varietyWindow: number;
   readonly varietySameMeaning: number;
+  /**
+   * ★ A POST THAT SAYS A TOPIC'S NAME IS IN THAT TOPIC (the owner, 2026-11-22: "gta flooded the fyp
+   * i want there to be a balance of events and topics"). The judge names a post for its own joke, so
+   * GTA VI's launch-weekend posts came named POLICE DOG, SIMULATION, LUCIA… — each its own topic,
+   * none over the share — while their words said "GTA 6". A name `minNamed` posts of the list carry
+   * is a topic; a post whose words or namer's guess contain it (up to `maxWords` words, read as
+   * `topicName` reads a name) joins it; names under `minLength` letters and digits join nothing.
+   * `scroll`: the same rule (topic and account, no meaning vectors) over the scroll's whole window,
+   * the overflow marked `crowded` and skipped by its pages (store 0182). Off: as before.
+   */
+  readonly varietyMentions: {
+    readonly on: boolean;
+    readonly minNamed: number;
+    readonly minLength: number;
+    readonly maxWords: number;
+    readonly scroll: boolean;
+    /**
+     * Two posts whose PICTURES alone are at least `bar` alike are one meme, whatever their words: the
+     * picture is the post vector's values `from` (1-based) for `width` in `group.image.postSpace`
+     * (its words model beside the picture model). Null: no picture link. Measured in that space only.
+     */
+    readonly samePicture: { readonly bar: number; readonly from: number; readonly width: number } | null;
+  };
   /**
    * ★ ONE ACCOUNT'S SHARE OF FOR YOU (the owner, 2026-10-23: "there's too much Mario Nawfal on For
    * You"). Among any `window` consecutive For You cards at most `perWindow` are from one account; its
@@ -4780,6 +4874,50 @@ export interface NarrativePolicy {
    */
   readonly subject: { readonly on: boolean; readonly pictureLikely: number };
   /**
+   * ★ EVERY NARRATIVE, ANY AGE (policy.v252; the owner, 2026-11-22, after the cat in the red striped tie
+   * came back as four narratives and fifteen of its posts in none: "there shouldn't be a cut-off for a
+   * post entering a particular narrative"). Each pass, a new group of posts and each good post the
+   * regroup left alone are matched against EVERY open narrative, however old, and join it instead of
+   * standing apart — but only on the same uploaded video or a picture at least `pictureBar` alike (core
+   * group/narrative-archive.ts), and a group only when at least `minShare` of its posts carry it.
+   *
+   * The runner holds each open narrative's videos and up to `maxPictures` pictures, a new one only when
+   * under `samePicture` to those it keeps, read again every `refreshMs` (the owner's merges, removals
+   * and hides), at most `loadPerPass` new posts' pictures a pass. Off: the window alone, as before.
+   */
+  readonly archive: {
+    readonly on: boolean;
+    readonly pictureBar: number;
+    readonly minShare: number;
+    /** A group carried by only `minShare` of its posts (one of two), not more: its picture must be this alike. */
+    readonly halfPictureBar: number;
+    readonly samePicture: number;
+    readonly maxPictures: number;
+    readonly refreshMs: number;
+    readonly loadPerPass: number;
+  };
+  /**
+   * ★ THE OWNER'S NAME, ANY AGE (policy.v256; the owner, 2026-11-22, after "Fat Lucia" had to be put
+   * together by hand: nine posts, each a different player's screenshot, so no picture links them).
+   * Each pass, a new group or a good loose post that joins nothing else joins the open narrative whose
+   * title the OWNER typed when its words say that title (core group/narrative-owner-name.ts): the whole
+   * title in order, case and accents ignored, its words apart or together, never inside a longer word.
+   * Only a title of at least `minWords` words and `minLetters` letters (one word is a kind of thing,
+   * not a meme), and a group only when `minShare` of its posts say it. Off: pictures and videos alone.
+   */
+  readonly ownerName: { readonly on: boolean; readonly minWords: number; readonly minLetters: number; readonly minShare: number };
+  /**
+   * ★ NO POST OF A KIND THAT IS NOT A MEME IN ANY NARRATIVE (policy.v256; the owner, 2026-11-22: "types
+   * of posts we have defined, not memeable, should not be able to be forming narratives"). On, every
+   * kind label (core qualify/kinds.ts `KIND_LABELS`: the news kinds, an ad, a fan post, a tragedy, the
+   * owner's unwanted kinds, porn, the close-match and owner-repeat holds) keeps a post out of every
+   * narrative the regroup makes or grows, whatever `judge.heldKinds` holds back on For You; and a post
+   * given such a label after it joined one is off that narrative's list from the next frame (services/
+   * project narrative-frame.ts reads every post's standing again each minute). Only the owner's "Is a
+   * meme", or his "Add a post", keeps it in. Off: only the kinds `judge.heldKinds` lists.
+   */
+  readonly everyKindHeld: boolean;
+  /**
    * ★ WHEN A POST'S CONFIRMED COIN IS THE NARRATIVE'S (core group/narrative.ts `narrativeCoin`,
    * policy.v242): the coin most of its posts carry, on at least `minShare` of its posts, and on at
    * least `minPosts` unless the owner said it on one of them himself. The owner's call on the
@@ -5771,6 +5909,32 @@ export interface RunnerLinkPolicy {
     readonly everyMs: number;
     readonly push: boolean;
   };
+  /**
+   * ★ THE STORY SURGE AND ITS PVP (policy.v247; the owner, 2026-11-19, $FIONA: "i want to still receive a
+   * notification much earlier that there was pvp"; core match/story-surge.ts). Every `everyMs` the runner
+   * reads our own minute candles of the last `recentMs` (services/runner work/story-surge.ts). An older
+   * coin (`olderThanMs`) tied to `minPosts` or more posts in the last `postsWithinMs`, whose minute has
+   * `minBuys` buys, a close at `minCapUsd` or more and `riseRatio` times its baseline (the highest hourly
+   * close of the `baselineMs` before), is a surge: the owner is told once a coin a UTC day, with the
+   * story's other coins that traded in the last `freshMs` at `minCapUsd` or more. For `pvpWithinMs` after
+   * a surge, each time a different coin of that story becomes the one worth most, he is told again, once
+   * a coin a UTC day ("passed"). Told to the owner only (kind 'outage', as his other alarms), as the early
+   * pick began; widening it to everyone is a change of its own.
+   */
+  readonly surge: {
+    readonly on: boolean;
+    readonly everyMs: number;
+    readonly recentMs: number;
+    readonly minBuys: number;
+    readonly minCapUsd: number;
+    readonly riseRatio: number;
+    readonly olderThanMs: number;
+    readonly minPosts: number;
+    readonly postsWithinMs: number;
+    readonly baselineMs: number;
+    readonly freshMs: number;
+    readonly pvpWithinMs: number;
+  };
 }
 
 /**
@@ -6368,8 +6532,47 @@ const POLICY_V1: Policy = {
      of one GIF, their thumbnails hashed alike, are one video for the narratives.
      v241 (2026-11-13, the owner: our model replaces Nemotron as the judge) adds the `memeable` target
      to `judge.coinModel` in shadow, scored on every answered post, refitted by its own nightly job;
-     drops `viral` from its targets; adds `learning.seenKept.notReviewing` and `.guard`. */
-  version: 'policy.v243',
+     drops `viral` from its targets; adds `learning.seenKept.notReviewing` and `.guard`.
+     v245 (2026-11-19, the owner: $CHUD pushed with two wallets holding it) adds `oneCoin.thinBuyers`: on
+     readings, a coin our trade record saw from launch with under 15 buyers and over $4K of cap a buyer is out.
+     v246 (2026-11-19, the owner: a naked man under "I really like the new GTA" on For You) adds ADULT to
+     `judge.heldKinds`: the kind question names porn and sexual posts and they never reach the app.
+     v247 (2026-11-19, the owner: no PvP alert for $FIONA until the pick moved 35 minutes in) adds
+     `runnerLink.surge`: an older coin of a story bought hard on our own minute candles, and the lead
+     changing hands among the story's coins, told to the owner within a minute.
+     v248 (2026-11-19, the owner: "right now the wrong fiona is attached to posts") adds
+     `oneCoin.staleRecord`: an older coin the trade feed no longer measures, whose fresh cap is three
+     times its old record's, is judged on readings, not on its launch hour's trades.
+     v249 (2026-11-22, the owner: "gta flooded the fyp") adds `rising.varietyMentions`: a post whose words
+     name a topic the list already carries joins it under the 3-in-20 share, and the scroll under the
+     live list keeps the same share (store 0182 `crowded`).
+     v250 (2026-11-22, the owner: "make sure you never pick up those type of posts again … the type of account
+     … or the particular character or name") adds `judge.ownerRepeat`: a name or an account the owner called "not a
+     meme" three times and never kept, with no coin that ran, is held as OWNER_REPEAT (store 0183), listed in
+     `heldKinds` and `viral.liftsKinds`.
+     v251 (2026-11-22, the owner: "how do you tell a general GTA post from a specific character or meme
+     from the game?") keeps a specific meme its own share: only a post alone folds into the topic its
+     words name, never one already joined to others by its narrative, a name it shares or the same
+     picture (`rising.varietyMentions.samePicture`, picture half at 0.95); the scroll reads narratives too.
+     v252 (2026-11-22, the owner: "there shouldn't be a cut-off for a post entering a particular narrative")
+     adds `narrative.archive`: a new group or a loose good post joins any open narrative, however old, that
+     carries its uploaded video or its picture at 0.97, a group when half its posts do (store 0184
+     `same_picture` for the one-off sweep's merges).
+     v253 (2026-11-22, the owner: "im seeing too much mario nawfal") adds
+     `judge.ownerRepeat.accountRejectsPerSave`: an account is held while its "Not a meme" taps are ten times
+     its kept posts and runner posts, instead of being spared for good by any one keep or any linked coin.
+     v255 (2026-11-22, the owner: "i dont want to see these mascot looking things … any reality tv … any
+     type of plushies") adds the kind answers PLUSH, MASCOT and REALITY_TV (core kinds.ts UNWANTED_KINDS,
+     prompt post-veto.txt) to `heldKinds` and `viral.liftsKinds`. Copy-tested on 1,164 posts
+     (tools/kind-copy-test.ts): 92 of the owner's last 500 "Not a meme" posts held, 7 of 495 kept memes,
+     no coin on the real-runner list (the one runner-set post held, $Lovot's robot penguin, is a close call
+     at $279K, not a runner).
+     v256 (2026-11-22, the owner: "Fat Lucia") adds `narrative.ownerName`: a new post or group whose words
+     say a title the owner typed joins that narrative at any age. And `narrative.everyKindHeld` (the owner: "not memeable …
+     should not be able to be forming narratives"): every kind label keeps a post out of narratives, and off
+     a narrative's list once it is labelled after joining. The owner's "Add a post" now also puts a narrative he built on
+     the board once it has the posts and accounts any narrative needs. */
+  version: 'policy.v256',
 
   admit: {
     maxAgeMin: 240,
@@ -6640,8 +6843,40 @@ const POLICY_V1: Policy = {
        and `cutoffs.primary` 0.80 keep junk down instead.
        POLITICS held again from policy.v202 (the owner, 2026-10-28: "the brazilian election has happened dont
        need these political exception posts on our tl"): a defeated candidate landing in Miami, a Cuban
-       official's scuffle at the UN and Putin on Musk were judged yes and sat on For You. */
-    heldKinds: ['SPORT', 'POLITICS'],
+       official's scuffle at the UN and Putin on Musk were judged yes and sat on For You.
+       ADULT from policy.v246 (the owner, 2026-11-19: "make sure porn related content never reaches the app"):
+       listed here so it reads, and held by core kinds.ts even if this list ever drops it.
+       OWNER_REPEAT from policy.v250 (the owner, 2026-11-22: "never pick up those type of posts again"): a name
+       or account the owner turned down three times and never kept (`ownerRepeat`, store 0183).
+       PLUSH, MASCOT and REALITY_TV from policy.v255 (the owner, 2026-11-22: "any type of plushies", "these
+       mascot looking things", "any reality tv"): never wanted on the app, liftable only as viral. */
+    heldKinds: ['ADULT', 'SPORT', 'POLITICS', 'OWNER_REPEAT', 'PLUSH', 'MASCOT', 'REALITY_TV'],
+    /* policy.v246: about $0.0002 a post on the open model, asked only of posts that could show. */
+    adult: { on: true },
+    /* policy.v250, measured 2026-11-22 on the owner's 2,733 "Not a meme" taps (reports/not-a-meme-types-2026-11-22.md):
+       lists built from taps before 1, 12 and 17 Nov, scored on the taps after. Names at 3: 5–6% of later
+       non-memes held, no later meme held at any of the three. Accounts at 3 with no coin ever linked: the
+       rest; the one meme any account list held (a @NoContextHumans J.Lo post the owner called a meme) had coined
+       posts and so is never held here. Of the 34 names whose coins ran (SpongeBob, Zelda, ChatGPT, Grok,
+       Elon, Pepe, Miku, Aura …) none can be held. The generic words are the ones the owner's taps put on the raw
+       list that a new animal or person could carry. */
+    ownerRepeat: {
+      on: true,
+      rebuildEveryMs: 1_800_000,
+      minRejects: 3,
+      minNameLength: 3,
+      genericNames: [
+        'dog', 'dogs', 'cat', 'cats', 'catboy', 'bear', 'panda', 'lion', 'wolf', 'koala', 'shark', 'hamster', 'monkey', 'goat',
+        'cow', 'frog', 'bird', 'penguin', 'bunny', 'rabbit', 'fox', 'horse', 'pig', 'duck', 'fish', 'mouse', 'rat', 'tiger',
+        'baby', 'man', 'woman', 'girl', 'boy', 'kid', 'guy', 'monster', 'robot', 'alien', 'ghost', 'king', 'queen',
+        'popcorn', 'pumpkin', 'peeps', 'bread', 'iphone', 'lunar', 'moon', 'sun', 'expectations',
+        'harry', 'jun', 'olivia', 'katie', 'josh', 'violet', 'peter', 'leo', 'nikolas', 'john', 'james', 'mike', 'steve',
+      ],
+      runnerPeakUsd: 250_000,
+      maxCoinsPerName: 300,
+      supplyTokens: 1_000_000_000,
+      accountRejectsPerSave: 10,
+    },
     pairMaxOutputTokens: 64,
     /* Typical English runs about four characters a token; three makes the estimate the
        meter checks against run high, which is the safe direction. */
@@ -6820,7 +7055,7 @@ const POLICY_V1: Policy = {
       maxAgeMs: 21_600_000, // six hours, For You's own
       /* POLITICS stays lifted while For You holds it (policy.v202, the owner 2026-10-28: "viral exception for
          politics should be fine like nicki minaj trump"): a held political post comes back only huge and fast. */
-      liftsKinds: ['POLITICS', 'SHOWBIZ'],
+      liftsKinds: ['POLITICS', 'SHOWBIZ', 'OWNER_REPEAT', 'PLUSH', 'MASCOT', 'REALITY_TV'],
       passKinds: ['POLITICS', 'SHOWBIZ', 'OTHER'],
       minConfidence: 0.7,
       maxPerPass: 10,
@@ -8151,6 +8386,8 @@ const POLICY_V1: Policy = {
        lets through $60k / 15 buyers = $4k (the minimum cap with the minimum buyers) but stops the
        dev-concentrated pattern. Zero disables. */
     maxCapPerBuyer: 4_000,
+    /* policy.v245: $CHUD; our record from within five minutes of launch counts every buyer. */
+    thinBuyers: { on: true, recordFromLaunchMs: 300_000 },
     /* policy.v233. GTA6 (9 Nov): 19 of its top 20 at exactly 301,080 tokens. Five of twenty: buyers
        paying different prices almost never share a whole-token amount. $10k: the lowest cap any path
        shows a coin at (the race); 405 candidate coins passed it in the 24 hours to 9 Nov and 192 coins
@@ -8158,13 +8395,18 @@ const POLICY_V1: Policy = {
        within minutes of a restart. */
     bundle: { on: true, sameAmountMin: 5, fromCapUsd: 10_000, perPass: 20, cleanForMs: 86_400_000 },
     /* policy.v236: the $Grok pattern; both signs for four minutes, as replayed (no verified runner marked). */
-    volumeBot: { on: true, minutes: 4, minBuyers: 100, newShareBelow: 0.3, steadyMinBuys: 30, steadyWithin: 2, lookbackMs: 7_200_000 },
+    volumeBot: { on: true, minutes: 4, minBuyers: 100, newShareBelow: 0.3, steadyMinBuys: 30, steadyWithin: 2, lookbackMs: 7_200_000, drip: { on: true, minutes: 30, minBuys: 5, maxSells: 1, newShareBelow: 0.3, steadyWithin: 2, lookbackMs: 172_800_000 } },
     /* policy.v209. Replayed over 22-29 Oct on 186 posts whose launchpad coin passed $25k, beside v208's
        rules: runner picked 49% -> 52%, before take-off 17% -> 19%, dud picks unchanged (32 on runner
        posts, 8 of 186 posts where nothing ran). Half an hour: the replay's bar; a staler close falls back
        to the reading. */
     candles: { on: true, freshMs: 1_800_000, readEveryMs: 60_000 },
     tradeFeedFreshMs: 120_000,
+    /* policy.v248. Checked on every pick judged on trades in the 6 hours to 23:20 on 19 Nov (264): only the
+       28 FIONA posts had an older coin not measured now whose reading was 3x its record's cap and over $15K
+       (Fiona the Hippo $1.18M against $2.4K; Hippowifhat $68K against $8.6K). Without the contradiction test
+       229 of the 264 would have moved to readings, on dead copies whose records were simply old. */
+    staleRecord: { ratio: 3, minCapUsd: 15_000 },
     /* 10 bits is postCoin's same picture; 0.82 is the replay's "likely" picture. */
     picture: { maxHashDistance: 10, minSimilarity: 0.86 },
     /* The lookback: two days, the owner's word (19 Oct: "Rip Kim Jong-Un" was 17 h old when the
@@ -8337,6 +8579,15 @@ const POLICY_V1: Policy = {
     varietyPerWindow: 3,
     varietyWindow: 20,
     varietySameMeaning: 0.844,
+    /* 2026-11-22, GTA VI's launch weekend: 16 of the live list's 60 and about 30 of the scroll's next 80
+       were the game. By name alone the share caught 7 (the ones named GTA6); 9 more said "GTA 6"/"GTA VI"
+       in their words or the namer's guess. Two posts carrying a name make it a topic; four letters, so
+       words like AI or US join nothing.
+       samePicture, the same day, on 680 For You posts of two days with a picture: every pair at 0.95 or
+       over was one meme (the tie-cat video under a Spanish and a French joke at 1.000, one GTA sales
+       picture in three languages); from 0.86 to 0.90 unrelated pairs sat beside them (an actress and a
+       GTA sales post at 0.865). The words half is values 1-768 (me5), the picture 769-1536 (SigLIP 2). */
+    varietyMentions: { on: true, minNamed: 2, minLength: 4, maxWords: 3, scroll: true, samePicture: { bar: 0.95, from: 769, width: 768 } },
     authorShare: { on: true, perWindow: 2, window: 60 },
     /* Two batched reads of 50 a pass; 1,000 posts a day is at most $0.15 at $0.00015 a post. */
     refillPerPass: 100,
@@ -8632,6 +8883,16 @@ const POLICY_V1: Policy = {
        median, so meaning cannot tell them; the floor only stops posts with nothing in common (~0.1). */
     rareName: { on: true, maxPosts: 6, minConfidence: 0.8, maxGapMs: 172_800_000, minMeaning: 0.5 },
     subject: { on: true, pictureLikely: 0.93 },
+    /* policy.v252, measured 22 Nov over 40 days (5,916 new narratives) and three days of loose good posts:
+       at 0.945 the low end held an anteater with a hack and two Elon stories; from 0.97 every join read
+       was the same meme or the same picture under a narrative titled for something else. Half a group:
+       one stock picture in 24 posts (the Creation of Adam under a Bitcoin crash) is that post's alone.
+       68 narratives and 77 loose posts would have joined. 0.99 keeps one copy of a reposted picture. Half a
+       group only (one post of two): 0.99, as eight of the eleven such merges under it over every narrative
+       were another story's picture (a hot dog under the McRib, a trillion-dollar coin under the debt). */
+    archive: { on: true, pictureBar: 0.97, minShare: 0.5, halfPictureBar: 0.99, samePicture: 0.99, maxPictures: 8, refreshMs: 1_800_000, loadPerPass: 2_000 },
+    ownerName: { on: true, minWords: 2, minLetters: 6, minShare: 0.5 },
+    everyKindHeld: true,
     /* policy.v242, the live board of 14 Nov: the wrong coins came from 1 of 21 (Starship), 1 of 14 (cats),
        3 of 14 (snow leopard), 3 of 18 (cute animals), 3 of 193 and 15 of 429 posts (Jensen). */
     /* policy.v243, the live board after v242: the runner's pick named Starship ELON (1 of 23 posts picked it),
@@ -9199,6 +9460,13 @@ const POLICY_V1: Policy = {
        the $15K cap bar 9, seven of them $3-6K coins churned past $20K in an hour by bots that never
        reached $17K. A minute: the market reader lands a reading about every five. */
     handover: { on: true, everyMs: 60_000, push: true },
+    /* policy.v247. Replayed on our minute candles of 12-19 Nov (older coins tied to two or more posts
+       in the 48 hours before): 100 buys, 3x and $15K gave 29 surges, about 4 a day, 11 of them doubling
+       within 12 hours; it takes FIONA at 20:53 ($44K, the pick moved at 21:28 at $356K), FOOD ($2.3M,
+       ran to $3M) and Lemon ($68K, ran to $254K). 200 buys or 5x halved the alerts and lost Lemon, or
+       FIONA's first minute. Six hours old: younger coins are the early pick's and the trade feed's.
+       Twenty seconds: candles land every five, and a minute's surge is said inside it. */
+    surge: { on: true, everyMs: 20_000, recentMs: 180_000, minBuys: 100, minCapUsd: 15_000, riseRatio: 3, olderThanMs: 21_600_000, minPosts: 2, postsWithinMs: 172_800_000, baselineMs: 25_200_000, freshMs: 120_000, pvpWithinMs: 10_800_000 },
   },
 
   /* policy.v214, recorded only: the research's own cuts (reports/signals/stage1.md §5). On 29–30 Oct the

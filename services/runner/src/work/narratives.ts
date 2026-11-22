@@ -31,6 +31,10 @@
  *   5. each window post's narrative now (the pins), the owner's merges and removed posts; core
  *      `groupNarratives` with the pins, core `keepNarratives` (which narrative each group adds to,
  *      or a new one), `narrativeShown` for the new ones, and the result written in one transaction
+ *   5b. every narrative, any age (policy.v252 `narrative.archive`, work/narrative-archive.ts): a
+ *      group that would be a new narrative, and a good post the regroup left alone, joins the open
+ *      narrative of any age carrying its uploaded video or its picture at the bar — a group when half
+ *      its posts do — so a meme back after a quiet week grows its old narrative, not a second one
  *   6. the early posts (Policy.narrative.early, 0100): stored posts the regroup could not see —
  *      older than its window but inside seven days, or over its cap — and in no narrative yet,
  *      matched into the shown narratives that formed or grew (core group/narrative-early.ts), so a
@@ -126,6 +130,9 @@ import {
   type NarrativePost,
   type NarrativeStanding,
   type StoryPlan,
+  archiveJoins,
+  ownerNameJoins,
+  pairKey,
 } from '@insidor/core';
 import { answerSide } from '@insidor/judge-openai-compatible/setup.ts';
 import { videoKeyOf } from '@insidor/platform-registry';
@@ -134,6 +141,7 @@ import { FIGHT_SEED_DECLINED, FIGHT_SEED_MODEL, OWNER_TITLE_MODEL, type FightPos
 import { BudgetRefused } from '@insidor/vendor-kit';
 
 import { errorText, type Logger } from '../log.ts';
+import { narrativeArchive } from './narrative-archive.ts';
 import { originTracer } from './narrative-origin.ts';
 
 /** The source whose posts are held to the short-video bars (as services/project rising.ts). */
@@ -149,7 +157,7 @@ const outOfEither = (a: ReadonlyMap<string, ReadonlySet<string>>, b: ReadonlyMap
 };
 
 export interface NarrativeDeps {
-  readonly repo: Pick<PgNarrativeRepo, 'candidates' | 'vectors' | 'reach' | 'calls' | 'setTitle' | 'storedGood' | 'ofPosts' | 'states' | 'byIds'> & Partial<Pick<PgNarrativeRepo, 'live' | 'postNames' | 'standingRows' | 'references' | 'coinTied' | 'barReadings' | 'pastedPosts' | 'english' | 'fightUnasked' | 'setFight' | 'fights' | 'fightPending' | 'fightPosts' | 'showFight' | 'fightWarPosts' | 'fightQuotes' | 'fightRowsOf' | 'ownStarts'>>;
+  readonly repo: Pick<PgNarrativeRepo, 'candidates' | 'vectors' | 'reach' | 'calls' | 'setTitle' | 'storedGood' | 'ofPosts' | 'states' | 'byIds'> & Partial<Pick<PgNarrativeRepo, 'live' | 'postNames' | 'standingRows' | 'references' | 'coinTied' | 'barReadings' | 'pastedPosts' | 'english' | 'fightUnasked' | 'setFight' | 'fights' | 'fightPending' | 'fightPosts' | 'showFight' | 'fightWarPosts' | 'fightQuotes' | 'fightRowsOf' | 'ownStarts' | 'openMembers' | 'media' | 'ownerNamed'>>;
   /** Writes a pass inside one transaction; false before 0093. */
   readonly save: (pass: NarrativePass) => Promise<boolean>;
   /** The applied learned block's own yes/no cutoff (0086) and the model it was chosen on (0094); nulls: none, not recorded. */
@@ -186,6 +194,10 @@ export interface NarrativeResult {
   /** New groups that joined the narrative of their subject instead of becoming another, and newer duplicates merged into the older (core group/narrative-same.ts). */
   readonly joinedSame: number;
   readonly mergedSame: number;
+  /** New groups and loose good posts that joined an open narrative of any age by its video or picture (policy.v252, core group/narrative-archive.ts). */
+  readonly joinedArchive: number;
+  /** New groups and loose good posts that joined the narrative whose title the owner typed, by saying it (policy.v256). */
+  readonly joinedOwnerName: number;
   /** New narratives made, and narratives given new posts, this pass. */
   readonly created: number;
   readonly grown: number;
@@ -345,6 +357,11 @@ export function narrativeGrouper(deps: NarrativeDeps) {
   /* When the meme-war catch-up last read (policy.v162 `fight.native.catchUpEveryMs`); never yet: due on the first pass. */
   let lastCatchUp = Number.NEGATIVE_INFINITY;
   const traceOrigins = originTracer(deps.repo, () => deps.policy);
+  /* Every open narrative's videos and pictures, for the any-age join (policy.v252); none before the repo reads them. */
+  const repo = deps.repo;
+  const archive = repo.openMembers !== undefined && repo.media !== undefined
+    ? narrativeArchive({ repo: { openMembers: () => repo.openMembers?.() ?? Promise.resolve([]), media: (ids) => repo.media?.(ids) ?? Promise.resolve(new Map()), vectors: (ids, space, kind) => repo.vectors(ids, space, kind) }, policy: () => deps.policy, log: deps.log })
+    : null;
 
   async function vectorsFor(ids: readonly string[], space: string, kind: 'post' | 'picture', cache: Map<string, Float32Array>): Promise<void> {
     const missing = ids.filter((id) => !cache.has(id));
@@ -503,6 +520,134 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       else add(leadOf(target), c.members);
     });
     return { kept: { grown, created }, joined: joins.size, merges };
+  }
+
+  /**
+   * Step 5b: EVERY NARRATIVE, ANY AGE (policy.v252 `narrative.archive`, core group/narrative-archive.ts).
+   * A group the regroup would make a new narrative of, and each good post it left alone, joins the
+   * open narrative — however old — that carries its uploaded video or its picture at the bar (a group
+   * when half its posts do), instead of standing apart. Never into a narrative merged away or split
+   * this pass, one the owner hid, one he removed the post from or kept it apart from. A failed archive
+   * read changes nothing.
+   */
+  async function archiveStep(input: {
+    readonly kept: ReturnType<typeof keepNarratives>;
+    readonly used: readonly NarrativePostRow[];
+    readonly pinned: ReadonlyMap<string, string>;
+    readonly removedFrom: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly calls: NarrativeCalls;
+    readonly gone: ReadonlySet<string>;
+    readonly nowMs: number;
+  }): Promise<{ readonly kept: ReturnType<typeof keepNarratives>; readonly joined: number }> {
+    const p = deps.policy;
+    const unchanged = { kept: input.kept, joined: 0 };
+    if (!p.narrative.archive.on || archive === null) return unchanged;
+    await archive.refresh(input.nowMs);
+    const asPost = (r: NarrativePostRow) => ({ itemId: r.itemId, picture: pictureVectors.get(r.itemId) ?? null, video: videoKeyOf(r.media) });
+    const byId = new Map(input.used.map((r) => [r.itemId, r] as const));
+    const inGroups = new Set([...[...input.kept.grown.values()].flat(), ...input.kept.created.flatMap((c) => c.members)]);
+    const loose = input.used.filter((r) => !input.pinned.has(r.itemId) && !inGroups.has(r.itemId) && (pictureVectors.has(r.itemId) || videoKeyOf(r.media) !== null));
+    const candidates = [
+      ...input.kept.created.map((c) => ({ key: c.id, posts: c.members.flatMap((m) => { const r = byId.get(m); return r === undefined ? [] : [asPost(r)]; }), since: -1 })),
+      ...loose.map((r) => ({ key: `post:${r.itemId}`, posts: [asPost(r)], since: archive.since(r.itemId) })),
+    ];
+    const narratives = archive.view().filter((n) => !input.gone.has(n.id) && !hiddenByOwner(n.id, [...n.members], input.calls, p));
+    const membersOf = new Map(narratives.map((n) => [n.id, n.members] as const));
+    const blocked = (itemId: string, narrativeId: string): boolean =>
+      (input.removedFrom.get(itemId)?.has(narrativeId) ?? false) || [...(membersOf.get(narrativeId) ?? [])].some((m) => input.calls.apart.has(pairKey(itemId, m)));
+    const joins = archiveJoins(candidates, narratives, blocked, p);
+    archive.asked(loose.map((r) => r.itemId));
+    if (joins.size === 0) return unchanged;
+    const grown = new Map([...input.kept.grown].map(([k, v]) => [k, [...v]] as const));
+    const add = (target: string, posts: readonly string[]) => {
+      const free = posts.filter((m) => !(input.removedFrom.get(m)?.has(target) ?? false));
+      if (free.length > 0) grown.set(target, [...(grown.get(target) ?? []), ...free]);
+    };
+    const created: { id: string; members: readonly string[] }[] = [];
+    const told: string[] = [];
+    for (const c of input.kept.created) {
+      const j = joins.get(c.id);
+      if (j === undefined) created.push(c);
+      else {
+        add(j.into, c.members);
+        told.push(`${c.members.length} posts → ${j.into} (${j.how} ${j.score.toFixed(3)}, ${j.matched.length} carry it)`);
+      }
+    }
+    for (const r of loose) {
+      const j = joins.get(`post:${r.itemId}`);
+      if (j === undefined) continue;
+      add(j.into, [r.itemId]);
+      told.push(`${r.itemId} → ${j.into} (${j.how} ${j.score.toFixed(3)})`);
+    }
+    deps.log.info('posts joined an older narrative of the same meme', { joined: told.length, held: archive.size(), joins: told.slice(0, 20) });
+    return { kept: { grown, created }, joined: told.length };
+  }
+
+  /**
+   * Step 5c: THE OWNER'S NAME, ANY AGE (policy.v256 `narrative.ownerName`, core group/narrative-owner-name.ts).
+   * A group the regroup would make a new narrative of, and each good post it left alone, that joined
+   * nothing in 5b, joins the open narrative whose title the owner typed when its words say that title
+   * (half a group's posts) — "fat Lucia" into Fat Lucia, though every screenshot of it is another
+   * picture. Never into a narrative merged away or split this pass, one he hid, one he removed the post
+   * from or kept it apart from. A failed read changes nothing.
+   */
+  async function ownerNameStep(input: {
+    readonly kept: ReturnType<typeof keepNarratives>;
+    readonly used: readonly NarrativePostRow[];
+    readonly pinned: ReadonlyMap<string, string>;
+    readonly removedFrom: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly calls: NarrativeCalls;
+    readonly gone: ReadonlySet<string>;
+  }): Promise<{ readonly kept: ReturnType<typeof keepNarratives>; readonly joined: number }> {
+    const p = deps.policy;
+    const unchanged = { kept: input.kept, joined: 0 };
+    if (!p.narrative.ownerName.on || deps.repo.ownerNamed === undefined) return unchanged;
+    let rows: Awaited<ReturnType<NonNullable<typeof deps.repo.ownerNamed>>>;
+    try {
+      rows = await deps.repo.ownerNamed();
+    } catch (e) {
+      deps.log.warn('owner-named narratives not read this pass; no post joined by name', { err: errorText(e) });
+      return unchanged;
+    }
+    const named = rows
+      .filter((r) => !input.gone.has(r.narrativeId) && !hiddenByOwner(r.narrativeId, r.members, input.calls, p))
+      .map((r) => ({ id: r.narrativeId, title: r.title, members: new Set(r.members) }));
+    if (named.length === 0) return unchanged;
+    const byId = new Map(input.used.map((r) => [r.itemId, r] as const));
+    const inGroups = new Set([...[...input.kept.grown.values()].flat(), ...input.kept.created.flatMap((c) => c.members)]);
+    const loose = input.used.filter((r) => !input.pinned.has(r.itemId) && !inGroups.has(r.itemId));
+    const candidates = [
+      ...input.kept.created.map((c) => ({ key: c.id, posts: c.members.flatMap((m) => { const r = byId.get(m); return r === undefined ? [] : [{ itemId: m, text: r.body }]; }) })),
+      ...loose.map((r) => ({ key: `post:${r.itemId}`, posts: [{ itemId: r.itemId, text: r.body }] })),
+    ];
+    const membersOf = new Map(named.map((n) => [n.id, n.members] as const));
+    const blocked = (itemId: string, narrativeId: string): boolean =>
+      (input.removedFrom.get(itemId)?.has(narrativeId) ?? false) || [...(membersOf.get(narrativeId) ?? [])].some((m) => input.calls.apart.has(pairKey(itemId, m)));
+    const joins = ownerNameJoins(candidates, named, blocked, p);
+    if (joins.size === 0) return unchanged;
+    const grown = new Map([...input.kept.grown].map(([k, v]) => [k, [...v]] as const));
+    const add = (target: string, posts: readonly string[]) => {
+      const free = posts.filter((m) => !(input.removedFrom.get(m)?.has(target) ?? false));
+      if (free.length > 0) grown.set(target, [...(grown.get(target) ?? []), ...free]);
+    };
+    const created: { id: string; members: readonly string[] }[] = [];
+    const told: string[] = [];
+    for (const c of input.kept.created) {
+      const j = joins.get(c.id);
+      if (j === undefined) created.push(c);
+      else {
+        add(j.into, c.members);
+        told.push(`${c.members.length} posts → ${j.into} ("${j.title}", ${j.matched.length} say it)`);
+      }
+    }
+    for (const r of loose) {
+      const j = joins.get(`post:${r.itemId}`);
+      if (j === undefined) continue;
+      add(j.into, [r.itemId]);
+      told.push(`${r.itemId} → ${j.into} ("${j.title}")`);
+    }
+    deps.log.info('posts joined the narrative the owner named', { joined: told.length, joins: told.slice(0, 20) });
+    return { kept: { grown, created }, joined: told.length };
   }
 
   /**
@@ -738,7 +883,24 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     const keptRaw = keepNarratives({ groups, pinned, taken, removedFrom });
     const byId = new Map(used.map((r) => [r.itemId, r] as const));
     const same = await sameSubjectStep({ kept: keptRaw, byId, calls, callRows, removedFrom, nowMs, space, hideOf: (id, members) => hiddenByOwner(id, members, calls, p), ownerInto: new Set(merges.map((m) => m.into)) });
-    const kept = same.kept;
+    const archived = await archiveStep({
+      kept: same.kept,
+      used,
+      pinned,
+      removedFrom,
+      calls,
+      gone: new Set([...merges.map((m) => m.from), ...same.merges.map((m) => m.from), ...splits.pending.map((sp) => sp.from)]),
+      nowMs,
+    });
+    const named = await ownerNameStep({
+      kept: archived.kept,
+      used,
+      pinned,
+      removedFrom,
+      calls,
+      gone: new Set([...merges.map((m) => m.from), ...same.merges.map((m) => m.from), ...splits.pending.map((sp) => sp.from)]),
+    });
+    const kept = named.kept;
 
     const touchedIds = [...kept.grown.keys()];
     const storedOf = new Map((await deps.repo.byIds(touchedIds)).map((s) => [s.id, s] as const));
@@ -757,6 +919,18 @@ export function narrativeGrouper(deps: NarrativeDeps) {
          here; the projector, which reads every post's account, decides. */
       const shown = !hideOf(id, members) && (s.shown || narrativeShown(members.length, false, false, p, accountsOf(members)) === 'shown');
       narratives.push({ id, members, added, anchor: s.anchor, newestPostAtMs: newest > 0 ? newest : null, shown, changed: true });
+    }
+    /* ★ A narrative the owner built with "Add a post" is asked whether it shows, as one the regroup grew.
+       His adds are written apart from the regroup (store `added`), so a narrative they grew past
+       `minPosts` from `minAccounts` accounts stayed off the board until some new post joined it by
+       itself: Fat Lucia (22 Nov), nine posts from nine accounts, all added by him. Once, when it first
+       qualifies; nothing is written to it but `shown` (`added` empty). */
+    const ownerGrown = [...new Set(standingAdds.map((a) => a.into))].filter((id) => !kept.grown.has(id));
+    for (const s of ownerGrown.length === 0 ? [] : await deps.repo.byIds(ownerGrown)) {
+      if (s.shown) continue;
+      const members = [...new Set([...s.members.filter((m) => !(s.early ?? []).includes(m)), ...standingAdds.filter((a) => a.into === s.id).map((a) => a.itemId)])];
+      if (hideOf(s.id, members) || narrativeShown(members.length, false, false, p, accountsOf(members)) !== 'shown') continue;
+      narratives.push({ id: s.id, members, added: [], anchor: s.anchor, newestPostAtMs: s.newestPostAtMs ?? null, shown: true, changed: true });
     }
     for (const c of kept.created) {
       const shown = narrativeShown(c.members.length, c.members.length === 1 && single.has(c.members[0] ?? ''), hideOf(c.id, c.members), p, accountsOf(c.members)) === 'shown';
@@ -872,6 +1046,8 @@ export function narrativeGrouper(deps: NarrativeDeps) {
         retired: merges.length,
         joinedSame: same.joined,
         mergedSame: same.merges.length,
+        joinedArchive: archived.joined,
+        joinedOwnerName: named.joined,
         embedded,
         early: [...early.values()].reduce((sum, l) => sum + l.length, 0),
         earlyMatched: matchedNow,
@@ -961,13 +1137,15 @@ export function narrativeGrouper(deps: NarrativeDeps) {
 
   async function pass(): Promise<NarrativeResult> {
     const started = deps.now();
-    const none = (skipped: string): NarrativeResult => ({ skipped, considered: 0, good: 0, withVectors: 0, pairs: 0, narratives: 0, created: 0, grown: 0, shown: 0, retired: 0, joinedSame: 0, mergedSame: 0, titled: 0, embedded: 0, early: 0, earlyMatched: 0, earlyMs: 0, traced: 0, joinedStory: 0, mergedStory: 0, joinedFight: 0, seededFight: 0, usd: 0, ms: 0, left: {} as NarrativeResult['left'] });
+    const none = (skipped: string): NarrativeResult => ({ skipped, considered: 0, good: 0, withVectors: 0, pairs: 0, narratives: 0, created: 0, grown: 0, shown: 0, retired: 0, joinedSame: 0, mergedSame: 0, joinedArchive: 0, joinedOwnerName: 0, titled: 0, embedded: 0, early: 0, earlyMatched: 0, earlyMs: 0, traced: 0, joinedStory: 0, mergedStory: 0, joinedFight: 0, seededFight: 0, usd: 0, ms: 0, left: {} as NarrativeResult['left'] });
     if (!deps.policy.narrative.on) return none('switched off (Policy.narrative.on)');
     const grouped = await group();
     if (typeof grouped === 'string') return none(grouped);
     if (deps.mode !== 'live') return { ...grouped.result, skipped: 'dry run: nothing written', titled: 0, usd: 0, ms: deps.now() - started };
     let usd = grouped.embedUsd;
     if (!(await deps.save(grouped.pass))) return none('0093 not applied: nothing written');
+    /* What this pass placed is in the archive at once, from the pictures it already holds (policy.v252). */
+    archive?.add(grouped.pass.narratives.flatMap((x) => (x.added ?? x.members).map((itemId) => ({ narrativeId: x.id, itemId, picture: pictureVectors.get(itemId) ?? null, media: grouped.posts.get(itemId)?.media }))));
     let titled = 0;
     try {
       const t = await titles(grouped);

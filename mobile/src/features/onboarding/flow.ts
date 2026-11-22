@@ -2,7 +2,8 @@
  * THE ORDER OF SIGN-UP — which screen comes next, decided from facts, with no screen drawn. Pure,
  * so the order runs under `node --test`.
  *
- * Before sign-in (the door, features/landing): Welcome, Create account, then for email the address
+ * Before sign-in (the door, features/landing): Welcome, Add to Home Screen (iPhone Safari in a tab,
+ * once per phone, the same 'home' step as after sign-in), Create account, then for email the address
  * and the six-digit code; Apple, Google and X leave for the provider's page instead. After sign-in
  * and the invite gate (shared/sign-in.ts): Username, Photo, Add to Home Screen, Alerts, Done.
  *
@@ -19,7 +20,7 @@
  * is told sign-up finished; a flow that ended without it would ask the member again next launch.
  */
 
-export type DoorStep = 'welcome' | 'methods' | 'email' | 'code';
+export type DoorStep = 'welcome' | 'home' | 'methods' | 'email' | 'code';
 export type Step = 'username' | 'photo' | 'home' | 'alerts' | 'done';
 
 export interface StepFacts {

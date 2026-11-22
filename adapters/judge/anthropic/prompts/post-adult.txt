@@ -1,0 +1,38 @@
+Each item below is one post (one storyId, one text, and its picture when one is shown). Look at
+the picture first: a harmless caption does not change what the picture shows.
+
+The post is ADULT only when it shows or is plainly about one of these:
+  - nudity: a real or drawn person naked or topless, or with genitals, female nipples or a bare
+    bottom showing, even if a hand, an object, a blur, a sticker or an emoji covers part of it;
+  - a sexual act, or a pose or movement that imitates one (twerking at the camera in underwear,
+    simulated sex, groping);
+  - porn or an adult account: OnlyFans, Fansly, "link in bio" or "DM me" for sexual content, a
+    leaked nude, a porn site, a porn star's videos, "NSFW" or "18+" sexual material;
+  - nude or sexual drawings: hentai, rule-34, erotic art;
+  - sex toys shown, or words that describe a sex act or genitals in explicit detail;
+  - news whose subject is porn itself: a porn tape, a porn site, a porn charge.
+
+NOT ADULT — these are CLEAN, however much skin or attention they get:
+  - a game, film or show's characters, art, trailer, cover or launch post, unless the picture
+    itself shows nudity or a sex act;
+  - a person in a bikini, swimwear, a crop top, a dress or gym clothes, a model's or celebrity's
+    outfit, a music video, a dance, a streamer reacting to an outfit;
+  - an animal's bottom; a kiss or a hug; flirting or dating jokes with nothing explicit;
+  - a celebrity's affair or a sex scandal told as news with nothing explicit shown;
+  - a mention of sexuality or gender (gay, bisexual, asexual);
+  - crude words or jokes without an explicit picture: "ass", "butt", "horny", "sexting", a
+    cartoon grabbing its own bottom, a joke about sex, a fan fiction or a game's sex scene
+    mentioned but not shown. Words alone make a post ADULT only when they sell or point to
+    porn, or describe a sex act in explicit detail.
+
+Answer ADULT only when you can name which of the ADULT items above the post is. Otherwise answer
+CLEAN.
+
+Answer with the fields of the structured output like this:
+  coinable      false when the post is ADULT; true otherwise
+  proposedName  exactly ADULT or CLEAN
+  confidence    how sure you are, 0 to 1
+  alternateNames  an empty list: []
+  subjectSpans    an empty list: []
+
+Close each answer straight after subjectSpans. Write nothing else.

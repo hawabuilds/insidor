@@ -33,6 +33,7 @@ import { createRunningCoins } from './running-coins.ts';
 import { isCallsWindow, type createCalls } from './calls.ts';
 import { createLaunchOdds } from './launch-odds.ts';
 import { pictureFiles, pictureLinks, withFile, withPictureFiles } from './post-pics.ts';
+import { withCardMedia } from './card-media.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { withStoryTags } from './story-tags.ts';
 import { withTranslations } from './translations.ts';
@@ -352,19 +353,27 @@ async function rising(feedId: string, deps: Deps): Promise<Reply> {
 
 /**
  * A feed's cards with their English (translations.ts), their narrative (story-tags.ts), our copy
- * of their picture (post-pics.ts), the face of the account a card quotes (quote-faces.ts) and the
- * video the card can play (card-video.ts), the five reads sent at once. Each leaves a card it adds nothing
- * to as the same object, so the answers are put together card by card.
+ * of their picture (post-pics.ts), the face of the account a card quotes (quote-faces.ts), the
+ * video the card can play (card-video.ts), and the size of its picture and every picture of a
+ * post that holds several (card-media.ts), the six reads sent at once. Each leaves a card it adds
+ * nothing to as the same object, so the answers are put together card by card.
  */
 async function withCardAdditions(db: Deps['db'], cards: readonly unknown[]): Promise<readonly unknown[]> {
-  const [translated, tagged, files, faces, videos] = await Promise.all([withTranslations(db, cards), withStoryTags(db, cards), pictureFiles(db, cards.flatMap(pictureLinks)), quoteFaces(db, cards), withCardVideos(db, cards)]);
+  const [translated, tagged, files, faces, videos, pictured] = await Promise.all([withTranslations(db, cards), withStoryTags(db, cards), pictureFiles(db, cards.flatMap(pictureLinks)), quoteFaces(db, cards), withCardVideos(db, cards), withCardMedia(db, cards)]);
   return translated.map((card, i) => {
     const tag = tagged[i];
     const withTag = tag === cards[i] || typeof tag !== 'object' || tag === null ? card : { ...(card as Record<string, unknown>), inStory: (tag as Record<string, unknown>)['inStory'] };
     const video = videos[i] === cards[i] ? undefined : (videos[i] as Record<string, unknown> | undefined)?.['video'];
-    const out = video === undefined ? withTag : { ...(withTag as Record<string, unknown>), video };
-    return withQuoteFace(withFile(out, files), faces);
+    const withVideo = video === undefined ? withTag : { ...(withTag as Record<string, unknown>), video };
+    return withQuoteFace(withFile({ ...(withVideo as Record<string, unknown>), ...cardMediaOf(pictured[i], cards[i]) }, files), faces);
   });
+}
+
+/** What card-media.ts added to one card (`thumbSize`, `gallery`), to lay over the card as the other reads left it; nothing when it added nothing. */
+function cardMediaOf(added: unknown, card: unknown): Record<string, unknown> {
+  if (added === card || typeof added !== 'object' || added === null) return {};
+  const a = added as Record<string, unknown>;
+  return { ...(a['thumbSize'] === undefined ? {} : { thumbSize: a['thumbSize'] }), ...(a['gallery'] === undefined ? {} : { gallery: a['gallery'] }) };
 }
 
 /**
@@ -543,10 +552,10 @@ async function sources(viewId: string, deps: Deps): Promise<Reply> {
  * A coin route's reply; when it does not know the coin, the coin is looked up by its address once
  * (search.ts `open`) and the route asked again. Null: no source lists it either.
  */
-async function orOpened<T>(assetKey: string, deps: Deps, answer: () => Promise<T | null>): Promise<T | null> {
+async function orOpened<T>(assetKey: string, deps: Deps, answer: () => Promise<T | null>, held = false): Promise<T | null> {
   const first = await answer();
   if (first !== null || deps.search === undefined) return first;
-  return (await deps.search.open(assetKey)) ? answer() : null;
+  return (await deps.search.open(assetKey, held)) ? answer() : null;
 }
 
 /**
@@ -648,7 +657,9 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
       if (segments.length === 1 && head === 'search') return await deps.search.search(new URLSearchParams(rawUrl.split('?')[1] ?? '').get('q'), client);
       if (segments.length === 2 && head === 'coin' && param !== undefined) {
         const search = deps.search;
-        return (await orOpened(param, deps, () => search.facts(param))) ?? NOT_FOUND;
+        /* `?held=1`: the person's own Portfolio row, which opens even a scam coin (search.ts `facts`). */
+        const held = new URLSearchParams(rawUrl.split('?')[1] ?? '').get('held') === '1';
+        return (await orOpened(param, deps, () => search.facts(param, held), held)) ?? NOT_FOUND;
       }
       if (segments.length === 2 && head === 'ticker' && param !== undefined) return await deps.search.ticker(param, client);
       /* An unsure feed post's same-named coins: what "See 3 coins" opens (same-name.ts). */

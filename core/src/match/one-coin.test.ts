@@ -410,3 +410,24 @@ test('★ the crash switch: under the share, a coin made for the post worth twic
   const standing = c('WRONG', 1_002, trades({ cap: 100, peakCap: 177, capUsd: 100_000, netBuy: 10 }), { evidence: ['link'] });
   assert.equal(held(pickOneCoin([standing, real], holder, NOW, true, BARS)), 'WRONG');
 });
+
+test('★ $CHUD (19 Nov): on readings, a coin our record saw from launch with four buyers at $83K is out, held or not', () => {
+  const read = { capUsd: 83_236, peakCapUsd: 83_236, liquidityUsd: null };
+  const chud = (uniqueBuyers: number, firstTradeMs: number | null) => c('CHUD', 1_005, null, { market: read, record: { uniqueBuyers, firstTradeMs } });
+  const o = pickOneCoin([chud(4, 1_006 * MIN)], null, NOW, false, BARS);
+  assert.equal(o.kind, 'waiting');
+  assert.equal(o.kind === 'waiting' && o.standings[0]?.out, 'thin_buyers');
+  /* Held: let go. */
+  const held = pickOneCoin([chud(4, 1_006 * MIN)], { address: 'CHUD', sinceMs: 1_007 * MIN }, NOW, false, BARS);
+  assert.equal(held.kind === 'waiting' && held.droppedHolder, 'CHUD');
+  /* A record that starts late counted only the buyers since ($Retard): no claim, judged on its cap. */
+  assert.equal(pickOneCoin([chud(4, 1_200 * MIN)], null, NOW, false, BARS).kind, 'picked');
+  /* No record, or no first trade: no claim. */
+  assert.equal(pickOneCoin([c('CHUD', 1_005, null, { market: read })], null, NOW, false, BARS).kind, 'picked');
+  assert.equal(pickOneCoin([chud(4, null)], null, NOW, false, BARS).kind, 'picked');
+  /* Enough buyers, or a cap they carry: judged as before. */
+  assert.equal(pickOneCoin([chud(P.minUniqueBuyers, 1_006 * MIN)], null, NOW, false, BARS).kind, 'picked');
+  assert.equal(pickOneCoin([c('CHUD', 1_005, null, { market: { capUsd: 20_000, peakCapUsd: 20_000, liquidityUsd: null }, record: { uniqueBuyers: 6, firstTradeMs: 1_006 * MIN } })], null, NOW, false, BARS).kind, 'picked');
+  /* Switched off: judged as before. */
+  assert.equal(pickOneCoin([chud(4, 1_006 * MIN)], null, NOW, false, oneCoinBars({ ...P, thinBuyers: { on: false, recordFromLaunchMs: 300_000 } })).kind, 'picked');
+});

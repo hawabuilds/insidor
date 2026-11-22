@@ -346,9 +346,12 @@ export async function fetchTickerCoins(ticker: string, signal?: AbortSignal): Pr
   return decodeTickerCoins(await read(`/ticker/${encodeURIComponent(ticker)}/coins`, signal));
 }
 
-/** A coin opened from search: what the search said about it. */
-export async function fetchSearchedCoin(coinId: string, signal?: AbortSignal): Promise<SearchedCoin> {
-  return decodeSearchedCoin(await read(`/coin/${encodeURIComponent(coinId)}`, signal));
+/**
+ * A coin opened from search: what the search said about it. `held`: opened from the person's own
+ * holdings, which the read answers even for a coin it keeps out of every list (a scam coin).
+ */
+export async function fetchSearchedCoin(coinId: string, signal?: AbortSignal, held = false): Promise<SearchedCoin> {
+  return decodeSearchedCoin(await read(`/coin/${encodeURIComponent(coinId)}${held ? '?held=1' : ''}`, signal));
 }
 
 /** The Narratives list: the board's stories as whole pages, in the board's order. */

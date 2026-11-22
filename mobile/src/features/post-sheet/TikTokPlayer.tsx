@@ -37,7 +37,8 @@ import { playerSays, playerUrl, RETRIES, SILENT_WAIT_MS } from './tiktok-player.
 import styles from './post-sheet.module.css';
 import own from './post-media.module.css';
 
-export function TikTokPlayer({ id, posterUrl, height, onFail }: { id: string; posterUrl: string; height: number; onFail: () => void }) {
+/** `height`: the box's height in px (the post sheet's), or "100%" to fill a box that already has its shape (a feed card's). */
+export function TikTokPlayer({ id, posterUrl, height, onFail }: { id: string; posterUrl: string; height: number | string; onFail: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   /* Each reload is a new frame (its `key`), so the player starts clean with the cookie it now has. */
   const [attempt, setAttempt] = useState(0);

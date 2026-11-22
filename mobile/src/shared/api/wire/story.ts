@@ -205,6 +205,8 @@ export interface RowPost {
   readonly thumbUrl: string | null;
   readonly thumbFile: string | null;
   readonly thumbIsVideo: boolean;
+  /** How big its picture is, as a For You card's (`RisingPost.thumbSize`); absent when the source reported none. */
+  readonly thumbSize?: { readonly width: number; readonly height: number };
   /** Its own playable file, as a For You card's (`RisingPost.video`); absent for a picture or TikTok. */
   readonly video?: { readonly playUrl: string; readonly loops: boolean };
   readonly postedAt: Instant;

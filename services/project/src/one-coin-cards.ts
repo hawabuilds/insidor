@@ -18,6 +18,7 @@
  *                            launched N minutes after) — a link is evidence, the pick is the coin.
  *   waiting / none           Create: `none` when no coin was made after the post, else `unsure`
  *                            with up to three, "See N coins", for everyone.
+ *   a scam coin picked       no pick: Create (scam-coins.ts). The owner's own coin still stands.
  *   no pick row yet          the card as the name search left it while the search is still
  *                            pending or failed (a dash, "Couldn't check"); otherwise Create.
  *
@@ -32,6 +33,8 @@
 import type { Db } from '@insidor/store';
 import { missingTable } from '@insidor/store';
 
+import { notScam } from './scam-coins.ts';
+
 import type { WireCoin, WireCoinEvidence, WirePostCoinLink, WireRacingCoin } from './wire.ts';
 
 /** A post's pick as the card needs it: the coin, or none, and the ties that found it. */
@@ -44,18 +47,31 @@ export interface CardPick {
   readonly racing?: readonly string[];
 }
 
-/** Each post's pick (0113), with the ties its candidate row recorded. Empty before 0113. */
+/**
+ * A pick whose coin is marked a scam (scam-coins.ts): no pick, so the card offers Create, never Buy.
+ * 'none', not 'waiting': the runner will not pick again for an old post, and nothing is pending.
+ */
+const scamPick: CardPick = { address: null, outcome: 'none', ties: [], launchedAfterMs: null, racing: [] };
+
+/**
+ * Each post's pick (0113), with the ties its candidate row recorded. Empty before 0113. A pick of a
+ * scam coin is no pick, and a scam coin is off the race's coins (scam-coins.ts).
+ */
 export async function loadPostPicks(db: Db, itemIds: readonly string[]): Promise<ReadonlyMap<string, CardPick>> {
   if (itemIds.length === 0) return new Map();
   try {
-    const rows = await db.query<{ item_id: string; address: string | null; outcome: CardPick['outcome']; ties: unknown; after: number | string | null; racing: unknown }>(
-      `select p.item_id, p.address, p.outcome, c.evidence -> 'ties' as ties, (c.evidence ->> 'launchedAfterMs') as after, p.evidence -> 'racing' as racing
+    const rows = await db.query<{ item_id: string; address: string | null; outcome: CardPick['outcome']; ties: unknown; after: number | string | null; racing: unknown; scam?: boolean | null }>(
+      `select p.item_id, p.address, p.outcome, c.evidence -> 'ties' as ties, (c.evidence ->> 'launchedAfterMs') as after,
+              (select coalesce(jsonb_agg(x.a), '[]'::jsonb)
+                 from jsonb_array_elements_text(case when jsonb_typeof(p.evidence -> 'racing') = 'array' then p.evidence -> 'racing' else '[]'::jsonb end) x(a)
+                where ${notScam('x.a')}) as racing,
+              (p.address is not null and not ${notScam('p.address')}) as scam
          from internal.post_coin_pick p
          left join internal.one_coin_candidate c on c.item_id = p.item_id and c.address = p.address
         where p.item_id = any($1::text[])`,
       [[...itemIds]],
     );
-    return new Map(rows.map((r) => [r.item_id, {
+    return new Map(rows.map((r) => [r.item_id, r.scam === true ? scamPick : {
       address: r.address,
       outcome: r.outcome,
       ties: Array.isArray(r.ties) ? r.ties.filter((t): t is string => typeof t === 'string') : [],
@@ -68,12 +84,13 @@ export async function loadPostPicks(db: Db, itemIds: readonly string[]): Promise
   }
 }
 
-/** Each narrative's picked coin (0113): the address, or null for waiting and none. Empty before 0113. */
+/** Each narrative's picked coin (0113): the address, or null for waiting and none — and for a scam coin (scam-coins.ts). Empty before 0113. */
 export async function loadNarrativePicks(db: Db, narrativeIds: readonly string[]): Promise<ReadonlyMap<string, string | null>> {
   if (narrativeIds.length === 0) return new Map();
   try {
     const rows = await db.query<{ narrative_id: string; address: string | null }>(
-      `select narrative_id, address from internal.narrative_coin_pick where narrative_id = any($1::text[])`,
+      `select p.narrative_id, case when p.address is not null and ${notScam('p.address')} then p.address end as address
+         from internal.narrative_coin_pick p where p.narrative_id = any($1::text[])`,
       [[...narrativeIds]],
     );
     return new Map(rows.map((r) => [r.narrative_id, r.address] as const));

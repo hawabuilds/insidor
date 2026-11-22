@@ -250,7 +250,7 @@ function Screen({ route, create, unread, onAlertsSeen, readUnread }: ScreenProps
     case 'search':
       return <Search />;
     case 'token':
-      return <SearchedToken key={route.coinId} coinId={route.coinId} note={route.unproven === true ? NOT_PROVEN : null} />;
+      return <SearchedToken key={route.coinId} coinId={route.coinId} note={route.unproven === true ? NOT_PROVEN : null} {...(route.held === true ? { held: true, back: { screen: 'portfolio' } } : {})} />;
     case 'learn':
       return <Learn />;
     case 'alerts':

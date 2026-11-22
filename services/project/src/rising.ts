@@ -121,6 +121,8 @@
  * the narrative's own row has since stopped naming.
  */
 
+import { adultAmong } from './adult-posts.ts';
+import { loadOwnerRepeat, withOwnerRepeat } from './owner-repeat.ts';
 import type { Millis } from '@insidor/contracts';
 import { COIN_MODEL_TARGETS, DEFAULT_POLICY, type CoinModelTarget } from '@insidor/contracts/policy.ts';
 import { clearsReachBar, coinVouches, heldKind, passesAsViral, viralEligible, type ViralAnswer, type PostCoinCalls, type StoryCoin, isShillText, passesWithSignal, postRankScore, postScoreReason, postSignals, type CryptoSignal, type HeldKind, type PassRoute, type ReachLevel, type ScoreFit } from '@insidor/core';
@@ -128,6 +130,7 @@ import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.
 import { freshForYou, recentGrowthPerMinute } from './fyp-freshness.ts';
 import { overJunkBar } from './junk-bar.ts';
 import { loadMembership, writeMembership, type Membership } from './feed-members.ts';
+import { writeScrollVariety } from './scroll-variety.ts';
 import { changedPosts, frameCursor, lockForYou, type QuickCursor } from './for-you-lock.ts';
 import type { BarCheck } from './bar-cross.ts';
 import { PgCoinPostCheckRepo, PgFeedRejectionRepo, PgFinderRepo, PgViralMomentRepo, type CoinVouchRow, type Db, type FeedRejectionReason } from '@insidor/store';
@@ -147,6 +150,7 @@ import { loadPromotedPicks, loadPromotions, NO_PROMOTED_PICKS, promotionOn, with
 import { projectCoin } from './project.ts';
 import { loadCoinCalls, withOwnerCall, type OwnerPostCall } from './owner-calls.ts';
 import { loadStoryCoins } from './story-coins.ts';
+import { loadScamCoins } from './scam-coins.ts';
 import { withPlausibleLists } from './coin-list.ts';
 import { liveCoinLine, loadPostPicks, type CardPick } from './one-coin-cards.ts';
 import { writeSameNameCoins } from './same-name.ts';
@@ -155,7 +159,7 @@ import { loadRunningOlder, type WireOlderCoin } from './older-coins.ts';
 import { loadOlderTrading, olderTradingLine } from './older-trading.ts';
 import { permalinkFor } from './permalinks.ts';
 import { forYouTime, loadShares, projectShare, type WireSharedBy } from './resurfaced.ts';
-import { accountKey, loadTopicLinks, topicsOf, withVariety, type ShareRule } from './variety.ts';
+import { accountKey, loadTopicLinks, mentionLinks, topicsOf, withVariety, type ShareRule } from './variety.ts';
 import { projectReach, projectSpark } from './project.ts';
 import type { ReachReading } from './project.ts';
 import { assertNoInternalVocabulary, instant, WireLeakError } from './wire.ts';
@@ -494,7 +498,12 @@ export async function loadCandidates(
         and ($3::text[] is null or f.item_id = any($3::text[]))`,
     [new Date(sinceMs).toISOString(), [...members], only === null ? null : [...only], [...uncredited], DEFAULT_POLICY.group.image.space],
   );
-  const rows = await withWords(db, bare);
+  /* ★ A post marked adult (0181) is no candidate on any route, the running coin's included (adult-posts.ts). */
+  const adult = await adultAmong(db, bare.map((r) => r.item_id));
+  const kept = await withWords(db, adult.size === 0 ? bare : bare.filter((r) => !adult.has(r.item_id)));
+  /* ★ A name or account the owner keeps calling "not a meme" is filed as the held kind OWNER_REPEAT
+     (owner-repeat.ts, store 0183; policy.v250), on every route this loader feeds. */
+  const rows = withOwnerRepeat(kept, await loadOwnerRepeat(db, DEFAULT_POLICY), DEFAULT_POLICY);
   const gone = await loadDeleted(db, rows.map((r) => r.item_id));
   return gone.size === 0 ? rows : rows.map((r) => (gone.has(r.item_id) ? { ...r, deleted_at: gone.get(r.item_id) ?? null } : r));
 }
@@ -611,14 +620,18 @@ export interface CoinCheck {
   readonly none: boolean;
 }
 
-/** Each post's check from the owner's calls on it and on its story; a post with nothing to check is absent. */
-export function coinChecks(itemIds: readonly string[], calls: ReadonlyMap<string, PostCoinCalls>, stories: ReadonlyMap<string, StoryCoin>): ReadonlyMap<string, CoinCheck> {
+/**
+ * Each post's check from the owner's calls on it and on its story; a post with nothing to check is absent.
+ * ★ A SCAM COIN (`scam`, scam-coins.ts) is wrong for every post: off its lists, its story's coin, its
+ * proven coin and the older coins it trades with, exactly as a coin the owner called wrong.
+ */
+export function coinChecks(itemIds: readonly string[], calls: ReadonlyMap<string, PostCoinCalls>, stories: ReadonlyMap<string, StoryCoin>, scam: ReadonlySet<string> = new Set()): ReadonlyMap<string, CoinCheck> {
   const out = new Map<string, CoinCheck>();
   for (const id of itemIds) {
     const own = calls.get(id);
     const story = stories.get(id);
-    const wrong = new Set([...(own?.wrong.keys() ?? []), ...(story?.wrong ?? [])]);
-    /* The owner's own coin on the post is never kept off it by a story's wrong call. */
+    const wrong = new Set([...(own?.wrong.keys() ?? []), ...(story?.wrong ?? []), ...scam]);
+    /* The owner's own coin on the post is never kept off it by a story's wrong call, nor by a scam mark. */
     if (own?.own !== null && own?.own !== undefined) wrong.delete(own.own.address);
     const none = own?.none === true;
     if (wrong.size > 0 || none) out.set(id, { wrong, none });
@@ -1117,7 +1130,7 @@ export async function buildRising(
   const rowIds = rows.map((row) => row.item_id);
   const calls = await loadCoinCalls(db, null, nowMs);
   const stories = await loadStoryCoins(db, rowIds, calls, policy);
-  const checks = coinChecks(rowIds, calls, stories);
+  const checks = coinChecks(rowIds, calls, stories, await loadScamCoins(db));
   const searched0 = new Map([...(await loadPostLookups(db, rowIds))].map(([id, l]) => [id, lookupWithoutWrong(l, checks.get(id))] as const));
   /* ★ AND THE JUDGE'S "NO" (Policy.oneCoin.postCheck, store 0151): a coin the name search found that the
      judge, shown both sides' words and pictures, called about something else is off the list before it is
@@ -1374,12 +1387,14 @@ export async function varied<P extends { readonly at: number; readonly post: Wir
   const byId = new Map(rows.map((row) => [row.item_id, row] as const));
   const rules: ShareRule[] = [];
   if (policy.rising.varietyOn) {
-    const { guesses, alike } = await loadTopicLinks(db, ids, policy.rising.varietySameMeaning, policy.group.image.postSpace);
+    const { guesses, alike } = await loadTopicLinks(db, ids, policy.rising.varietySameMeaning, policy.group.image.postSpace, policy.rising.varietyMentions.samePicture);
     const facts = new Map(ids.map((id) => {
       const row = byId.get(id);
-      return [id, { storyId: row?.story_id ?? null, name: row?.proposed_name ?? guesses.get(id) ?? null }] as const;
+      return [id, { storyId: row?.story_id ?? null, name: row?.proposed_name ?? guesses.get(id) ?? null, words: `${row?.body ?? ''} ${guesses.get(id) ?? ''}` }] as const;
     }));
-    rules.push({ groupOf: topicsOf(ids, facts, alike), perWindow: policy.rising.varietyPerWindow, window: policy.rising.varietyWindow });
+    const m = policy.rising.varietyMentions;
+    const mentions = m.on ? mentionLinks(ids, facts, m) : [];
+    rules.push({ groupOf: topicsOf(ids, facts, alike, mentions), perWindow: policy.rising.varietyPerWindow, window: policy.rising.varietyWindow });
   }
   if (policy.rising.authorShare.on) {
     /* A post whose row was not loaded has no known account and is its own group. */
@@ -1632,6 +1647,8 @@ export async function projectRisingFeeds(
   const written = (await writeRising(db, 'fyp', frame.fyp)) + (await writeRising(db, 'popular', frame.popular));
   /* The late route's posts under the cut join For You's list beside the frame's own (late-no-coin.ts). */
   if (membership !== null) await writeMembership(db, nowMs, { fyp: [...frame.fyp, ...(frame.lateJoins ?? [])], popular: frame.popular }, frame.members, membership.refresh, [...(frame.promotions ?? [])]);
+  /* The scroll under the live list keeps the same topic and account shares (scroll-variety.ts, 0182). */
+  if (membership !== null) await writeScrollVariety(db, nowMs, policy);
   /* The posts shown by the coin-first route alone: recorded once, so each joins by it once (0116). */
   await recordAdmitted(db, frame.fyp.filter((p) => frame.coinFirst?.has(p.id) === true).map((p) => p.id), nowMs);
   return written;

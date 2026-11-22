@@ -23,6 +23,12 @@
  * posted time. It is an index range (0075 `feed_post_scroll_idx`): about 630 rows on 2026-10-24,
  * 30 ms a page, where the unbounded read walked all 2,100 members and took 120 ms, growing daily.
  *
+ * ★ AND THE SAME BALANCE AS THE LIVE LIST (the owner, 2026-11-22: "gta flooded the fyp"). A member the
+ * projector finds over its topic's or account's share of the scroll (services/project
+ * scroll-variety.ts) is marked `crowded` (store 0182) and its page skips it; the mark is recomputed
+ * every frame, so it returns once its topic thins out. Before 0182 the column does not exist and every
+ * page is an error: the migration goes in before this is deployed.
+ *
  * Popular keeps the join order: its frame is by views, not time, so there is no time order to
  * continue. Its cursor is when the post joined, which is written once and never moved
  * (feed-members.ts), and its frame's own posts are left out because the phone shows them above.
@@ -98,6 +104,7 @@ with page as (
      and f.withdrawn_at is null
      and f.payload is not null
      and f.first_shown_at >= $4::timestamptz
+     and not f.crowded
      and (${FOR_YOU_AT} < $1::timestamptz or (${FOR_YOU_AT} = $1::timestamptz and f.item_id collate "C" > $2::text collate "C"))
    order by cursor_at desc, f.item_id collate "C" asc
    limit $3

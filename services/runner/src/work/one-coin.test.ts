@@ -13,7 +13,8 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { CandidateRow, ExistingCoinRow, PickWrite, PriorCoinRow, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import type { Logger } from '../log.ts';
-import { gateWrite, holderOf, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
+import { contendersOf, gateWrite, holderOf, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
+import { ownerRow } from './owner-name-coin.ts';
 
 const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined, child: () => quiet } as unknown as Logger;
 const MIN = 60_000;
@@ -403,7 +404,7 @@ test('★ the volume-bot screen ($Grok, 10 Nov): a pick held on a coin traded by
   const w = world({ candidates: [cand], trades: null, picks: new Map([[ID, held]]) });
   const d = deps(w);
   /* 133, 133, 133, 129 buys a minute, three in four buyers seen before. */
-  const bot = [133, 133, 133, 132].map((buys, i) => ({ t: NOW - (10 - i) * MIN, buys, buyers: buys, newBuyers: 35 }));
+  const bot = [133, 133, 133, 132].map((buys, i) => ({ t: NOW - (10 - i) * MIN, buys, buyers: buys, newBuyers: 35, sells: 20 }));
   const state = newOneCoinState();
   await oneCoinPass({
     ...d,
@@ -417,6 +418,89 @@ test('★ the volume-bot screen ($Grok, 10 Nov): a pick held on a coin traded by
     },
   }, state);
   assert.ok(state.volumeBots.has('BOT'));
+  assert.equal(w.picks.get(ID)?.outcome, 'none');
+});
+
+test('★ the slow drip ($GTA6 A4BeF, 18 Nov): 9 buys a minute, no sells, returning wallets, hours ago, still lets the pick go', async () => {
+  const ID = 'x:gta6-bot';
+  const held: StoredPick = { subjectId: ID, address: 'DRIP', outcome: 'picked', decidedAtMs: NOW - 20 * MIN, evidence: {} };
+  const cand: CandidateRow = { itemId: ID, address: 'DRIP', path: 'launch', evidence: { ties: ['name_text'] }, launchedAtMs: NOW - 25 * MIN, foundAtMs: NOW - 25 * MIN };
+  const w = world({ candidates: [cand], trades: null, picks: new Map([[ID, held]]) });
+  const d = deps(w);
+  /* Forty minutes of the drip, ending ten hours ago: past the $Grok bars' two hours, inside the drip's two days. */
+  const drip = Array.from({ length: 40 }, (_, i) => ({ t: NOW - 10 * 60 * MIN - (40 - i) * MIN, buys: 9, buyers: 9, newBuyers: 0, sells: 0 }));
+  let since = 0;
+  const marked: string[] = [];
+  const state = newOneCoinState();
+  await oneCoinPass({
+    ...d,
+    holders: async () => Array.from({ length: 20 }, (_, i) => String(1_000_000 + i * 7_919)),
+    repo: {
+      ...d.repo,
+      openCandidates: async () => [],
+      heldPickCoins: async () => ['DRIP'],
+      heldPicksOn: async (kind) => (kind === 'post' ? [{ pick: held, members: [ID] }] : []),
+      botMinutes: async (_a, sinceMs) => {
+        since = sinceMs;
+        return new Map([['DRIP', drip.filter((m) => m.t >= sinceMs)]]);
+      },
+      markScams: async (rows) => {
+        marked.push(...rows.map((r) => `${r.address}:${r.kind}`));
+      },
+    },
+  }, state);
+  assert.equal(since, NOW - DEFAULT_POLICY.oneCoin.volumeBot.drip.lookbackMs);
+  assert.ok(state.volumeBots.has('DRIP'));
+  assert.deepEqual(marked, ['DRIP:drip'], 'marked for every surface (0178)');
+  assert.equal(w.picks.get(ID)?.outcome, 'none');
+});
+
+test('★ the owner\'s coin for a name (GTA, 18 Nov): a held GTA post on a bot coin goes to his coin, which no screen holds back', async () => {
+  const ID = 'x:gta-post';
+  const OWN = 'BsbsB3WLq7vbY5En3MBCAsTrcwaCxNKY2Mp5pGuLpump';
+  const held: StoredPick = { subjectId: ID, address: 'DRIP', outcome: 'picked', decidedAtMs: NOW - 20 * MIN, evidence: {} };
+  const bot: CandidateRow = { itemId: ID, address: 'DRIP', path: 'launch', evidence: { ties: ['name_guess'] }, launchedAtMs: NOW - 25 * MIN, foundAtMs: NOW - 25 * MIN };
+  const own = ownerRow(ID, OWN, NOW - 30 * MIN);
+  const w = world({ candidates: [bot, own], trades: null, picks: new Map([[ID, held]]) });
+  const d = deps(w);
+  const drip = Array.from({ length: 40 }, (_, i) => ({ t: NOW - (40 - i) * MIN, buys: 9, buyers: 9, newBuyers: 0, sells: 0 }));
+  const state = newOneCoinState();
+  state.volumeBots.add(OWN); /* even read as a bot, his word stands */
+  await oneCoinPass({
+    ...d,
+    holders: async () => Array.from({ length: 20 }, () => '1000'),
+    repo: {
+      ...d.repo,
+      openCandidates: async () => [],
+      heldPickCoins: async () => ['DRIP'],
+      heldPicksOn: async (kind) => (kind === 'post' ? [{ pick: held, members: [ID] }] : []),
+      botMinutes: async () => new Map([['DRIP', drip]]),
+    },
+  }, state);
+  assert.equal(w.picks.get(ID)?.outcome, 'picked');
+  assert.equal(w.picks.get(ID)?.address, OWN);
+});
+
+test('★ a coin on the store\'s scam list (0178) is let go after a restart, though no screen has seen it this run', async () => {
+  const ID = 'x:owner-scam';
+  const held: StoredPick = { subjectId: ID, address: 'MARKED', outcome: 'picked', decidedAtMs: NOW - 20 * MIN, evidence: {} };
+  const cand: CandidateRow = { itemId: ID, address: 'MARKED', path: 'launch', evidence: { ties: ['name_text'] }, launchedAtMs: NOW - 25 * MIN, foundAtMs: NOW - 25 * MIN };
+  const w = world({ candidates: [cand], trades: null, picks: new Map([[ID, held]]) });
+  const d = deps(w);
+  const state = newOneCoinState();
+  await oneCoinPass({
+    ...d,
+    holders: async () => Array.from({ length: 20 }, (_, i) => String(1_000_000 + i * 7_919)),
+    repo: {
+      ...d.repo,
+      openCandidates: async () => [],
+      heldPickCoins: async () => ['MARKED'],
+      heldPicksOn: async (kind) => (kind === 'post' ? [{ pick: held, members: [ID] }] : []),
+      botMinutes: async () => new Map(),
+      scamCoins: async () => new Set(['MARKED']),
+    },
+  }, state);
+  assert.ok(state.scams.has('MARKED'));
   assert.equal(w.picks.get(ID)?.outcome, 'none');
 });
 
@@ -517,4 +601,25 @@ test('a post still waiting after the sweep is left as it was: nothing written, i
   await oneCoinPass({ ...d, repo: { ...d.repo, openCandidates: async () => [], waitingPostPicks: async () => [waiting] } }, newOneCoinState());
   assert.equal(w.writes.length, 0);
   assert.equal(w.picks.get(P2)?.decidedAtMs, NOW - 9 * 60 * MIN);
+});
+
+test('★ an older coin\'s trades count only while the feed measures it ($FIONA, 19 Nov: its launch hour read as today, $2.4K and selling)', () => {
+  const row = (address: string, path: 'existing' | 'launch'): CandidateRow => ({ itemId: 'x:1', address, path, evidence: { ties: path === 'existing' ? ['existing'] : ['name_judge'] }, launchedAtMs: 1, foundAtMs: 2 });
+  const stale: TradeRollup = { uniqueBuyers: 40, netBuy: -10.7, capUsd: 2_364, cap: 13, peakCap: 60, creatorSold: false, firstTradeMs: 1 };
+  const trades = new Map([['FIONA', stale], ['COPY', { ...stale, netBuy: 28, capUsd: 80_580 }]]);
+  const rows = [row('FIONA', 'existing'), row('COPY', 'launch')];
+  const watched = new Set(['FIONA', 'COPY']);
+  const before = contendersOf(rows, trades, watched, new Map());
+  assert.equal(before.find((c) => c.address === 'FIONA')?.trades, stale, 'without the measured-now set, exactly as before');
+  const market = new Map([['FIONA', { capUsd: 1_178_536, peakCapUsd: 1_297_613 }]]) as never;
+  const now = contendersOf(rows, trades, watched, market, trades, new Set(['COPY']));
+  assert.equal(now.find((c) => c.address === 'FIONA')?.trades, null, 'not measured now and its cap 500x the record: unknown, so the post is judged on readings');
+  const dead = contendersOf(rows, trades, watched, new Map([['FIONA', { capUsd: 2_500, peakCapUsd: 2_600 }]]) as never, trades, new Set(['COPY']));
+  assert.equal(dead.find((c) => c.address === 'FIONA')?.trades, stale, 'a dead copy whose old record still matches its cap keeps it, as before');
+  const unread = contendersOf(rows, trades, watched, new Map(), trades, new Set(['COPY']));
+  assert.equal(unread.find((c) => c.address === 'FIONA')?.trades, stale, 'no fresh cap: nothing contradicts the record');
+  assert.notEqual(now.find((c) => c.address === 'COPY')?.trades, null, 'a coin launched for the post keeps its trades');
+  const measured = contendersOf(rows, trades, watched, market, trades, new Set(['FIONA', 'COPY']));
+  assert.equal(measured.find((c) => c.address === 'FIONA')?.trades, stale, 'an older coin the feed measures now keeps its trades');
+  assert.deepEqual(now.find((c) => c.address === 'FIONA')?.record, { uniqueBuyers: 40, firstTradeMs: 1 }, 'its record (every buyer it ever had) is still read');
 });

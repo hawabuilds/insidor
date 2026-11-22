@@ -23,6 +23,12 @@ test('a "no", or a politics or showbiz hold, is eligible; a yes, an unjudged pos
   assert.equal(viralEligible(false, null, OFF), false, 'off: nothing');
 });
 
+test('★ an ADULT post is never lifted, even when a policy lists it among the lifted kinds', () => {
+  assert.equal(viralEligible(false, 'ADULT', P), false);
+  const lifts = { ...P, judge: { ...P.judge, heldKinds: ['ADULT'], viral: { ...P.judge.viral, liftsKinds: ['ADULT'] } } };
+  assert.equal(viralEligible(true, 'adult', lifts), false);
+});
+
 test("★ the owner's two misses clear the bar on the readings we had", () => {
   /* @PopBase, Trump on Nicki Minaj: posted 20:43:24, read at +3, +6 and +301 minutes. */
   const trumpPosted = at('2026-10-25T20:43:24Z');

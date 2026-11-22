@@ -30,12 +30,16 @@
  * The same object answers GET /story/:id/sheet (story-sheet.ts), the narrative page's posts and
  * coins, because its coins must be priced by the same read and kept the same minute as here.
  *
+ * ★ A SCAM COIN IS NOT LISTED (the owner, 2026-11-18; scam-coins.ts): dropped from the sheet's
+ * coins before they are priced, here and on the narrative page alike.
+ *
  * What breaks if changed carelessly: `picture_url` arrives through `to_jsonb(a)`, so this reads the
  * same before and after migration 0067 adds the column; naming the column directly would make every
  * sheet a 500 until the migration ran. And a video's file is passed on only when it is an https mp4
  * link the source serves unsigned: anything else would be a blank player.
  */
 
+import { notAdult } from './adult-posts.ts';
 import type { CoinQuote } from '@insidor/market-dexscreener';
 
 import type { Logger } from './log.ts';
@@ -43,7 +47,9 @@ import type { Db, Row } from './queries.ts';
 import { buildStoryPosts, buildStorySheet } from './story-sheet.ts';
 import { fileOf, pictureFiles, withFile } from './post-pics.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
+import { scamAmong } from './scam-coins.ts';
 import { withTranslations } from './translations.ts';
+import { galleryOf, pictureSize } from './card-media.ts';
 import { sheetMedia } from './sheet-media.ts';
 
 export { sheetMedia };
@@ -55,7 +61,7 @@ select r.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::te
   from public.rising_row r
   join public.item i on i.item_id = r.item_id
   left join public.author a on a.author_key = i.author_key
- where r.item_id = $1
+ where r.item_id = $1 and ${notAdult('r.item_id')}
  order by (r.feed_id = 'fyp') desc
  limit 1`;
 
@@ -70,7 +76,7 @@ select f.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::te
   from public.feed_post f
   join public.item i on i.item_id = f.item_id
   left join public.author a on a.author_key = i.author_key
- where f.item_id = $1 and f.withdrawn_at is null and f.payload is not null
+ where f.item_id = $1 and f.withdrawn_at is null and f.payload is not null and ${notAdult('f.item_id')}
  order by (f.feed_id = 'fyp') desc
  limit 1`;
 
@@ -84,7 +90,7 @@ select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at, i.counters, a.h
        to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
   from public.item i
   left join public.author a on a.author_key = i.author_key
- where i.item_id = $1 and i.item_id like 'x:%'`;
+ where i.item_id = $1 and i.item_id like 'x:%' and ${notAdult('i.item_id')}`;
 
 /** A card's words: the post's own without trailing short links, at most this long (the projector's cut). */
 const ITEM_EXCERPT_CHARS = 280;
@@ -180,7 +186,8 @@ export const SHEET_QUOTED_MEDIA_SQL = `
 select case when jsonb_typeof(i.media) = 'array' and jsonb_array_length(i.media) > 0 then i.media else rp.media end as media
   from (select $1::text as id) x
   left join public.item i on i.item_id = x.id
-  left join public.reproduced_post rp on rp.item_id = x.id`;
+  left join public.reproduced_post rp on rp.item_id = x.id
+ where ${notAdult('x.id')}`;
 
 /** The same before 0128: the post row alone. */
 export const SHEET_QUOTED_MEDIA_LEGACY_SQL = `select media from public.item where item_id = $1`;
@@ -352,7 +359,12 @@ export function createPostSheet(deps: PostSheetDeps) {
     ]);
     const media = own ?? sheetMedia(quotedRows[0]?.['media']);
     const thumbFile = fileOf(files, rec(row['payload'])['thumbUrl']);
-    const payload: Row = withQuoteFace(withFile({ ...rec(translated[0]), ...(thumbFile !== undefined ? { thumbFile } : {}) }, files), faces);
+    /* How big the card's picture is, and every picture of a post that holds several (card-media.ts),
+       from the media already in hand: the post's own, else for the size its quoted post's when the
+       card leads with that picture. The Watchlist draws this card. */
+    const thumbSize = pictureSize(row['media'], rec(row['payload'])['thumbUrl']) ?? pictureSize(quotedRows[0]?.['media'], rec(row['payload'])['thumbUrl']);
+    const gallery = galleryOf(row['media']);
+    const payload: Row = withQuoteFace(withFile({ ...rec(translated[0]), ...(thumbFile !== undefined ? { thumbFile } : {}), ...(thumbSize !== null ? { thumbSize } : {}), ...(gallery !== null ? { gallery } : {}) }, files), faces);
     const storyRow = storyRows[0];
     const storyId = str(payload['storyId']) ?? str(storyRow?.['story_id']);
 
@@ -360,7 +372,10 @@ export function createPostSheet(deps: PostSheetDeps) {
     const storyThumb = https(storyRow?.['thumb_url']);
     const [listedRows, storyFiles] = await Promise.all([deps.db.query(SHEET_LIST_SQL, [itemId, storyId ?? '']), storyThumb === null ? new Map<string, string>() : pictureFiles(deps.db, [storyThumb])]);
     const listed = listedRows.flatMap((r) => str(r['address']) ?? []);
-    const addresses = [...new Set([...link.addresses, ...listed])].slice(0, SHEET_COINS_MAX);
+    /* A scam coin is listed nowhere (scam-coins.ts), dropped before the bound so the sheet still lists its most. */
+    const every = [...new Set([...link.addresses, ...listed])];
+    const scam = await scamAmong(deps.db, every);
+    const addresses = every.filter((a) => !scam.has(a)).slice(0, SHEET_COINS_MAX);
     const { coins, marketDown } = await coinsFor(addresses, link.proven, rec(rec(payload['coins'])['coin']));
 
     const followers = row['follower_count'] === null || row['follower_count'] === undefined ? null : Number(row['follower_count']);

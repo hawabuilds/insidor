@@ -224,9 +224,10 @@ export interface NarrativePass {
    * with…" (the default), the regroup's same-subject rule (core group/narrative-same.ts), or its
    * same-story quote rule (core group/narrative-origin.ts, 0126) — not written before 0126 — or the
    * meme-war catch-up folding a narrative wholly a war's into it (core group/fight-native.ts, 0133
-   * `meme_war`) — not written before 0133.
+   * `meme_war`) — not written before 0133 — or the one-meme picture sweep (core
+   * group/narrative-archive.ts, 0184 `same_picture`) — not written before 0184.
    */
-  readonly retired: readonly { readonly id: string; readonly into: string | null; readonly by?: 'owner' | 'same_subject' | 'same_story' | 'meme_war' }[];
+  readonly retired: readonly { readonly id: string; readonly into: string | null; readonly by?: 'owner' | 'same_subject' | 'same_story' | 'meme_war' | 'same_picture' }[];
   /**
    * The meme-war catch-up's moves (core group/fight-native.ts `moves`): `itemId` leaves the small
    * narrative `from` for the war `into`, written as the owner's adds are (the row moves), only while
@@ -257,6 +258,13 @@ export interface NarrativePass {
    * overwrites it (`setFight`).
    */
   readonly fights?: readonly { readonly id: string; readonly countries: readonly string[]; readonly named?: boolean }[];
+  /**
+   * ★ EACH NARRATIVE'S MEANING, KEPT (0185 internal.narrative_vector): the summed vectors of the posts
+   * this pass ADDED to a narrative, added to its stored sum — a post is counted once, in the pass that
+   * adds it. Written after the narratives and before the merges, so a merge moves a sum that holds them.
+   * Nothing before 0185.
+   */
+  readonly vectors?: readonly { readonly narrativeId: string; readonly space: string; readonly sum: readonly number[]; readonly posts: number }[];
 }
 
 /** A stored post the meme-war rule reads (`fightPosts`): its words, language, account and views as last read. */
@@ -927,11 +935,16 @@ export class PgNarrativeRepo {
         }
       }
 
+      /* Each narrative's added posts' vectors onto its kept sum (0185), before any merge moves it. */
+      const vectors = (pass.vectors ?? []).filter((v) => v.posts > 0 && v.sum.length > 0);
+      const withVectors = (vectors.length > 0 || pass.retired.length > 0) && (await this.#hasColumn('narrative_vector', 'sum'));
+      if (withVectors && vectors.length > 0) await this.addVectors(vectors);
       /* The owner's merges: every post moves to the narrative he chose; the merged one stays, pointing there. */
       /* A quote merge is written only once 0126 lets merged_by say so: before it, it is not made at all. */
       const storyMerges = pass.retired.some((r) => r.by === 'same_story') && (await this.#mergedByAllows('same_story'));
       const warMerges = pass.retired.some((r) => r.by === 'meme_war') && (await this.#mergedByAllows('meme_war'));
-      const merges = pass.retired.filter((r): r is { id: string; into: string; by?: 'owner' | 'same_subject' | 'same_story' | 'meme_war' } => r.into !== null && r.into !== r.id && (r.by !== 'same_story' || storyMerges) && (r.by !== 'meme_war' || warMerges));
+      const pictureMerges = pass.retired.some((r) => r.by === 'same_picture') && (await this.#mergedByAllows('same_picture'));
+      const merges = pass.retired.filter((r): r is { id: string; into: string; by?: 'owner' | 'same_subject' | 'same_story' | 'meme_war' | 'same_picture' } => r.into !== null && r.into !== r.id && (r.by !== 'same_story' || storyMerges) && (r.by !== 'meme_war' || warMerges) && (r.by !== 'same_picture' || pictureMerges));
       const withBy = merges.length > 0 && (await this.#hasColumn('narrative', 'merged_by'));
       for (const r of merges) {
         /* Only from an open narrative into an open one: a merge read before another pass wrote is not applied over it. */
@@ -943,6 +956,15 @@ export class PgNarrativeRepo {
           withBy ? [r.id, r.into, r.by ?? 'owner'] : [r.id, r.into],
         );
         if (moved.length > 0) await this.#db.query(`update internal.narrative_member set narrative_id = $2 where narrative_id = $1`, [r.id, r.into]);
+        /* Its meaning goes with its posts (0185): the merged one's sum is added to the survivor's. */
+        if (moved.length > 0 && withVectors) {
+          await this.#db.query(
+            `insert into internal.narrative_vector (narrative_id, space, sum, posts, updated_at)
+             select $2, v.space, v.sum, v.posts, now() from internal.narrative_vector v where v.narrative_id = $1
+             on conflict (narrative_id, space) do update set sum = internal.narrative_vector.sum + excluded.sum, posts = internal.narrative_vector.posts + excluded.posts, updated_at = now()`,
+            [r.id, r.into],
+          );
+        }
       }
       /* The owner's splits, after his merges (a split names where its narrative leads now): the
          posts he picked that are still in it move to the new narrative the upsert above made. */
@@ -1138,6 +1160,73 @@ export class PgNarrativeRepo {
         where narrative_id = $1 and title_model is distinct from $5`,
       [id, title, posts, model, OWNER_TITLE_MODEL],
     );
+  }
+
+  /**
+   * ★ EVERY OPEN NARRATIVE'S POSTS (policy.v252 `narrative.archive`): narrative and post ids only, for
+   * the runner's archive (work/narrative-archive.ts), read every `archive.refreshMs` — ids, not posts,
+   * so the read stays small as narratives accumulate. Empty before 0093.
+   */
+  async openMembers(): Promise<readonly { readonly narrativeId: string; readonly itemId: string }[]> {
+    if (!(await this.migrated())) return [];
+    const rows = await orEmpty(() => this.#db.query<{ narrative_id: string; item_id: string }>(
+      `select m.narrative_id, m.item_id from internal.narrative_member m join internal.narrative n using (narrative_id) where n.state = 'open'`,
+    ), []);
+    return rows.map((r) => ({ narrativeId: r.narrative_id, itemId: r.item_id }));
+  }
+
+  /**
+   * ★ EVERY OPEN NARRATIVE THE OWNER NAMED (policy.v256 `narrative.ownerName`): its title as he typed it
+   * (`title_model` 'owner', 0130) and its post ids, so a new post that says the name joins it at any age
+   * (core group/narrative-owner-name.ts). A handful of narratives: read every pass. Empty before 0130.
+   */
+  async ownerNamed(): Promise<readonly { readonly narrativeId: string; readonly title: string; readonly members: readonly string[] }[]> {
+    if (!(await this.migrated())) return [];
+    const rows = await orEmpty(() => this.#db.query<{ narrative_id: string; title: string; members: string[] | null }>(
+      `select n.narrative_id, n.title, array(select m.item_id from internal.narrative_member m where m.narrative_id = n.narrative_id) as members
+         from internal.narrative n
+        where n.state = 'open' and n.title_model = $1 and n.title is not null`,
+      [OWNER_TITLE_MODEL],
+    ), []);
+    return rows.map((r) => ({ narrativeId: r.narrative_id, title: r.title, members: r.members ?? [] }));
+  }
+
+  /** These posts' media as stored (public.item), for their uploaded video's key. Absent: not stored. */
+  async media(itemIds: readonly string[]): Promise<ReadonlyMap<string, unknown>> {
+    if (itemIds.length === 0) return new Map();
+    const rows = await this.#db.query<{ item_id: string; media: unknown }>(`select item_id, media from public.item where item_id = any($1::text[])`, [[...itemIds]]);
+    return new Map(rows.map((r) => [r.item_id, r.media] as const));
+  }
+
+  /**
+   * ★ EACH NARRATIVE'S KEPT MEANING (0185): adds these sums to the stored ones (a row is made for a
+   * narrative with none). Used by `save` for a pass's added posts and by tools/narrative-vectors.ts
+   * to fill the narratives made before 0185. Nothing before 0185.
+   */
+  async addVectors(rows: readonly { readonly narrativeId: string; readonly space: string; readonly sum: readonly number[]; readonly posts: number }[]): Promise<boolean> {
+    if (rows.length === 0) return true;
+    if (!(await this.#hasColumn('narrative_vector', 'sum'))) return false;
+    await this.#db.query(
+      `insert into internal.narrative_vector (narrative_id, space, sum, posts, updated_at)
+       select u.id, u.space, u.v::vector, u.posts, now() from unnest($1::text[], $2::text[], $3::text[], $4::int[]) as u(id, space, v, posts)
+        where exists (select 1 from internal.narrative n where n.narrative_id = u.id)
+       on conflict (narrative_id, space) do update set sum = internal.narrative_vector.sum + excluded.sum, posts = internal.narrative_vector.posts + excluded.posts, updated_at = now()`,
+      [rows.map((r) => r.narrativeId), rows.map((r) => r.space), rows.map((r) => `[${r.sum.join(',')}]`), rows.map((r) => r.posts)],
+    );
+    return true;
+  }
+
+  /**
+   * The kept sums (0185) of these narratives in `space`, as unit-free sums (core narrative-same.ts reads
+   * them by angle). A narrative with no row is absent. Empty before 0185.
+   */
+  async vectorSumsOf(ids: readonly string[], space: string): Promise<ReadonlyMap<string, { readonly sum: Float64Array; readonly posts: number }>> {
+    if (ids.length === 0 || !(await this.#hasColumn('narrative_vector', 'sum'))) return new Map();
+    const rows = await this.#db.query<{ narrative_id: string; v: string; posts: number }>(
+      `select narrative_id, sum::text as v, posts from internal.narrative_vector where space = $2 and narrative_id = any($1::text[])`,
+      [[...ids], space],
+    );
+    return new Map(rows.map((r) => [r.narrative_id, { sum: Float64Array.from(JSON.parse(r.v) as number[]), posts: Number(r.posts) }] as const));
   }
 
   /** The narrative each post is in now, by post: what the story coins read as "the same story". */

@@ -56,6 +56,19 @@ test('★ only posts that passed the judge count: the owner, shills, held kinds 
   assert.equal(narrativeStanding({ answer: null, kindLabel: null, ownerCall: 'meme', shill: false }, P), 'good');
 });
 
+test('★ every kind label keeps a post out of narratives, held on For You or not (policy.v256 everyKindHeld)', () => {
+  for (const kind of ['AD', 'FANDOM', 'TRAGEDY', 'SHOWBIZ', 'CORP_NEWS', 'MEDIA_NEWS', 'NOT_MEME_MATCH', 'SPORT', 'ADULT']) {
+    assert.equal(narrativeStanding({ answer: yes, kindLabel: kind, ownerCall: null, shill: false }, P), 'held_kind', kind);
+  }
+  /* The owner's "Is a meme" still keeps it; OTHER (no kind) is not a kind. */
+  assert.equal(narrativeStanding({ answer: yes, kindLabel: 'TRAGEDY', ownerCall: 'meme', shill: false }, P), 'good');
+  assert.equal(narrativeStanding({ answer: yes, kindLabel: 'OTHER', ownerCall: null, shill: false }, P), 'good');
+  /* Off: only what For You holds. */
+  const off = { ...P, narrative: { ...P.narrative, everyKindHeld: false } };
+  assert.equal(narrativeStanding({ answer: yes, kindLabel: 'TRAGEDY', ownerCall: null, shill: false }, off), 'good');
+  assert.equal(narrativeStanding({ answer: yes, kindLabel: 'SPORT', ownerCall: null, shill: false }, off), 'held_kind');
+});
+
 test('★ a shared detail: a name, a picture or a topic word — never hashtags alone', () => {
   const d = (text: string, names: readonly string[] = [], pic = true) => detailOf(post('p', text, names, 0, pic), P);
   assert.equal(sharedDetail(d('the trailer is finally out today', ['GTA 6']), d('rockstar dropped it', ['GTA6']), false), 'name');

@@ -33,6 +33,7 @@
  * would fail the whole reply; such a link is dropped here, never sent.
  */
 
+import { notAdult } from './adult-posts.ts';
 import type { CoinProfile, ProfileLink } from '@insidor/market-dexscreener';
 
 import type { Logger } from './log.ts';
@@ -80,6 +81,7 @@ select distinct on (n.item_id) n.item_id, n.payload, n.own, n.links_post, n.same
   from named n
   left join public.item i on i.item_id = n.item_id
   left join public.story_view s on s.story_id = n.payload ->> 'storyId'
+ where ${notAdult('n.item_id')}
  order by n.item_id, n.own desc
  limit ${POSTS_SHOWN}`;
 
@@ -104,7 +106,7 @@ select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at, (i.counters #>>
   join public.item q on q.item_id = 'x:' || l.sid
   join public.item i on i.item_id = coalesce((select o.item_id from public.item o where o.item_id = coalesce(q.reproduction_of, q.rebroadcast_of)), q.item_id)
   left join public.author a on a.author_key = i.author_key
- where l.sid is not null
+ where l.sid is not null and ${notAdult('i.item_id')} and ${notAdult('q.item_id')}
  limit 1`;
 
 /** A linked post's words on its card: the post's own, without trailing short links, at most this long. */

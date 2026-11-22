@@ -101,6 +101,7 @@
  * views would push an older coin it never caught early.
  */
 
+import { notAdult } from './adult-posts.ts';
 import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
 import { promotionMaxAgeMs } from '@insidor/core';
 
@@ -214,7 +215,12 @@ export function runnerEarlyEnough(p: Pick<Picked, 'launchedMs' | 'onForYouMs' | 
 }
 
 /** Whether the coin is a launchpad coin by its stored row; the launch timing is rule 2's, not the gate's. */
-export const onLaunchpad = (f: CoinGateFacts | undefined): boolean => f !== undefined && coinGate(f) !== 'not_launchpad';
+export const onLaunchpad = (f: CoinGateFacts | undefined): boolean => {
+  if (f === undefined) return false;
+  const refused = coinGate(f);
+  /* A scam coin is no launchpad coin to announce either (coin-gate.ts). */
+  return refused !== 'not_launchpad' && refused !== 'scam';
+};
 
 /** Where a tap on the push lands: the coin's own chart (mobile shared/route.ts `token`), never the post. */
 export const launchHref = (p: Pick<Picked, 'address'>): string => tokenHref(p.address);
@@ -335,6 +341,7 @@ const NARRATIVES_SQL = `
       join public.item i on i.item_id = m.item_id
       left join public.author a on a.author_key = i.author_key
       left join public.feed_post f on f.feed_id = 'fyp' and f.item_id = m.item_id and f.withdrawn_at is null
+     where ${notAdult('m.item_id')}
      order by m.narrative_id, i.first_seen_at
   )
   select v.story_id as "storyId", v.payload -> 'coins' as coins, fp.item_id as "itemId", (extract(epoch from fp.first_seen_at) * 1000)::float8 as "onForYouMs",
@@ -659,7 +666,7 @@ const PICKS_SQL = `
     join public.asset a on a.chain = 'solana' and a.address = k.address
     join public.item i on i.item_id = k.item_id
     left join public.author au on au.author_key = i.author_key
-   where k.outcome = 'picked' and k.address is not null
+   where k.outcome = 'picked' and k.address is not null and ${notAdult('k.item_id')}
      and k.updated_at > now() - make_interval(secs => $1::float8 / 1000)
      and coalesce(a.minted_at, a.first_seen_at) > now() - make_interval(secs => $1::float8 / 1000)
    order by k.updated_at`;

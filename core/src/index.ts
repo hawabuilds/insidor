@@ -64,6 +64,12 @@ export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries
 /* The early posts: stored posts the regroup could not see, matched back into its narratives (group/narrative-early.ts). */
 export { earlyMatches, earlyShortlist } from './group/narrative-early.ts';
 export type { EarlyInput, EarlyNarrative } from './group/narrative-early.ts';
+/* Every narrative, any age: a new group or a loose post joins the open narrative carrying its video or picture (group/narrative-archive.ts). */
+export { archiveJoins, archiveKeeps, archiveSweep } from './group/narrative-archive.ts';
+export type { ArchiveCandidate, ArchiveEntry, ArchiveJoin, ArchiveNarrative, ArchivePost, SweepNarrative } from './group/narrative-archive.ts';
+/* The owner's name for a narrative, any age: a post that says the title he typed joins it (group/narrative-owner-name.ts). */
+export { ownerNameJoins, ownerNamePattern } from './group/narrative-owner-name.ts';
+export type { NameCandidate, NameJoin, OwnerNamed } from './group/narrative-owner-name.ts';
 /* Narratives are permanent: what a regroup may add, create, merge (the owner's) and remove (group/narrative-keep.ts). */
 export { keepNarratives, narrativeDead, ownerAdds, ownerMerges, ownerSplits, removedPosts, survivorOf } from './group/narrative-keep.ts';
 export type { KeepInput, KeptPass, NarrativeState, OwnerAdd, OwnerSplit } from './group/narrative-keep.ts';
@@ -84,11 +90,13 @@ export type { FormedNarrative, GroupedNarratives, GainedSeries, MemberReach, Nar
 export { qualify, worthJudging } from './qualify/stage.ts';
 export { presentationFor } from './qualify/presentation.ts';
 export { answerCutoff, answerPolicies, couldPassWithBoost, passesWithSignal, postScore, postScoreReason, withJudgeCutoff } from './qualify/post-score.ts';
-export { KIND_LABELS, NEVER_SHOWN_KINDS, NEWS_KINDS, NOT_MEME_MATCH, heldKind, isNewsKind } from './qualify/kinds.ts';
+export { ADULT, ALWAYS_HELD_KINDS, KIND_LABELS, NEVER_SHOWN_KINDS, NEWS_KINDS, NOT_MEME_MATCH, OWNER_REPEAT, UNWANTED_KINDS, heldKind, isAlwaysHeld, isNewsKind } from './qualify/kinds.ts';
 export { closestNot, embedInput, hasWords, heldAsNotMeme, nearestLabelled, ownSourceFirst, postPicture, precedentsFor, precedentsWanted, sourceOfItemId, type LabelledVector, type Neighbour } from './qualify/precedents.ts';
 export type { HeldKind, NeverShownKind, NewsKind } from './qualify/kinds.ts';
 export type { AnswerSide, BlockCutoff, CryptoSignal, PassRoute, PostScoreReason } from './qualify/post-score.ts';
 export { clearsReachBar } from './qualify/reach-bar.ts';
+/* The names and accounts the owner keeps turning down (qualify/owner-repeat.ts, store 0183). */
+export { accountHeld, accountTallies, repeatCandidates, repeatMatch, repeatName, withoutSpared, type RepeatHold, type RepeatLabel } from './qualify/owner-repeat.ts';
 export { clearsEarlyViralBar, clearsViralBar, earlyPace, passesAsViral, viralEligible, type ViralAnswer } from './qualify/viral.ts';
 export { coinVouches, type CoinVouchFacts } from './qualify/coin-vouch.ts';
 export { forYouJunkBar, junkProbability, junkVerdict, underJunkBar } from './qualify/junk-filter.ts';
@@ -203,9 +211,10 @@ export { runnerHandover, runsAt, type CoinHour, type HandoverBars, type Handover
 /* A coin whose largest holders hold one same amount is one holder (match/bundle.ts, Policy.oneCoin.bundle). */
 export { bundledHolders } from './match/bundle.ts';
 /* A coin traded by a volume bot: the same wallets and the same buy count minute after minute (match/volume-bot.ts, Policy.oneCoin.volumeBot). */
-export { volumeBot, type BotMinute, type VolumeBotBars } from './match/volume-bot.ts';
+export { dripRun, volumeBot, type BotMinute, type DripBars, type VolumeBotBars } from './match/volume-bot.ts';
 /* The early pick under $20K, on the launch wave's market readings (match/early-pick.ts, Policy.oneCoin.early). */
 export { earlyPick, riseOf, type EarlyBars, type EarlyCoin, type EarlyPick } from './match/early-pick.ts';
+export { baselineOf, leaderOf, rivalsOf, storyKey, storyOf, surges, type StoryCap, type StorySurgeBars, type SurgeCoin, type SurgeHour, type SurgeMinute } from './match/story-surge.ts';
 export type { Basis as OneCoinBasis, Contender, ExistingCoin, Holder as OneCoinHolder, LaunchMatch, LaunchMatchBars, LaunchSide, MarketFacts, MatchEvidence, MatchPost, OneCoinBars, OneCoinOutcome, OutReason, PriorBars, PriorCoin, Standing as OneCoinStanding, TradeFacts, WaitingReason } from './match/one-coin.ts';
 export { coinAt, contendersAt, replayMerit, replayTimeline, scoreReplay, tradesAt } from './match/one-coin-replay.ts';
 /* The race: coins made for one post that broke away together, shown together (match/coin-race.ts). */

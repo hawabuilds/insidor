@@ -1,0 +1,97 @@
+/* A post's several pictures as a row swiped sideways (MediaStrip.tsx), X's way: every picture the
+   same height at its own shape. The row's height and each tile's width are set by the component as
+   shares of the row's own width (shared/media-box.ts), so the row has its size before a picture
+   loads. Only MediaStrip uses this file. */
+
+/* X's own column on a computer is 566px and its rows are never wider; ours is twice that there
+   (tokens.css `--app-max`), where a row measured against the whole card would be taller than the
+   window. No phone's card reaches it. */
+.column {
+  max-width: 566px;
+  min-width: 0;
+}
+
+/* The row's height: padding in percent is measured against the row's own width, in every browser
+   a phone has ever shipped. The scroller is laid over it. */
+.strip {
+  position: relative;
+  height: 0;
+}
+
+/* ★ THE ROW RUNS TO THE CARD'S EDGES (the card's own 14px padding, row.module.css `.card`), so a
+   swipe starts anywhere on the card's width and a picture slides out under the card's edge rather
+   than stopping short of it; its first picture still lines up with the card's words. A picture
+   settles in the middle of the row as it is swiped, as X's does. */
+/* The padding on both sides is the bleed exactly, so the room between them is the row's own width:
+   a tile's width in percent is measured against that room, and the layout's shares come out true. */
+.scroller {
+  --bleed: 14px;
+  position: absolute;
+  inset: 0 calc(var(--bleed) * -1);
+  display: flex;
+  gap: 4px;
+  padding: 0 var(--bleed);
+  scroll-padding: 0 var(--bleed);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.scroller::-webkit-scrollbar {
+  display: none;
+}
+
+/* One picture: as tall as the row, as wide as the component says. A tap opens it full screen. */
+.tile {
+  position: relative;
+  flex: none;
+  height: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--hover);
+  scroll-snap-align: center;
+  cursor: pointer;
+}
+
+/* The tile is the picture's own shape, so filling it cuts nothing; only a picture held at the
+   widest a tile may be loses its sides. */
+.tileImg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* A video with no file to play here: its still, with the mark that says it is one. */
+.play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  pointer-events: none;
+}
+
+/* How many more pictures the post holds, over the last tile. */
+.more {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}

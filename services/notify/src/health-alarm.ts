@@ -24,8 +24,10 @@
  *   names     name guesses per post For You took in the last 3 hours under half the usual rate (the
  *             same hours one and two days before, pooled), with at least 10 posts each side to judge.
  *             A count, as it was until 14 Nov, falls with For You itself (health-bars.ts `namesFallen`).
- *   matching  coin-to-post ties in the last 3 hours under half the usual (the larger of the same hours
- *             one and two days before), when the usual is at least 30.
+ *   matching  posts given a coin in the last 3 hours under half the usual (the larger of the same hours
+ *             one and two days before), when the usual is at least 30. Posts, not coin-to-post ties,
+ *             from 19 Nov (0180): ties swing with how many coins launch, and a launch wave on 18 Nov
+ *             made the next day's normal pace read as an outage. Replayed 24 Oct–19 Nov: 28 alarms → 3.
  *             ★ Both must hold for 30 minutes before the push (`CONFIRM_MS`): on a single 5-minute
  *             pass they sat on the line and buzzed down-and-back pairs (14 Nov: names twice in half an
  *             hour, each back in 5–15 minutes; matching 41 pushes in a week). Replayed 28 Oct–14 Nov,
@@ -128,7 +130,7 @@ export function healthReadings(seen: HealthSeen, badSince: Map<HealthId, number>
       continue;
     }
     const usual = flowUsual(c.dayBefore, c.twoDaysBefore);
-    out.push(reading(step, flowFallen(c.recent, usual), { recent: c.recent, usual, windowHours: FLOW_WINDOW_HOURS }, badSince, nowMs));
+    out.push(reading(step, flowFallen(c.recent, usual), { recent: c.recent, usual, windowHours: FLOW_WINDOW_HOURS, unit: 'posts' }, badSince, nowMs));
   }
   return out;
 }

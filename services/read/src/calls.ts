@@ -72,6 +72,7 @@
 
 import type { Db, Row } from './queries.ts';
 import type { Logger } from './log.ts';
+import { notScam, scamAmong } from './scam-coins.ts';
 
 /** The quote tokens our candles are priced in: SOL and the two dollar stablecoins (own-market.ts PRICED_QUOTES). */
 const PRICED_QUOTES = ['So11111111111111111111111111111111111111112', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'];
@@ -122,7 +123,7 @@ export function isCallsWindow(w: string | null): w is CallsWindow {
  * showed its post (the card's, else the notified post's). Not its name: a coin's name is anything its
  * creator typed, and the phone refuses a whole reply that carries one of our vendors' names (one
  * runner, $ANTS, is named after one). Only coins with an observed asset row (a coin we cannot place
- * is left out, as on the running strip).
+ * is left out, as on the running strip). Never a scam coin (the owner, 2026-11-18; scam-coins.ts).
  */
 export const CALLS_SQL = `
 with card as (
@@ -153,6 +154,7 @@ with card as (
     left join card cd on cd.address = x.address
     left join public.coin_call_alert al on al.address = x.address
    where a.origin = any($1::text[])
+     and ${notScam('x.address')}
 ), shown as (
   -- An old call's card moment: its first For You frame, or the coin's match to the post when that came
   -- later (0173). No match time (before 19 October): the frame, as the owner's October briefing measured.
@@ -483,7 +485,10 @@ export function createCalls(deps: CallsDeps) {
   /** Start from the last saved board, if there is one. */
   async function restore(): Promise<void> {
     try {
-      const saved = keptFrom((await deps.db.query(KEPT_BOARD_SQL, []))[0]?.['rows']);
+      const board = keptFrom((await deps.db.query(KEPT_BOARD_SQL, []))[0]?.['rows']);
+      /* The saved board is from before a coin may have been marked: a scam coin is left off it too. */
+      const scam = await scamAmong(deps.db, board.map((k) => k.row.address));
+      const saved = board.filter((k) => !scam.has(k.row.address));
       if (saved.length === 0) return;
       for (const k of saved) kept.set(k.row.address, k);
       listed = saved.map((k) => k.row);

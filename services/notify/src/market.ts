@@ -21,6 +21,7 @@
 import type { NotifyPolicy } from '@insidor/contracts/policy.ts';
 import { highestMilestone, type AlertKind } from '@insidor/core';
 
+import { scamCoins } from './coin-gate.ts';
 import { prefsOf, queue, type Db } from './deliver.ts';
 import { seenKeys } from './seen.ts';
 import { pvpPassed, pvpSubject } from './pvp.ts';
@@ -85,11 +86,14 @@ export async function checkMarket(db: Db, ports: MarketPorts, P: NotifyPolicy): 
       /* This wallet is skipped this pass. */
     }
   }
-  const watchedCoins = watches.flatMap((w) => {
+  const pageCoins = watches.flatMap((w) => {
     const c = (typeof w.coins === 'string' ? JSON.parse(w.coins) : w.coins) as { kind?: string; coin?: { address?: string }; coins?: { address?: string }[] } | null;
     const list = c?.kind === 'one' && c.coin ? [c.coin] : c?.kind === 'several' ? (c.coins ?? []) : [];
     return list.flatMap((x) => (typeof x.address === 'string' ? [{ userId: w.userId, mint: x.address, title: w.title }] : []));
   });
+  /* A watched narrative's scam coin is never pushed (coin-gate.ts). A coin you HOLD still is: it is yours to sell. */
+  const scam = await scamCoins(db, pageCoins.map((w) => w.mint));
+  const watchedCoins = pageCoins.filter((w) => !scam.has(w.mint));
   const mints = [...new Set([...[...held.values()].flatMap((m) => [...m.keys()]), ...watchedCoins.map((w) => w.mint)])];
   let quotes: ReadonlyMap<string, Quote> = new Map();
   try {

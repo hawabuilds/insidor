@@ -48,7 +48,7 @@ import type { Policy } from '@insidor/contracts/policy.ts';
 import { MS_PER_MINUTE } from '../math.ts';
 import { compactName } from '../match/post-coin.ts';
 import { isCommonWord, postWords, topicWords } from '../match/story-coin.ts';
-import { heldKind } from '../qualify/kinds.ts';
+import { heldKind, KIND_LABELS } from '../qualify/kinds.ts';
 import { oneFamily, subjectName } from './narrative-same.ts';
 import { postScoreReason } from '../qualify/post-score.ts';
 
@@ -73,11 +73,15 @@ export interface StandingInput {
   readonly shill: boolean;
 }
 
+/** Every kind label: not one of them is a meme's (policy.v256 `narrative.everyKindHeld`). */
+const EVERY_KIND: readonly string[] = [...KIND_LABELS];
+
 /**
  * ★ A NARRATIVE IS BUILT ONLY FROM POSTS THAT PASSED THE JUDGE. `p` is the policy the answer is
  * held to — its own model's cutoff (services/project judge-cutoff.ts). The owner's "Not a meme"
  * is never good and his "Is a meme" always is; otherwise a shill, a held kind (an ad, the
- * close-match hold) and anything the judge did not pass at its bar are left out. Other accounts'
+ * close-match hold — from policy.v256 every kind label, held on For You or not) and anything the
+ * judge did not pass at its bar are left out. Other accounts'
  * coin talk, which can put a post on For You, does not make it a narrative's post: the owner
  * asked for posts that passed the judge.
  */
@@ -85,7 +89,7 @@ export function narrativeStanding(input: StandingInput, p: Policy): NarrativeSta
   if (input.ownerCall === 'not') return 'owner_not_meme';
   if (input.ownerCall === 'meme') return 'good';
   if (input.shill) return 'shill';
-  if (heldKind(input.kindLabel, p.judge.heldKinds) !== null) return 'held_kind';
+  if (heldKind(input.kindLabel, p.narrative.everyKindHeld ? EVERY_KIND : p.judge.heldKinds) !== null) return 'held_kind';
   if (input.answer === null) return 'not_judged';
   return postScoreReason(input.answer, p, null, input.kindLabel) === 'passes' ? 'good' : 'judge_no';
 }

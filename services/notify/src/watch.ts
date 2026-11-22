@@ -52,6 +52,7 @@
 import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
 
 import { coinFacts, type Quotes } from './coin-facts.ts';
+import { scamCoins } from './coin-gate.ts';
 import { queue, type Db } from './deliver.ts';
 import { tokenHref } from './pipeline.ts';
 import { firstKey, lineCoin, watchStream } from './post-watch.ts';
@@ -139,10 +140,15 @@ async function postsOf(db: Db, itemIds: readonly string[]): Promise<Map<string, 
     `select distinct on (item_id) item_id as "itemId", payload from public.rising_row where item_id = any($1::text[]) order by item_id, feed_id = 'fyp' desc`,
     [[...itemIds]],
   );
+  const adult = new Set(
+    (await db.query<{ itemId: string }>(`select item_id as "itemId" from public.adult_post where item_id = any($1::text[])`, [[...itemIds]])).map((r) => r.itemId),
+  );
   const lineOf = new Map(lines.map((l) => [l.itemId, typeof l.payload === 'string' ? (JSON.parse(l.payload) as Record<string, unknown>) : l.payload]));
   const out = new Map<string, Post>();
   for (const id of itemIds) {
     const item = items.find((i) => i.itemId === id);
+    /* A post marked adult (0181) is no push's post: neither its words nor its picture go out. */
+    if (adult.has(id)) continue;
     const line = lineOf.get(id) ?? null;
     const media = Array.isArray(item?.media) ? (item.media as { uri?: unknown; kind?: unknown }[]) : [];
     out.set(id, {
@@ -250,7 +256,10 @@ export async function checkWatched(db: Db, ports: WatchPorts, state: WatchState)
       }
     }
   }
-  if (tied.size === 0) return 0;
+  /* A scam coin is never announced (coin-gate.ts), whichever way it was tied to the post. */
+  const scam = await scamCoins(db, [...tied.values()].flatMap((m) => [...m.keys()]));
+  for (const m of tied.values()) for (const a of scam) m.delete(a);
+  if (![...tied.values()].some((m) => m.size > 0)) return 0;
 
   /* What each watcher has already heard about. */
   const streams = [...new Set(watches.map((w) => watchStream(w.userId)))];

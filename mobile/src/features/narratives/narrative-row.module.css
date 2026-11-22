@@ -24,6 +24,8 @@
   display: none;
 }
 
+/* Every slide of a row is as tall as the row's tallest (the rail stretches them). A slide's two
+   rows are its picture's room, which takes whatever height is left, and its line and words. */
 .slide {
   flex: 0 0 84%;
   min-width: 0;
@@ -33,11 +35,31 @@
   background: var(--popup);
   overflow: hidden;
   display: grid;
+  grid-template-rows: 1fr auto;
+}
+
+/* A post with no picture: its words start at the slide's top. */
+.slideWords {
+  grid-template-rows: auto;
   align-content: start;
 }
 
-/* The media box's own corners are the slide's; it fills the slide's width. */
-.slide > div:first-child {
+/* ★ THE PICTURE'S ROOM. The box inside takes the picture's own shape (shared/media-box.ts): the
+   slide's width for a wide or square one, narrower for a tall one. It sits in the middle of the
+   room both ways, on the slide's own ground, so a wide picture in a row with a tall one is centred
+   rather than stretched or cut. A label that does not fit on a thin box comes under it. */
+.mediaArea {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The box's corners are the slide's, which clips it. */
+.mediaArea > div {
   border-radius: 0;
 }
 

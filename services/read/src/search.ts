@@ -46,8 +46,13 @@
  * their market read by the same sources, the same per-client limit and the same pictures rule.
  * Its coins are ones we already hold by name, so it widens nothing; it only remembers what the
  * market said so a coin opened from the list shows the same facts as one opened from Search.
+ *
+ * ★ A SCAM COIN IS IN NONE OF THESE LISTS (the owner, 2026-11-18; scam-coins.ts). Every list here
+ * drops the marked coins after its sources answer, ours and the market's alike, and a marked coin's
+ * page is a 404 (`facts`, `open`), the same answer as a coin nobody lists, so the app shows nothing.
  */
 
+import { notAdult } from './adult-posts.ts';
 import type { CoinSearch, CoinSearchHit } from '@insidor/contracts/ports/coin-search.ts';
 import type { SearchPolicy } from '@insidor/contracts/policy.ts';
 import { mergeHits } from '@insidor/core';
@@ -58,6 +63,7 @@ import type { Logger } from './log.ts';
 import type { Db, Row } from './queries.ts';
 import { freeFirst, ideasFrom, NAME_IDEAS_SQL, TICKER_COINS_SHOWN, TICKER_COINS_SQL, tickerAddresses, tickerUse } from './name-ideas.ts';
 import { heldCoins, namesToSearch, SAME_NAME_SQL, withMarket } from './same-name.ts';
+import { scamAmong } from './scam-coins.ts';
 
 /** The board whose rows count as live (routes.ts BOARD_VIEW is the client's; the projector writes one). */
 const LIVE_VIEW = 'default';
@@ -111,6 +117,7 @@ hit as (
     left join public.post_translation t on t.item_id = m.item_id
    where (i.body ilike $1 escape '\\' or t.text_en ilike $1 escape '\\')
      and not exists (select 1 from public.feed_post w where w.item_id = m.item_id and w.withdrawn_at is not null)
+     and ${notAdult('m.item_id')}
    order by at desc nulls last, m.item_id
    limit $2
 )
@@ -519,8 +526,10 @@ export function createSearch(deps: SearchDeps) {
   }
 
   async function sameName(itemId: string, now: number): Promise<SearchReply> {
-    const held = heldCoins(await deps.db.query(SAME_NAME_SQL, [itemId]));
-    if (held === null) return json(404, { error: 'not found' });
+    const onList = heldCoins(await deps.db.query(SAME_NAME_SQL, [itemId]));
+    if (onList === null) return json(404, { error: 'not found' });
+    const scam = await scamAmong(deps.db, onList.coins.map((c) => c.address));
+    const held = { more: onList.more, coins: onList.coins.filter((c) => !scam.has(c.address)) };
 
     const answers = await Promise.all(namesToSearch(held.coins).map((t) => searchName(t, now)));
     const mine = new Set(held.coins.map((c) => c.address));
@@ -681,7 +690,9 @@ export function createSearch(deps: SearchDeps) {
     const listed = new Set(read.flatMap((r) => r.hits.map((h) => h.address)));
     /* Only coins that went through pump.fun's curve (the header), each where the chain says it
        trades, whatever a lagging listing still calls its venue. */
-    const all = mergeHits([...read.map((r) => r.hits), ours]);
+    const everyHit = mergeHits([...read.map((r) => r.hits), ours]);
+    const scam = await scamAmong(deps.db, everyHit.map((h) => h.address));
+    const all = everyHit.filter((h) => !scam.has(h.address));
     const places = await pumpFunPlaces(all, listed, now);
     const merged = all.filter((h) => places.has(h.address));
     const matched = new Map<string, { storyId: string | null; title: string }>(shownStories.flatMap((s) => s.settled.map((c) => [c.address, { storyId: s.storyId, title: s.title }] as const)));
@@ -827,7 +838,10 @@ export function createSearch(deps: SearchDeps) {
       const items = await Promise.all(
         ideas.map(async (idea) => {
           const [indexed, answer] = await Promise.all([deps.db.query(TICKER_COINS_SQL, [idea.ticker, TICKER_COINS_SHOWN + 1]), searchName(idea.ticker, now)]);
-          const addresses = tickerAddresses(idea.ticker, indexed.flatMap((r) => str(r['address']) ?? []), answer.hits.flat());
+          const every = tickerAddresses(idea.ticker, indexed.flatMap((r) => str(r['address']) ?? []), answer.hits.flat());
+          /* Counted as "Taken by N coins" opens them (`tickerCoins`): a scam coin is in neither. */
+          const scam = await scamAmong(deps.db, [...every]);
+          const addresses = new Set([...every].filter((a) => !scam.has(a)));
           return { ...idea, use: tickerUse(addresses, answer.failed, indexed.length > TICKER_COINS_SHOWN) };
         }),
       );
@@ -853,7 +867,9 @@ export function createSearch(deps: SearchDeps) {
         const minted = r['minted_at'] instanceof Date ? r['minted_at'].getTime() : null;
         return a === null ? [] : [[a, { name: str(r['name']), ticker: str(r['symbol']), imageUrl: str(r['image_uri']), launchedAt: minted }] as const];
       }));
-      const addresses = [...new Set([...ours.keys(), ...hits.keys()])];
+      const every = [...new Set([...ours.keys(), ...hits.keys()])];
+      const scam = await scamAmong(deps.db, every);
+      const addresses = every.filter((a) => !scam.has(a));
       const items = addresses
         .map((address) => {
           const o = ours.get(address);
@@ -884,20 +900,26 @@ export function createSearch(deps: SearchDeps) {
     /** A coin a recent search returned, by address; null when none did. Widens the market route by exactly this. */
     recent,
 
-    /** A token page's coin we hold no row of, looked up by its address (`openAddress`). True when it may now be opened. */
-    async open(assetKey: string): Promise<boolean> {
+    /** A token page's coin we hold no row of, looked up by its address (`openAddress`). True when it may now be opened. `held`: as `facts`. */
+    async open(assetKey: string, held = false): Promise<boolean> {
       const address = assetKey.startsWith('solana:') ? assetKey.slice('solana:'.length) : null;
-      return address !== null && openAddress(address);
+      if (address === null || (!held && (await scamAmong(deps.db, [address])).has(address))) return false;
+      return openAddress(address);
     },
 
     /**
      * GET /coin/:assetKey — the facts a token page opened from search shows: what the search
      * said, or what chainwatch recorded (its full row, or the name index once that is gone).
-     * Neither: a 404, never an invented coin.
+     * Neither: a 404, never an invented coin. A scam coin (scam-coins.ts): the same 404 — unless
+     * `held`, the page opened from the person's own Portfolio row (the owner, 2026-11-18: "let holders
+     * open the page from portfolio"; a holder has to reach the coin to sell it). The flag is the app's
+     * word, not proof of holding: it unhides one page by its exact address, never a list, so a
+     * browser who types it reaches only a coin they already had the address of.
      */
-    async facts(assetKey: string): Promise<SearchReply | null> {
+    async facts(assetKey: string, held = false): Promise<SearchReply | null> {
       const address = assetKey.startsWith('solana:') ? assetKey.slice('solana:'.length) : null;
       if (address === null) return null;
+      if (!held && (await scamAmong(deps.db, [address])).has(address)) return null;
       const hit = recent(address);
       if (hit !== null) {
         return json(200, {

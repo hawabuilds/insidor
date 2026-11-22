@@ -22,6 +22,7 @@
  * quote we saw, after a search has read it fresh.
  */
 
+import { adultAmong } from './adult-posts.ts';
 import type { Db } from '@insidor/store';
 
 import { pictureOf, type PostPicture } from './db.ts';
@@ -66,7 +67,9 @@ export async function loadQuotedPosts(db: Db, ids: readonly (string | null | und
   if (wanted.length === 0) return new Map();
   const [present] = await db.query<{ t: string | null }>(`select to_regclass('public.reproduced_post')::text as t`);
   const rows = await db.query<QuotedRow>((present?.t ?? null) === null ? FROM_ITEMS : FROM_BOTH, [wanted]);
-  return new Map(rows.map((r) => [r.item_id, r] as const));
+  /* A quoted post marked adult (0181) is not shown inside another card: its picture would lead it. */
+  const adult = await adultAmong(db, wanted);
+  return new Map(rows.filter((r) => !adult.has(r.item_id)).map((r) => [r.item_id, r] as const));
 }
 
 /** The picture a card leads with: its post's own, else the quoted post's; null when neither has one. */

@@ -2,13 +2,26 @@
    under it does, so the box never jumps when the video starts. The sound button sits bottom right,
    clear of the narrative tag at bottom left, with a 44px tap area. */
 
-.video {
+.video,
+.videoWhole {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+/* The box is the video's own shape (shared/media-box.ts), so filling it cuts nothing, and a
+   rounding pixel never shows as a line at an edge. */
+.video {
   object-fit: cover;
   background: transparent;
+}
+
+/* A video whose shape is not the box's is fitted inside it whole, on the box's own ground, which
+   also hides the still under it (another picture of the post, in a post of several). */
+.videoWhole {
+  object-fit: contain;
+  background: var(--hover);
 }
 
 .sound {

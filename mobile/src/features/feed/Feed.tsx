@@ -121,8 +121,13 @@ import { AutoBuyStrip, awaitsCoin } from '../autobuy/AutoBuyStrip.tsx';
 import { useAutoBuys } from '../../shared/auto-buys.ts';
 import { Mark } from '../onboarding/Frame.tsx';
 
-/** A card's height before any is measured, and how far beyond the screen cards are kept drawn. */
-const CARD_GUESS_PX = 196;
+/**
+ * A card's height before any is measured, and how far beyond the screen cards are kept drawn. The
+ * guess is the middle card as measured on four phones (2026-11-22, 575 to 633px) now that a
+ * card's picture shows whole (shared/media-box.ts); too small a guess draws a dozen cards on the
+ * first frame where four fill the screen and its margin.
+ */
+const CARD_GUESS_PX = 560;
 const DRAWN_BEYOND_PX = 1200;
 /** How often a ranked list (Trending, Most viewed) is read again while it is on screen. */
 const SORTED_EVERY_MS = 120_000;

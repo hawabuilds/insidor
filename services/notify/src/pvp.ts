@@ -21,6 +21,7 @@
  * coin that had already come back.
  */
 
+import { scamCoins } from './coin-gate.ts';
 import type { Db } from './deliver.ts';
 
 /** One pass's news for one held coin: the rival that passed it, and both caps. */
@@ -58,6 +59,9 @@ export async function pvpPassed(db: Db, held: readonly string[]): Promise<readon
     for (const h of racing) if (mine.has(h)) pairs.push({ item: p.item_id, held: h, rivals: racing.filter((a) => a !== h) });
   }
   if (pairs.length === 0) return [];
+  /* A scam rival is never named (coin-gate.ts): "the other $X passed yours" would point people at it. */
+  const scam = await scamCoins(db, pairs.flatMap((p) => p.rivals));
+  for (const p of pairs) p.rivals = p.rivals.filter((a) => !scam.has(a));
   const addresses = [...new Set(pairs.flatMap((p) => [p.held, ...p.rivals]))];
   const caps = await db.query<{ address: string; symbol: string | null; cap: number | string | null }>(
     `select a.address, a.symbol,

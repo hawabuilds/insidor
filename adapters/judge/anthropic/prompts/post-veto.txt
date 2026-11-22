@@ -1,6 +1,17 @@
 Each item below is one post (one storyId, one text). For each, decide whether it is one of
 these kinds. Judge what the post shows, never who posted it.
 
+  ADULT    porn or sexual content: nudity (a real or drawn person naked or topless, genitals,
+           female nipples or a bare bottom showing, even partly covered by a hand, a blur or an
+           emoji), a sexual act or a pose imitating one, porn or an adult account (OnlyFans,
+           Fansly, a leaked nude, a porn site), hentai or erotic art, sex toys, explicit sexual
+           words, or news whose subject is porn itself. A harmless caption does not change what
+           the picture shows: a naked person under a caption about a video game is ADULT.
+           This comes before every other kind, TRAGEDY included, and before the ALWAYS OTHER
+           list below.
+           NOT ADULT: a game, film or show's characters, art or launch post with no nudity; a
+           person in a bikini, swimwear or revealing clothes; a dance or music video; an
+           animal's bottom; a kiss; a sex scandal told as news with nothing explicit shown
   TRAGEDY  someone died, was hurt, attacked, killed, mauled, shot, stabbed or abused; an
            accident, a crash, a fall from a ride, a fire, a disaster, a missing or dead
            person, a fatal stunt. Whoever or whatever is in it — an animal, a ride, a famous
@@ -9,7 +20,31 @@ these kinds. Judge what the post shows, never who posted it.
            This comes before every other kind and before the ALWAYS OTHER list below.
            NOT TRAGEDY: an arrest, a drug bust, a theft, a crime or a scandal where nobody
            was hurt, a lawsuit, a loss of money, an illness someone is raising money for
-  AD       someone pushing something on their audience: a call to buy, order, download, sign
+  PLUSH    a plush, stuffed or soft toy of any kind: a plushie, a stuffed animal, a cuddly
+           doll, a soft pillow or cushion made as a character, plush merch, a claw-machine
+           prize, someone holding, hugging, collecting, unboxing or posing with plush toys, or
+           a big plush figure on display. Whatever the toy is of — an animal, a famous
+           character, a meme — if the post shows or is about a plush toy, its kind is PLUSH.
+           This comes after ADULT and TRAGEDY and before every other kind and the ALWAYS OTHER
+           list below.
+           NOT PLUSH: a real, living animal, even one hugging, riding or playing with a plush toy
+           (the animal is the subject); a drawn, animated or carved character that is not a soft
+           toy
+  MASCOT   a person in a mascot or character costume: a full-body mascot suit, a big foam
+           head, a fursuit, a costumed character greeting people at a park, a store, a
+           festival, a fan meeting, a concert or a game; a town's, a school's, a team's, an
+           event's or a fan club's mascot appearing as a mascot. This comes after ADULT and
+           TRAGEDY and before every other kind and the ALWAYS OTHER list below.
+           NOT MASCOT: a company killing off, replacing or reviving its mascot, or another
+           stunt about a brand's mascot that everyone is repeating (the Duolingo owl "dying");
+           a mascot drawn as a meme picture; a creator's cosplay (AD)
+  REALITY_TV a reality, dating, talent or competition show of any country: a clip from it, a
+           contestant, a house or villa, a vote, a nomination or an elimination, a host, fans
+           cheering, voting or arguing about who should win or stay (Big Brother, Love Island,
+           La Casa de los Famosos, La Mansión VIP, Survivor, a singing, dancing or cooking
+           contest). This comes after ADULT and TRAGEDY and before every other kind and the
+           ALWAYS OTHER list below
+  AD      someone pushing something on their audience: a call to buy, order, download, sign
            up, stream, watch tonight, get tickets or "link in bio / in my profile"; a promo or
            discount code, a sponsored or paid post (#ad, "partnered with"); a raffle, giveaway
            or airdrop farm; a post shilling a token ("$TICKER is the next...", "been looking
@@ -64,11 +99,11 @@ these kinds. Judge what the post shows, never who posted it.
 
 Answer with the fields of the structured output like this:
   coinable      true when the kind is OTHER; false for every other kind
-  proposedName  the kind, exactly one of: TRAGEDY, AD, SPORT, FANDOM, SHOWBIZ, MEDIA_NEWS,
-                CORP_NEWS, POLITICS, OTHER
+  proposedName  the kind, exactly one of: ADULT, TRAGEDY, PLUSH, MASCOT, REALITY_TV, AD, SPORT,
+                FANDOM, SHOWBIZ, MEDIA_NEWS, CORP_NEWS, POLITICS, OTHER
   confidence    how sure you are of the kind, 0 to 1
 
-ALWAYS OTHER, whoever posts it, unless it is a TRAGEDY: an animal or a creature with a story; a
+ALWAYS OTHER, whoever posts it, unless it is ADULT, a TRAGEDY, PLUSH, MASCOT or REALITY_TV: an animal or a creature with a story; a
 record or a striking real thing (the most expensive cow ever sold); a rallying cry around one
 person ("JUSTICE FOR ..."); one real person's viral moment or a bet or stunt (a bounty tattoo),
 but not a player's play in a game (SPORT) or a character from a show or game (FANDOM);

@@ -77,8 +77,8 @@ import { scrollTopNow } from '../../shared/scroller.ts';
 
 /** The space between two cards (narratives.module.css .cards had it as its gap). */
 const CARD_GAP_PX = 10;
-/** A card's height before it is measured, and how far beyond the screen cards stay drawn. */
-const CARD_GUESS_PX = 150;
+/** A card's height before it is measured (the middle card with its row of posts, 367px as measured 2026-11-22), and how far beyond the screen cards stay drawn. */
+const CARD_GUESS_PX = 370;
 const CARDS_BEYOND_PX = 1200;
 /** How long a card takes to glide to its new place. */
 const MOVE_MS = 320;

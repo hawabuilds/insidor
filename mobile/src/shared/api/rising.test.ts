@@ -69,6 +69,42 @@ test('a card video decodes when it is an https mp4; anything else is none and th
   assert.equal(decodeRisingPost(POST).video, undefined);
 });
 
+test('★ the picture\'s size decodes as two numbers above zero; absent or anything else is none, never a zero the box would divide by', () => {
+  assert.deepEqual(decodeRisingPost({ ...POST, thumbSize: { width: 1170, height: 1529 } }).thumbSize, { width: 1170, height: 1529 });
+  assert.equal(decodeRisingPost(POST).thumbSize, undefined, 'a server from before the field');
+  for (const bad of [null, 'big', [1170, 1529], {}, { width: 1170 }, { width: 0, height: 0 }, { width: 1170, height: 0 }, { width: -1, height: 5 }, { width: '1170', height: '1529' }, { width: Number.NaN, height: 5 }]) {
+    assert.equal(decodeRisingPost({ ...POST, thumbSize: bad }).thumbSize, undefined);
+  }
+});
+
+test('★ a post\'s several pictures decode as a gallery; a picture with no https link is left out, and fewer than two is no gallery', () => {
+  const a = 'https://pbs.twimg.com/media/a.jpg', b = 'https://pbs.twimg.com/media/b.jpg', still = 'https://pbs.twimg.com/amplify_video_thumb/1/img/c.jpg', mp4 = 'https://video.twimg.com/c.mp4';
+  const g = decodeRisingPost({ ...POST, gallery: { items: [
+    { url: a, isVideo: false, size: { width: 1257, height: 1658 } },
+    { url: 'http://insecure.example/x.jpg', isVideo: false },
+    { url: still, isVideo: true, size: { width: 0, height: 0 }, video: { playUrl: mp4, loops: false } },
+    'nonsense',
+    { url: b },
+  ], more: 3 } }).gallery;
+  assert.deepEqual(g, { items: [
+    { url: a, isVideo: false, size: { width: 1257, height: 1658 } },
+    { url: still, isVideo: true, video: { playUrl: mp4, loops: false } },
+    { url: b, isVideo: false },
+  ], more: 3 });
+  assert.equal(decodeRisingPost(POST).gallery, undefined, 'a server from before the field');
+  assert.equal(decodeRisingPost({ ...POST, gallery: { items: [{ url: a }], more: 0 } }).gallery, undefined, 'one picture is the card\'s own picture, not a gallery');
+  for (const bad of [null, 'x', [], {}, { items: 'x' }]) assert.equal(decodeRisingPost({ ...POST, gallery: bad }).gallery, undefined);
+});
+
+test('a gallery never draws more than four: the rest are counted with the pictures the post holds beyond them', () => {
+  const items = [1, 2, 3, 4, 5, 6].map((n) => ({ url: `https://pbs.twimg.com/media/p${n}.jpg`, isVideo: false }));
+  const g = decodeRisingPost({ ...POST, gallery: { items, more: 2 } }).gallery;
+  assert.equal(g?.items.length, 4);
+  assert.equal(g?.more, 4);
+  /* A count that is not a whole number above zero is none. */
+  for (const more of [-1, 1.5, '3', null, undefined]) assert.equal(decodeRisingPost({ ...POST, gallery: { items: items.slice(0, 2), more } }).gallery?.more, 0);
+});
+
 test("the poster's picture decodes when it is an https link; absent or anything else is no picture", () => {
   assert.equal(decodeRisingPost({ ...POST, authorPictureUrl: 'https://pbs.twimg.com/profile_images/1/a_400x400.jpg' }).authorPictureUrl, 'https://pbs.twimg.com/profile_images/1/a_400x400.jpg');
   assert.equal(decodeRisingPost(POST).authorPictureUrl, null, 'a server from before the field');

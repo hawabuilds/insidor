@@ -104,8 +104,8 @@ test('a narrative card\'s row posts decode with their views, face and video; a b
   const raw = fixtureStory(decodeBoardTick(fixtureBoard()).order[0] ?? '');
   const mp4 = 'https://video.twimg.com/a.mp4';
   const s = decodeStory({ ...(raw as object), rowPosts: [
-    { id: 'x:1', sourceLabel: 'X', authorLabel: '@a', permalink: 'https://x.com/a/status/1', excerpt: 'words', thumbUrl: 'https://pbs.twimg.com/a.jpg', postedAt: { at: 5 }, views: 1200, authorPictureUrl: 'https://pbs.twimg.com/p.jpg', thumbIsVideo: true, video: { playUrl: mp4, loops: false } },
-    { id: 'tt:2', sourceLabel: 'TikTok', authorLabel: '@b', excerpt: 'more', postedAt: 'nonsense', views: null },
+    { id: 'x:1', sourceLabel: 'X', authorLabel: '@a', permalink: 'https://x.com/a/status/1', excerpt: 'words', thumbUrl: 'https://pbs.twimg.com/a.jpg', postedAt: { at: 5 }, views: 1200, authorPictureUrl: 'https://pbs.twimg.com/p.jpg', thumbIsVideo: true, video: { playUrl: mp4, loops: false }, thumbSize: { width: 720, height: 1280 } },
+    { id: 'tt:2', sourceLabel: 'TikTok', authorLabel: '@b', excerpt: 'more', postedAt: 'nonsense', views: null, thumbSize: { width: 720, height: 0 } },
     { id: '', sourceLabel: 'X', authorLabel: '@c', excerpt: 'no id' },
   ] });
   assert.equal(s.rowPosts.length, 2);
@@ -115,6 +115,9 @@ test('a narrative card\'s row posts decode with their views, face and video; a b
   assert.equal(s.rowPosts[1]?.views, null);
   assert.equal(s.rowPosts[1]?.postedAt.known, false);
   assert.equal(s.rowPosts[1]?.video, undefined);
+  /* Its picture's size, as a For You card's; a size that is not one is none. */
+  assert.deepEqual(s.rowPosts[0]?.thumbSize, { width: 720, height: 1280 });
+  assert.equal(s.rowPosts[1]?.thumbSize, undefined);
   assert.deepEqual(decodeStory(raw).rowPosts, []);
 });
 

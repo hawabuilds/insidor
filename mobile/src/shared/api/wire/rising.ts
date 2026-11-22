@@ -42,6 +42,19 @@ export interface RisingPost {
   readonly thumbFile: string | null;
   /** The picture is a still of the post's video (an X preview, a TikTok cover): it gets a play icon. */
   readonly thumbIsVideo: boolean;
+  /**
+   * How big that picture is, in the source's own pixels (services/read card-media.ts): the card
+   * gives it a box of this shape before it has loaded. Absent when the source reported no size, and
+   * from an older server: the box then takes its shape from the picture once it loads.
+   */
+  readonly thumbSize?: PictureSize;
+  /**
+   * Every picture and video of a post that holds more than one, in the post's order (services/read
+   * card-media.ts): the card draws them as a row swiped sideways, each whole, the way X does
+   * (shared/ui/MediaStrip.tsx). Absent for a post with one picture or none, a card leading with its
+   * quoted post's picture, and from an older server: the card shows `thumbUrl` alone.
+   */
+  readonly gallery?: Gallery;
   readonly postedAt: Instant;
   readonly reach: Measured;
   readonly readAt: Instant;
@@ -85,6 +98,29 @@ export interface RisingPost {
    * video with no file the app can play, and from an older server: the card shows its still.
    */
   readonly video?: CardVideo;
+}
+
+/** A picture's width and height in pixels, both above zero. A fact about the picture, as its source reported it. */
+export interface PictureSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** One picture or video of a post that holds several. */
+export interface GalleryItem {
+  /** The picture, or a video's still. */
+  readonly url: string;
+  /** A still of a video: it plays in place when `video` is there, and carries a play mark when it is not. */
+  readonly isVideo: boolean;
+  /** Its own size; absent when the source reported none, and it is then drawn square. */
+  readonly size?: PictureSize;
+  readonly video?: CardVideo;
+}
+
+/** A post's pictures and videos: at least two, at most four, and how many more the post holds beyond them. */
+export interface Gallery {
+  readonly items: readonly GalleryItem[];
+  readonly more: number;
 }
 
 /** A video a feed card can play: an https mp4, and whether it is a GIF that loops with no sound. */

@@ -1,5 +1,5 @@
 /* One single post as a card (PostRow.tsx), laid out like the feeds people already scroll: a head
-   line, the words at full width, the media at one fixed height, then the coin row. No strip or
+   line, the words at full width, the media whole in a box of its own shape, then the coin row. No strip or
    stripe of colour on any edge: a card is a fact, and colour on this screen is reserved for meaning.
    The card is the approved system's card (#131317 on a #1f1f26 hairline, tokens.css). Only PostRow
    uses this file; the narrative and search pages draw their own rows. */
@@ -157,23 +157,50 @@
   color: var(--text-3);
 }
 
-/* ★ THE MEDIA: full width, one height on every card, so the feed scrolls with an even rhythm. */
+/* ★ THE MEDIA: whole, in a box of its own shape, the way X draws it (the owner, 2026-11-22;
+   shared/media-box.ts holds X's rule and PostRow CardMedia sets the two values). `--media-ratio`
+   is the box's shape, width over height: the media's own. The box is the column's whole width up
+   to the `max-width` the component gives it, which for a picture taller than wide is what keeps it
+   under 510px tall: its box is narrower, at the left, rather than wide and cut. The box has its
+   size from these two alone, before the picture loads, so nothing under it moves when it arrives. */
 /* A tap on it opens it full screen (PostRow CardMedia), hence the pointer. */
 .media {
   position: relative;
   cursor: pointer;
-  height: 168px;
+  justify-self: start;
+  width: 100%;
   border-radius: 14px;
   overflow: hidden;
   background: var(--hover);
 }
 
-.mediaImg {
+/* The box's height, from its width and its shape: padding in percent is measured against the
+   box's own width, in every browser a phone has ever shipped, so nothing here depends on how new
+   the phone's browser is. Everything else in the box is laid over this. */
+.media::before {
+  content: '';
+  display: block;
+  padding-top: calc(100% / var(--media-ratio, 1));
+}
+
+.mediaImg,
+.mediaImgWhole {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+/* The box is the picture's own shape, so filling it cuts nothing, and a rounding pixel never shows
+   as a line at an edge. */
+.mediaImg {
   object-fit: cover;
+}
+
+/* A picture whose size is not known yet sits in a stand-in box until it has loaded and said its
+   own shape: fitted inside it whole meanwhile, with the box's ground beside it. Never cut. */
+.mediaImgWhole {
+  object-fit: contain;
 }
 
 /* TikTok's own player, filling the box once its play is tapped (TikTokPlayer.tsx). */
@@ -208,6 +235,13 @@
   display: flex;
   gap: 4px;
   pointer-events: none;
+}
+
+/* The same under a box too thin or too short to carry it (a long strip, a panorama). */
+.mediaBadgeUnder {
+  display: flex;
+  justify-self: start;
+  margin-top: 6px;
 }
 
 /* The narrative tag on the media's bottom left, clear of the sound button at the right. */

@@ -30,6 +30,7 @@ import { declinedAt, markDeclined, pushAsk } from '../alerts/push-ask.ts';
 import { permission, pushPlace, standalone, turnOnPush } from '../alerts/push.ts';
 import { clamp, scaleOf, sourceSquare, START, type Crop } from './crop.ts';
 import { markPassed, passedSteps, progressOf, stepsLeft, type Step } from './flow.ts';
+import { HomeStep } from './HomeStep.tsx';
 import { CheckMark, Frame, Line, Mark, Primary, Question, TextLink } from './Frame.tsx';
 import { askable, localProblem, typed, USERNAME_MIN } from './username.ts';
 import styles from './signup.module.css';
@@ -405,61 +406,6 @@ function PhotoStep({ status, onBack, onSaved, onPass }: { readonly status: SignU
         {problem !== null ? <p className={styles['problem']}>{problem}</p> : null}
       </div>
       <input ref={file} className={styles['fileInput']} type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" onChange={(e) => onFile(e.target.files?.[0])} />
-    </Frame>
-  );
-}
-
-/* ── Add to Home Screen ──────────────────────────────────── */
-
-function ShareGlyph() {
-  return (
-    <svg className={styles['shareIcon']} viewBox="0 0 24 24" aria-label="Share">
-      <path d="M8.5 9.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7.5a2 2 0 0 0-2-2h-1.5" />
-      <path d="M12 14.5V3" />
-      <path d="M8.5 6.5 12 3l3.5 3.5" />
-    </svg>
-  );
-}
-
-function HomeStep({ onLater }: { readonly onLater: () => void }) {
-  const [how, setHow] = useState(false);
-  return (
-    <Frame
-      foot={
-        <>
-          <Primary onClick={() => setHow(true)}>Show me how</Primary>
-          <TextLink onClick={onLater}>Later</TextLink>
-        </>
-      }
-    >
-      <Question>Add Insidor to your Home Screen</Question>
-      <Line>iPhone only sends alerts to apps on your Home Screen. It opens full screen and faster too.</Line>
-      <div className={`${styles['card']} ${styles['steps']}`}>
-        <ol>
-          <li>
-            <span className={styles['num']}>1</span>
-            <span>
-              Tap <ShareGlyph /> Share in Safari
-            </span>
-          </li>
-          <li>
-            <span className={styles['num']}>2</span>Choose Add to Home Screen
-          </li>
-          <li>
-            <span className={styles['num']}>3</span>Open Insidor from there
-          </li>
-        </ol>
-      </div>
-      {how ? (
-        <button type="button" className={styles['showHow']} onClick={() => setHow(false)}>
-          <span>
-            Tap <ShareGlyph /> in Safari's bar, then Add to Home Screen.
-          </span>
-          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 4v16M5 13l7 7 7-7" />
-          </svg>
-        </button>
-      ) : null}
     </Frame>
   );
 }

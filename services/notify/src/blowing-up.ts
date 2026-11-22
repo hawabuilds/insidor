@@ -30,6 +30,7 @@
 import type { Policy } from '@insidor/contracts';
 import { riserPlace, sortGainIn, sortOrder, sortRunsOf, type SortReading } from '@insidor/core';
 
+import { scamCoins } from './coin-gate.ts';
 import { queue, type Db } from './deliver.ts';
 import { seenKeys } from './seen.ts';
 import { posterPictures } from './faces.ts';
@@ -211,6 +212,14 @@ export async function readNewNarratives(db: Db): Promise<NewNarrative[]> {
   return (await db.query<{ storyId: string; title: string; firstSeenMs: number | null; dead: boolean; newPosts: number | null; viewsGained: number | null }>(NARRATIVES_SQL)).map((r) => ({ ...r, firstSeenMs: num(r.firstSeenMs), newPosts: num(r.newPosts), viewsGained: num(r.viewsGained) }));
 }
 
+/** A post's facts without its coin when that coin is a marked scam coin. Pure. */
+export function withoutScamCoin(facts: Facts, scam: ReadonlySet<string>): Facts {
+  const address = facts['address'];
+  if (typeof address !== 'string' || !scam.has(address)) return facts;
+  const { symbol: _symbol, address: _address, mcUsd: _mcUsd, ...rest } = facts;
+  return rest;
+}
+
 /** One pass. Returns how many alerts were queued. */
 export async function checkBlowingUp(db: Db, policy: Policy, nowMs: number): Promise<number> {
   const seen = await seenKeys(db, BLOWING_UP_STREAM);
@@ -228,11 +237,14 @@ export async function checkBlowingUp(db: Db, policy: Policy, nowMs: number): Pro
   if (picks.length === 0) return 0;
   const people = (await db.query<{ userId: string }>('select user_id as "userId" from people.profile')).map((p) => p.userId);
   const pictures = await posterPictures(db, picks.filter((p) => p.what === 'post').map((p) => p.key));
+  /* A scam coin is never named in a push (coin-gate.ts): the post is still news, without its coin. */
+  const scam = await scamCoins(db, picks.flatMap((p) => (typeof p.facts['address'] === 'string' ? [p.facts['address']] : [])));
   let queued = 0;
   for (const p of picks) {
     const starrers = p.what === 'narrative' ? new Set((await db.query<{ userId: string }>('select user_id as "userId" from people.watch where story_id = $1', [p.key])).map((w) => w.userId)) : new Set<string>();
     const picture = pictures.get(p.key);
-    const facts = picture === undefined ? p.facts : { ...p.facts, picture };
+    const shown = withoutScamCoin(p.facts, scam);
+    const facts = picture === undefined ? shown : { ...shown, picture };
     for (const userId of people) {
       if (starrers.has(userId)) continue;
       await queue(db, { userId, kind: 'blowing_up', subject: p.key, rung: 0, facts, href: p.href });

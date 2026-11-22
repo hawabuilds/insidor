@@ -67,3 +67,7 @@ test('the lead is the phone\'s (mobile/src/shared/coins-made.ts), so the button 
   assert.ok(m !== null, 'the phone still says its lead in minutes');
   assert.equal(Number(m[1]) * 60_000, COIN_LEAD_MS);
 });
+
+test('★ a scam coin is not counted, as the narrative sheet does not list it (scam-coins.ts)', () => {
+  assert.match(COINS_MADE_SQL, /c\.address is not null and not exists \(select 1 from public\.scam_coin sc where sc\.address = c\.address\)/);
+});

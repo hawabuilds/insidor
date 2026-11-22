@@ -14,6 +14,10 @@
  * is brought to the server once signed in (useAccess.ts). Signed in without access, the door asks
  * for a code or offers the waitlist (`InviteDoor`).
  *
+ * ★ HOME SCREEN BEFORE SIGN-IN (2026-11-17). In iPhone Safari, Get started and Log in show Add to Home
+ * Screen first: the Home Screen app keeps its own storage, so a sign-in made in the tab would have to
+ * be made again there. "Sign in here instead" carries on in Safari and is not asked again.
+ *
  * In a build with no sign-in, Get started goes straight in and says why, never a button that opens
  * nothing. While the provider's page is coming back, the door shows the mark, not Welcome again.
  *
@@ -28,7 +32,10 @@ import { cleanCode, pendingCode } from '../invites/invite-code.ts';
 import inv from '../invites/invites.module.css';
 import { Avatar } from '../portfolio/Avatar.tsx';
 import { CheckMark, Frame, Line, Mark as SignUpMark, Primary, Question, Secondary } from '../onboarding/Frame.tsx';
-import { progressOf, type DoorStep } from '../onboarding/flow.ts';
+import { markPassed, passedSteps, progressOf, type DoorStep } from '../onboarding/flow.ts';
+import { HomeStep } from '../onboarding/HomeStep.tsx';
+import { isIosSafari, markDismissed as markInstallDismissed } from '../install/install.ts';
+import { standalone } from '../alerts/push.ts';
 import { Legal, type LegalPage } from '../onboarding/Legal.tsx';
 import styles from '../onboarding/signup.module.css';
 import landing from './landing.module.css';
@@ -47,6 +54,19 @@ export interface InviteDoor {
   /** Their own picture, drawn beside the handle. */
   readonly picture: string | null;
   readonly signOut: () => void;
+}
+
+function storage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** iPhone Safari in a tab that has not passed the Home Screen step: add it before signing in, not after. */
+function homeFirst(): boolean {
+  return typeof navigator !== 'undefined' && isIosSafari(navigator.userAgent, 'ontouchend' in document) && !standalone() && !passedSteps(storage()).includes('home');
 }
 
 /** Seconds before another code may be asked for. */
@@ -71,11 +91,23 @@ function Door({ configured, onEnter }: { configured: boolean; onEnter: () => voi
   const open = (m: 'join' | 'login') => {
     if (!configured) return onEnter();
     setMode(m);
-    setStep('methods');
+    setStep(homeFirst() ? 'home' : 'methods');
   };
 
   let screen;
   if (step === 'welcome') screen = <Welcome configured={configured} onJoin={() => open('join')} onLogIn={() => open('login')} />;
+  else if (step === 'home')
+    screen = (
+      <HomeStep
+        door={{ onBack: () => setStep('welcome'), code: pendingCode() }}
+        onLater={() => {
+          /* Signing in here is their call: not asked again after sign-in, nor by the feed's bar. */
+          markPassed(storage(), 'home');
+          markInstallDismissed(storage(), Date.now());
+          setStep('methods');
+        }}
+      />
+    );
   else if (step === 'methods') screen = <Methods mode={mode} onBack={() => setStep('welcome')} onEmail={() => setStep('email')} onLegal={setLegal} />;
   else if (step === 'email') screen = <EmailStep email={email} onEmail={setEmail} onBack={() => setStep('methods')} onSent={() => setStep('code')} />;
   else screen = <CodeStep email={email} onBack={() => setStep('email')} />;

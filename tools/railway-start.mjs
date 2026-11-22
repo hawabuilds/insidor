@@ -116,6 +116,11 @@ if (service in MAIN) {
     /* The namer's first day, watched (tools/name-watch.ts): coins it adds to feed cards, the owner's
        Wrong coin / No coin calls on them, and its veto if wrong coins go up. Free; database only. */
     { name: 'name-watch', everyMs: 600_000, args: ['tools/name-watch.ts', 'run'] },
+    /* The names and accounts the owner keeps calling "not a meme" (services/project/src/owner-repeat-main.ts,
+       store 0183, Policy.judge.ownerRepeat.rebuildEveryMs): rebuilt from the owner's taps and the coin checks every
+       half hour, so a fourth post of a name turned down three times is held before the owner sees it. A few
+       seconds of reads; free, database only. */
+    { name: 'owner-repeat', everyMs: 1_800_000, args: ['services/project/src/owner-repeat-main.ts'] },
     /* One post, one coin: the weekly refit of its bars from the owner's coin calls and the +1h truth
        (tools/onecoin-refit.ts, Policy.oneCoin.refit), asked every ten minutes whether a week has passed;
        a proposal is applied only when it beats the bars in force on the same replay. Free; database only. */

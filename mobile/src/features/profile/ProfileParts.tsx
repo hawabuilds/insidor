@@ -340,7 +340,7 @@ function CoinRow({ h, early, asOf, now }: { h: Holding; early: boolean; asOf: nu
   const priced = h.valueUsd.known;
   const reason = noPriceReason(h.valueUsd);
   return (
-    <a className={styles['row']} href={hrefFor({ screen: 'token', coinId: h.coinId })} onClick={() => primeSearchedCoin(h)}>
+    <a className={styles['row']} href={hrefFor({ screen: 'token', coinId: h.coinId, held: true })} onClick={() => primeSearchedCoin(h)}>
       <CoinLogo small address={h.address} ticker={h.ticker} imageUrl={h.imageUrl} size={LOGO} />
       <div className={styles['mid']}>
         <div className={styles['tickerRow']}>

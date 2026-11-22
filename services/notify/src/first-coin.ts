@@ -37,6 +37,7 @@
 import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
 
 import { coinFacts, type Quotes } from './coin-facts.ts';
+import { scamCoins } from './coin-gate.ts';
 import { queue, type Db } from './deliver.ts';
 import { seenKeys } from './seen.ts';
 
@@ -141,7 +142,10 @@ const storyHref = (id: string) => `/#/story/${encodeURIComponent(id)}`;
  * own coin alerts for that narrative leave those people out (pipeline.ts), so one coin is one push.
  */
 export async function checkFirstCoins(db: Db, ports: FirstCoinPorts): Promise<{ readonly queued: number; readonly told: ReadonlyMap<string, ReadonlySet<string>> }> {
-  const rows = (await pageCoins(db)).map((r): NarrativeCoin => ({ storyId: r.storyId, title: r.title, coin: settledCoin(r.coins) }));
+  const settled = (await pageCoins(db)).map((r): NarrativeCoin => ({ storyId: r.storyId, title: r.title, coin: settledCoin(r.coins) }));
+  /* A scam coin is no first coin (coin-gate.ts): its narrative is as if it had none yet, and is told of a real one later. */
+  const scam = await scamCoins(db, settled.flatMap((r) => (r.coin === null ? [] : [r.coin.address])));
+  const rows = settled.map((r) => (r.coin !== null && scam.has(r.coin.address) ? { ...r, coin: null } : r));
   const seen = await seenKeys(db, FIRST_COIN_STREAM);
   const seeded = seen.delete(SEEDED);
   const watches = await db.query<{ userId: string; storyId: string }>('select user_id as "userId", story_id as "storyId" from people.watch');

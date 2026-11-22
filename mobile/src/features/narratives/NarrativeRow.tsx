@@ -12,6 +12,12 @@
  * "over crowded", and a post's own gain is not wanted here), drawn by the app's one head line
  * (shared/ui/HeadLine.tsx, small) so it aligns exactly as For You's does.
  *
+ * ★ EACH PICTURE SHOWS WHOLE, IN A BOX OF ITS OWN SHAPE (the owner, 2026-11-22, as on For You and
+ * by the same rule, X's; shared/media-box.ts), with lower limits so the next narrative still shows
+ * under the row. The slides of one row are all as tall as its tallest, and a shorter picture sits
+ * in the middle of its slide, so the row keeps one height and every post's line sits on one level.
+ * A slide shows a post's first picture only: a row inside a row would have two things to swipe.
+ *
  * ★ THE CARD OPENS NOTHING ITSELF (the owner, 2026-11-11). A narrative with more posts than its row
  * carries ends the row with "See all N posts", which opens the narrative's screen; that is the
  * tab's one way in.
@@ -28,11 +34,9 @@ import { compact } from '../../shared/format/number.ts';
 import { platformOf } from '../../shared/platform.ts';
 import { HeadLine } from '../../shared/ui/HeadLine.tsx';
 import { ChevronIcon } from '../../shared/ui/icons.tsx';
+import { SLIDE_BOX } from '../../shared/media-box.ts';
 import { CardMedia } from '../../shared/ui/PostRow.tsx';
 import styles from './narrative-row.module.css';
-
-/** A row post's media box, a little shorter than a For You card's so the narrative's next row peeks. */
-const SLIDE_MEDIA_HEIGHT = 150;
 
 export function NarrativeRow({ story, now, onSeeAll }: { story: Story; now: number; onSeeAll: () => void }) {
   const rail = useRef<HTMLDivElement>(null);
@@ -71,14 +75,17 @@ function Slide({ post, now }: { post: RowPost; now: number }) {
   const platform = platformOf(post.sourceLabel);
   const hasMedia = post.thumbUrl !== null || post.thumbFile !== null || post.video !== undefined;
   return (
-    <article className={styles['slide']}>
+    <article className={hasMedia ? styles['slide'] : `${styles['slide']} ${styles['slideWords']}`}>
       {hasMedia ? (
-        <CardMedia
-          post={{ id: post.id, sourceLabel: post.sourceLabel, thumbUrl: post.thumbUrl, thumbFile: post.thumbFile, thumbIsVideo: post.thumbIsVideo, ...(post.video !== undefined ? { video: post.video } : {}) }}
-          height={SLIDE_MEDIA_HEIGHT}
-          /* A post whose views were never read shows no number, never 0. */
-          badge={post.views !== null ? <span className={styles['views']}>{compact(post.views)} views</span> : null}
-        />
+        /* The room the row's tallest slide leaves: this post's box sits in its middle (narrative-row.module.css). */
+        <div className={styles['mediaArea']}>
+          <CardMedia
+            post={{ id: post.id, sourceLabel: post.sourceLabel, thumbUrl: post.thumbUrl, thumbFile: post.thumbFile, thumbIsVideo: post.thumbIsVideo, ...(post.video !== undefined ? { video: post.video } : {}), ...(post.thumbSize !== undefined ? { thumbSize: post.thumbSize } : {}) }}
+            limits={SLIDE_BOX}
+            /* A post whose views were never read shows no number, never 0. */
+            badge={post.views !== null ? <span className={styles['views']}>{compact(post.views)} views</span> : null}
+          />
+        </div>
       ) : null}
       <div className={styles['cap']}>
         <HeadLine

@@ -69,6 +69,7 @@
  * database shows.
  */
 
+import { adultAmong } from './adult-posts.ts';
 import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
 import { barWindowMs, coinCallFor, foldNarrativeCalls, totalReachSeries, linkReach, standsOnViralPost, withReproductions, gainedSeries, hiddenByOwner, isShillText, narrativeCoin,
@@ -157,6 +158,9 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
   const all: StoredNarrative[] = [...newest, ...due, ...hideCheck];
   const rows = await repo.standingRows([...new Set(all.flatMap((n) => n.members))]);
   const byId = new Map(rows.map((r) => [r.itemId, r] as const));
+  /* ★ A post marked adult (0181) is cited by no narrative, the owner's own additions included; a listed
+     narrative left citing only such posts is dropped rather than kept on its last page (adult-posts.ts). */
+  const adult = await adultAmong(db, rows.map((r) => r.itemId));
   /* ★ The viral floor's readings (Policy.narrative.origin.viralFloor): each post's early readings and its highest. */
   const bar = policy.narrative.origin.viralFloor ? await repo.barReadings([...new Set(all.flatMap((n) => n.members))], barWindowMs(policy)) : new Map();
   const viral = (listed: readonly string[]): boolean =>
@@ -181,7 +185,7 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
     const removed = (m: string) => [...(calls.removed.get(m) ?? [])].some((x) => x !== m && n.members.includes(x));
     /* ★ A post the owner added ("Add a post", 0130) is listed whatever its kind or the shill rule say; only his own "Not a meme" takes it off. */
     const ownerAdded = (m: string) => calls.added.has(m) && byId.get(m) !== undefined && byId.get(m)?.ownerCall !== 'not';
-    const listed = n.members.filter((m) => (good(byId.get(m)) || ownerAdded(m)) && !removed(m)).sort((a, b) => (byId.get(a)?.atMs ?? 0) - (byId.get(b)?.atMs ?? 0) || a.localeCompare(b));
+    const listed = n.members.filter((m) => (good(byId.get(m)) || ownerAdded(m)) && !removed(m) && !adult.has(m)).sort((a, b) => (byId.get(a)?.atMs ?? 0) - (byId.get(b)?.atMs ?? 0) || a.localeCompare(b));
     /* ★ ONCE LISTED, LISTED (the owner, 2026-10-24: "never remove narratives, bring them back"): a
        narrative whose page was ever written is held to his own calls only — his "Not a narrative" (or
        hiding enough of its posts), or his "Not a meme" and removals leaving it no post. A rule that
@@ -190,7 +194,7 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
        not written and its last page stays. Merges never reach here: a merged narrative is not open. */
     if (n.listedAtMs !== null && n.listedAtMs !== undefined) {
       const ownerLeft = n.members.filter((m) => byId.get(m)?.ownerCall !== 'not' && !removed(m)).length;
-      if (hiddenByOwner(n.id, listed, calls, policy) || ownerLeft === 0) {
+      if (hiddenByOwner(n.id, listed, calls, policy) || ownerLeft === 0 || (listed.length === 0 && n.members.some((m) => adult.has(m)))) {
         dropped.push(n.id);
         return null;
       }

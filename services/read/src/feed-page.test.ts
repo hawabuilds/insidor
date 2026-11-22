@@ -86,6 +86,7 @@ test("★ For You's scroll reaches back seven days of joins, a bound and never a
   assert.equal(DEFAULT_POLICY.rising.scrollKeepMs, 7 * 24 * 3_600_000, 'the owner, 2026-10-29: a week of posts on For You (3 days before)');
   assert.equal(forYouKeptFrom(1_760_000_000_000, 3_600_000), new Date(1_760_000_000_000 - 3_600_000).toISOString());
   assert.match(FOR_YOU_PAGE_SQL, /and f\.first_shown_at >= \$4::timestamptz/, 'every page, the first and the later ones');
+  assert.match(FOR_YOU_PAGE_SQL, /and not f\.crowded/, 'a member over its topic share (0182) is skipped');
   const calls: { sql: string; params: readonly unknown[] }[] = [];
   const db = deps(async (sql, params) => {
     calls.push({ sql, params });

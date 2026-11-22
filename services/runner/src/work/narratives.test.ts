@@ -450,3 +450,22 @@ test('★ a seed the titler declined is asked again once grown, shown when it no
   assert.deepEqual(fights.find(([id]) => id === 'n-other'), ['n-other', [], 'native-names:declined']);
   assert.equal(fights.find(([id]) => id === 'n-war')?.[2], 'm', 'a yes is written as the titler\'s own answer');
 });
+
+test('★ every narrative, any age: a lone post carrying a 40-day-old narrative\'s picture joins it; one with another picture, or one the owner removed from it, does not', async () => {
+  const oct: StoredNarrative = { id: 'n-oct', members: ['oct1'], anchor: 'oct1', shown: true, firstShownAtMs: NOW - 40 * DAY, postsChangedAtMs: NOW - 40 * DAY, title: 'Cat In Tie', titlePosts: 1, newestPostAtMs: NOW - 40 * DAY, early: [] };
+  const pictures: Record<string, Float32Array> = { oct1: unit(0), same: unit(0.05), other: unit(2), removed: unit(0) };
+  const rows = [row('same', { body: 'soy traductora veo una palabra la traduzco', proposedName: 'TRADUCTORA' }), row('other', { body: 'a dog on a skateboard', proposedName: 'SKATEDOG' }), row('removed', { body: 'je suis étudiant en langues', proposedName: 'LANGUES' })];
+  const calls: NarrativeCallRow[] = [{ id: 1, atMs: NOW - DAY, narrativeId: 'n-oct', verdict: 'remove_post', otherId: 'removed', coin: null, members: ['oct1', 'removed'], otherMembers: [] }];
+  const s = setup(rows, { same: unit(0), other: unit(2), removed: unit(1) }, 'live', calls, [], () => [oct], DEFAULT_POLICY, {
+    vectors: async (ids: readonly string[], _space: string, kind: 'post' | 'picture') =>
+      new Map(ids.flatMap((id) => { const v = kind === 'picture' ? pictures[id] : ({ same: unit(0), other: unit(2), removed: unit(1) } as Record<string, Float32Array>)[id]; return v === undefined ? [] : [[id, v] as const]; })),
+    openMembers: async () => [{ narrativeId: 'n-oct', itemId: 'oct1' }],
+    media: async (ids: readonly string[]) => new Map(ids.map((id) => [id, [{ kind: 'image', uri: `https://pics.invalid/${id}.jpg` }]] as const)),
+  });
+  const r = await s.grouper.pass();
+  assert.equal(r.joinedArchive, 1);
+  const grown = s.saved[0]?.narratives.find((x) => x.id === 'n-oct');
+  assert.deepEqual(grown?.added, ['same']);
+  assert.deepEqual([...(grown?.members ?? [])].sort(), ['oct1', 'same']);
+  assert.ok(!s.saved[0]?.narratives.some((x) => x.members.includes('other') || x.members.includes('removed')));
+});

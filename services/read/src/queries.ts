@@ -24,8 +24,11 @@
  * expression — `position` was decided by the projector and is read back, not
  * re-derived. If a value needs working out, it belongs in services/project, where it
  * happens once and can be tested, rather than here, where it would happen on every
- * request and be invisible.
+ * request and be invisible. The one condition added since (the launches rail and the pairs leave
+ * out a scam coin, scam-coins.ts) is a filter, not a value: it computes nothing that reaches a reply.
  */
+
+import { notScam } from './scam-coins.ts';
 
 /** One row of whatever the driver hands back. Read by column name, narrowed at the edge. */
 export type Row = Record<string, unknown>;
@@ -121,10 +124,11 @@ export const LAUNCH_VIEW_SQL = 'select tick, source from public.launch_view wher
  * the order, and a column that is not in the result set cannot reach a response by
  * accident. `position` is quoted for the reason the board's is: POSITION is a SQL
  * keyword, and quoting removes the question rather than relying on which keyword category
- * it sits in.
+ * it sits in. A scam coin is left off the rail (scam-coins.ts): its key's address is probed against
+ * the marks, one primary-key read a row.
  */
 export const LAUNCH_ROWS_SQL =
-  'select payload from public.launch_row where feed_id = $1 order by "position" asc';
+  `select r.payload from public.launch_row r where r.feed_id = $1 and ${notScam("split_part(r.asset_key, ':', 2)")} order by r."position" asc`;
 
 /**
  * The For You and Popular feeds of single posts (0026): the frame's tick, then its payloads
@@ -185,10 +189,10 @@ export const PAIR_VIEW_SQL = 'select tick, head from public.pair_view where feed
  * `asset_key` is NOT selected, for LAUNCH_ROWS_SQL's reason: there is no separate `order`
  * array on this wire, so the array of payloads IS the order, and a column that is not in
  * the result set cannot reach a response by accident. `position` is quoted because POSITION
- * is a SQL keyword and quoting removes the question.
+ * is a SQL keyword and quoting removes the question. A scam coin is left out, as on the launches rail.
  */
 export const PAIR_ROWS_SQL =
-  'select payload from public.pair_row where feed_id = $1 order by "position" asc';
+  `select r.payload from public.pair_row r where r.feed_id = $1 and ${notScam("split_part(r.asset_key, ':', 2)")} order by r."position" asc`;
 
 /**
  * The indicator frame: which sources we ingest from are answering.

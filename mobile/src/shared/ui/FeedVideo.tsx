@@ -17,6 +17,13 @@
  * counts: `play()` also rejects when a pause or a scroll interrupts it, and treating that as a
  * failure would swap a working video for its still.
  *
+ * ★ A VIDEO IN A BOX OF ITS OWN IS NEVER CUT TO FIT IT (the owner, 2026-11-22). The box is the
+ * still's shape (shared/media-box.ts), which is the video's own for nearly every post; the file
+ * says its real shape once its first bytes arrive (`onShape`), and a video whose shape is not the
+ * box's (`whole`: a box held at a stand-in shape, a still that is another picture of the post) is
+ * fitted inside it, whole. In a row of several (MediaStrip.tsx) it fills its tile, which is its own
+ * shape unless the tile is held at the widest a tile may be, where its sides are cut as X cuts them.
+ *
  * What breaks if changed carelessly: `muted` and `playsInline` must be set from the start, or an
  * iPhone refuses to start the video by itself and opens its own full-screen player. And X answers
  * 403 to a video request that names another site as its referrer: the page's referrer policy is set
@@ -42,9 +49,10 @@ let playing: HTMLVideoElement | null = null;
 /**
  * `silent`: a GIF, which has no sound and so no sound button. `onOpen`: a tap on the video, with
  * the second it was at, so full screen carries on from there. `hold`: full screen is open over it,
- * so it pauses, and plays again (if still in view) once that closes.
+ * so it pauses, and plays again (if still in view) once that closes. `whole`: fit the video inside
+ * the box rather than fill it. `onShape`: the file's own shape, width over height, once it is known.
  */
-export function FeedVideo({ src, poster, silent, hold, onOpen, onFail }: { src: string; poster: string | null; silent: boolean; hold: boolean; onOpen: (at: number) => void; onFail: () => void }) {
+export function FeedVideo({ src, poster, silent, hold, whole = false, onShape, onOpen, onFail }: { src: string; poster: string | null; silent: boolean; hold: boolean; whole?: boolean; onShape?: (shape: number) => void; onOpen: (at: number) => void; onFail: () => void }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [seen, setSeen] = useState(false);
   const [inView, setInView] = useState(false);
@@ -98,13 +106,17 @@ export function FeedVideo({ src, poster, silent, hold, onOpen, onFail }: { src: 
     <>
       <video
         ref={ref}
-        className={styles['video']}
+        className={whole ? styles['videoWhole'] : styles['video']}
         src={seen ? src : undefined}
         poster={poster ?? undefined}
         muted
         loop
         playsInline
         preload={seen ? 'metadata' : 'none'}
+        onLoadedMetadata={(e) => {
+          const { videoWidth, videoHeight } = e.currentTarget;
+          if (videoWidth > 0 && videoHeight > 0) onShape?.(videoWidth / videoHeight);
+        }}
         onError={onFail}
         onClick={(e) => {
           e.stopPropagation();

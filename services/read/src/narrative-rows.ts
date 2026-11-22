@@ -12,13 +12,16 @@
  * projected page (`evidence`, `postViews`, the numbers the narrative page already shows). The face
  * and the video come from one statement for the whole page of cards, the post sheet's media rule
  * (sheet-media.ts `sheetMedia`) and the narrative sheet's face read (story-sheet.ts). A post with no
- * views read has `views: null`, never 0, and sorts after every post that has them.
+ * views read has `views: null`, never 0, and sorts after every post that has them. The same read
+ * says how big each post's picture is (`thumbSize`, card-media.ts `pictureSize`), so the row
+ * draws each picture whole in a box of its own shape, as a For You card does.
  *
  * What breaks if changed carelessly: ROW_MAX is also the reply's size. The list was trimmed to one
  * post a card because full pages made a page of 20 cards 413 KB; five short posts a card is what
  * the row needs and stays far under that.
  */
 
+import { pictureSize } from './card-media.ts';
 import { sheetMedia } from './sheet-media.ts';
 import type { Db } from './queries.ts';
 import { cardText } from './translations.ts';
@@ -77,8 +80,10 @@ export async function withRowFaces(db: Db, cards: readonly unknown[]): Promise<r
     throw e;
   }
   const byId = new Map<string, Json>();
+  const mediaOf = new Map<string, unknown>();
   for (const r of rows) {
     if (typeof r['item_id'] !== 'string') continue;
+    mediaOf.set(r['item_id'], r['media']);
     const m = sheetMedia(r['media']);
     const url = typeof r['picture_url'] === 'string' && r['picture_url'].startsWith('https://') ? r['picture_url'] : null;
     byId.set(r['item_id'], {
@@ -90,6 +95,11 @@ export async function withRowFaces(db: Db, cards: readonly unknown[]): Promise<r
   }
   return cards.map((c) => {
     if (!isObj(c) || !Array.isArray(c['rowPosts'])) return c;
-    return { ...c, rowPosts: c['rowPosts'].map((p) => (isObj(p) && typeof p['id'] === 'string' && byId.has(p['id']) ? { ...p, ...byId.get(p['id']) } : p)) };
+    return { ...c, rowPosts: c['rowPosts'].map((p) => {
+      if (!isObj(p) || typeof p['id'] !== 'string' || !byId.has(p['id'])) return p;
+      /* The size of the picture this post shows, found by its own link; none reported is no field. */
+      const size = pictureSize(mediaOf.get(p['id']), p['thumbUrl']);
+      return { ...p, ...byId.get(p['id']), ...(size === null ? {} : { thumbSize: size }) };
+    }) };
   });
 }

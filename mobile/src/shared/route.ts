@@ -35,8 +35,10 @@ export type Route =
   | { readonly screen: 'coin'; readonly storyId: string; readonly coinId: string }
   | { readonly screen: 'search' }
   /* A coin by its own id, no narrative around it: from search, a list, or a post's coin that the
-     post has not proven (`unproven`, `#/token/<id>/unproven`), which the page says in one grey line. */
-  | { readonly screen: 'token'; readonly coinId: string; readonly unproven?: true }
+     post has not proven (`unproven`, `#/token/<id>/unproven`), which the page says in one grey line.
+     `held` (`#/token/<id>/held`): opened from the person's own holdings, so it opens even on a coin
+     the app keeps out of every list (the owner, 2026-11-18: a holder must reach a scam coin to sell it). */
+  | { readonly screen: 'token'; readonly coinId: string; readonly unproven?: true; readonly held?: true }
   /* The Feed tab (see above), and the bell's list inside it. */
   | { readonly screen: 'alerts' }
   | { readonly screen: 'notifications' }
@@ -83,6 +85,7 @@ export function parseRoute(hash: string): Route {
   if (head === 'token' && id !== undefined && coinId === undefined) {
     if (sub === undefined) return { screen: 'token', coinId: id };
     if (sub === 'unproven') return { screen: 'token', coinId: id, unproven: true };
+    if (sub === 'held') return { screen: 'token', coinId: id, held: true };
     return FEED;
   }
   if ((head === 'feed' || head === 'alerts') && sub === undefined) {
@@ -133,7 +136,7 @@ export function hrefFor(route: Route): string {
     case 'coin':
       return `#/story/${enc(route.storyId)}/coin/${enc(route.coinId)}`;
     case 'token':
-      return `#/token/${enc(route.coinId)}${route.unproven === true ? '/unproven' : ''}`;
+      return `#/token/${enc(route.coinId)}${route.unproven === true ? '/unproven' : route.held === true ? '/held' : ''}`;
     case 'profile':
       return `#/u/${enc(route.key)}`;
     case 'follows':

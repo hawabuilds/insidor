@@ -37,7 +37,8 @@ now.lastFypJoinMin = Math.round(Number((await one(`select extract(epoch from now
 now.newestFypPostMin = Math.round(Number((await one(`select extract(epoch from now() - max(i.posted_at)) / 60 m from public.rising_row r join public.item i using (item_id) where r.feed_id = 'fyp'`)).m ?? -1));
 now.judgedLast30m = (await one(`select count(*)::int n from internal.post_judgement where judged_at > now() - interval '30 minutes'`)).n;
 /* ★ OUTPUT, NOT ONLY RUNNING (31 Oct): name guesses and coin-to-post ties in the last hours, against the same hours one and two days before. */
-const flowWin = (table, col, fromH, toH) => one(`select count(*)::int n from internal.${table} where ${col} > now() - interval '${fromH} hours' and ${col} <= now() - interval '${toH} hours'`);
+/* Matching counts posts given a coin, not ties (0180, the alert service's internal.flow_counts). */
+const flowWin = (table, col, fromH, toH) => one(`select ${table === 'one_coin_candidate' ? 'count(distinct item_id)' : 'count(*)'}::int n from internal.${table} where ${col} > now() - interval '${fromH} hours' and ${col} <= now() - interval '${toH} hours'`);
 now.flow = {};
 for (const [step, table, col] of [['names', 'name_guess', 'guessed_at'], ['matching', 'one_coin_candidate', 'found_at']]) {
   const H = FLOW_WINDOW_HOURS;

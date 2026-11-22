@@ -7,7 +7,9 @@ import type { CoinSearch, CoinSearchHit } from '@insidor/contracts/ports/coin-se
 import { SILENT } from './log.ts';
 import type { Row } from './queries.ts';
 import { handle } from './routes.ts';
+import { NAME_IDEAS_SQL, TICKER_COINS_SQL } from './name-ideas.ts';
 import { SAME_NAME_SQL } from './same-name.ts';
+import { SCAM_AMONG_SQL } from './scam-coins.ts';
 import { addressIn, ASSET_FACTS_SQL, ASSET_SEARCH_SQL, coinHitFromQuote, createSearch, normaliseTerm, POST_SEARCH_SQL, PUMP_FUN_ORIGIN_SQL, STORY_SEARCH_SQL, TICKER_COUNT_SQL, type CurvePlace, type NamedSearch } from './search.ts';
 
 const POLICY = DEFAULT_POLICY.search;
@@ -475,4 +477,48 @@ test('★ every source down, and the lookup lists it: still the coin, with the o
   assert.equal(b.coins.kind, 'read');
   assert.equal(b.coins.sourcesMissing, 1);
   assert.equal(b.coins.items.length, 1);
+});
+
+/* ── A scam coin is shown nowhere (the owner, 2026-11-18; scam-coins.ts) ── */
+
+test('★ a scam coin is left out of a search, whichever source listed it, and its page is a 404 like a coin nobody lists', async () => {
+  const dex = source(async () => ({ hits: [hit({ address: 'A', marketCapUsd: 5_000 }), hit({ address: 'B', marketAddress: 'poolB', marketCapUsd: 900_000 })], capped: false }));
+  const { search, queries } = harness({ sources: [{ name: 'dex', source: dex }], rows: { [SCAM_AMONG_SQL]: [{ address: 'B' }], [ASSET_FACTS_SQL]: [{ address: 'B', symbol: 'JIM', name: 'Jimothy', image_uri: null, minted_at: null }] } });
+  const r = body(await search.search('jim', 'c1'));
+  assert.deepEqual(r.coins.items.map((c: any) => c.address), ['A'], 'the biggest coin is the scam one, and it is gone');
+  assert.ok(queries.includes(SCAM_AMONG_SQL));
+  assert.equal(search.recent('B'), null, 'and never remembered as openable');
+  assert.equal(await search.facts('solana:B'), null, 'its page: not found, though we hold its row');
+  assert.equal(await search.open('solana:B'), false, 'and no lookup by address reopens it');
+  const db = { query: async () => [] as Row[] };
+  assert.equal((await handle('GET', '/coin/solana%3AB', { db, log: SILENT, search })).status, 404);
+});
+
+test('★ a holder opens a scam coin\'s page from their Portfolio (`?held=1`); nobody else does', async () => {
+  const { search } = harness({ rows: { [SCAM_AMONG_SQL]: [{ address: 'B' }], [ASSET_FACTS_SQL]: [{ address: 'B', symbol: 'JIM', name: 'Jimothy', image_uri: null, minted_at: null }] } });
+  const db = { query: async () => [] as Row[] };
+  const held = await handle('GET', '/coin/solana%3AB?held=1', { db, log: SILENT, search });
+  assert.equal(held.status, 200);
+  assert.equal(body(held).ticker, 'JIM');
+  assert.equal((await handle('GET', '/coin/solana%3AB', { db, log: SILENT, search })).status, 404, 'without the flag: still not found');
+  assert.equal((await handle('GET', '/coin/solana%3AB?held=0', { db, log: SILENT, search })).status, 404);
+});
+
+test('★ a scam coin is off an unsure post\'s "See N coins" list', async () => {
+  const dex = source(async () => ({ hits: [hit({ address: 'A' }), hit({ address: 'B' })], capped: false }));
+  const { search } = harness({ sources: [{ name: 'dex', source: dex }], rows: { [SAME_NAME_SQL]: [held('A'), held('B')], [SCAM_AMONG_SQL]: [{ address: 'B' }] } });
+  const r = body(await search.postCoins('x:1', 'c1'));
+  assert.deepEqual(r.items.map((c: any) => c.address), ['A']);
+});
+
+test('★ Create: a scam coin is neither listed under its ticker nor counted as taking it', async () => {
+  const dex = source(async () => ({ hits: [hit({ address: 'A' }), hit({ address: 'B' })], capped: false }));
+  const { search } = harness({
+    sources: [{ name: 'dex', source: dex }],
+    rows: { [TICKER_COINS_SQL]: [held('C')], [NAME_IDEAS_SQL]: [{ position: 0, name: 'Jimothy', ticker: 'JIM' }], [SCAM_AMONG_SQL]: [{ address: 'B' }] },
+  });
+  const listed = body(await search.tickerCoins('JIM', 'c1'));
+  assert.deepEqual(listed.items.map((c: any) => c.address).sort(), ['A', 'C']);
+  const names = body(await search.postNames('x:1', 'c2'));
+  assert.deepEqual(names.items[0].use, { kind: 'taken', count: 2, more: false }, 'the count and the list it opens agree');
 });

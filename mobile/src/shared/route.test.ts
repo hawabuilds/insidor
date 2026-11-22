@@ -26,6 +26,7 @@ const EVERY: readonly Route[] = [
   { screen: 'post', postId: 'x:2110370022296080596' },
   { screen: 'token', coinId: 'solana:Abc123pump' },
   { screen: 'token', coinId: 'solana:Abc123pump', unproven: true },
+  { screen: 'token', coinId: 'solana:Abc123pump', held: true },
 ];
 
 test('every route survives the round trip through its own href', () => {

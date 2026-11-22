@@ -24,6 +24,7 @@
  * when it was posted, which would push about a week-old post the regroup just added.
  */
 
+import { notAdult } from './adult-posts.ts';
 import type { NotifyPolicy } from '@insidor/contracts/policy.ts';
 
 import { queue, type Db } from './deliver.ts';
@@ -101,7 +102,7 @@ export async function checkStarred(db: Db, P: NotifyPolicy, nowMs: number): Prom
        join public.item i on i.item_id = m.item_id
        join public.author a on a.author_key = i.author_key
        left join public.story_view v on v.story_id = m.narrative_id
-      where m.narrative_id = any($1::text[]) and a.follower_count >= $2 and i.origin = 'observed'`,
+      where m.narrative_id = any($1::text[]) and a.follower_count >= $2 and i.origin = 'observed' and ${notAdult('m.item_id')}`,
     [stories, P.bigAccount.minFollowers],
   );
   const seen = await seenKeys(db, BIG_ACCOUNT_STREAM);

@@ -17,6 +17,8 @@
  * only launch times, which the name index holds. The launch time is the sheet's own
  * (`coalesce(asset.minted_at, coin_name.launched_at)`, the link's `mintedAt` for the proven coin).
  *
+ * ★ A SCAM COIN IS NOT COUNTED (scam-coins.ts), as the sheet does not list it.
+ *
  * ★ A COUNT IS A FACT OR IT IS ABSENT. A narrative this statement did not answer for gets no count,
  * never 0, and the phone then shows no button; the list itself never fails for want of one.
  *
@@ -26,6 +28,7 @@
 
 import { MEMBERS_MAX, STORY_COINS_MAX } from './story-sheet.ts';
 import type { Db, Row } from './queries.ts';
+import { notScam } from './scam-coins.ts';
 
 /** How long before the narrative's oldest post a coin may launch and still count: the phone's COIN_LEAD_MS. */
 export const COIN_LEAD_MS = 10 * 60_000;
@@ -68,7 +71,7 @@ select v.story_id,
           from cand c
           left join public.coin_name n on n.address = c.address
           left join public.asset a on a.chain = 'solana' and a.address = n.address
-         where c.story_id = v.story_id and c.address is not null) as coins
+         where c.story_id = v.story_id and c.address is not null and ${notScam('c.address')}) as coins
   from v`;
 
 const num = (v: unknown): number | null => {

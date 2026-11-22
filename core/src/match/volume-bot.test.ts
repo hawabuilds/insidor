@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { returningRun, steadyRun, volumeBot, type BotMinute, type VolumeBotBars } from './volume-bot.ts';
+import { dripRun, returningRun, steadyRun, volumeBot, type BotMinute, type DripBars, type VolumeBotBars } from './volume-bot.ts';
 
 const BARS: VolumeBotBars = { minutes: 4, minBuyers: 100, newShareBelow: 0.3, steadyMinBuys: 30, steadyWithin: 2 };
 const at = (i: number): number => 1_700_000_000_000 + i * 60_000;
@@ -34,4 +34,28 @@ test('a gap breaks a run, and a run needs its full length', () => {
 test('a steady run is measured from its first minute: a slow drift past the band ends it', () => {
   const drift = [m(0, 100, 100, 10), m(1, 102, 102, 10), m(2, 104, 104, 10), m(3, 106, 106, 10)];
   assert.equal(steadyRun(drift, BARS), false);
+});
+
+/* ── the slow drip (Policy.oneCoin.volumeBot.drip) ── */
+const DRIP: DripBars = { minutes: 30, minBuys: 5, maxSells: 1, newShareBelow: 0.3, steadyWithin: 2 };
+const d = (i: number, buys: number, sells: number | undefined, newBuyers = 0): BotMinute => ({ t: at(i), buys, buyers: buys, newBuyers, ...(sells === undefined ? {} : { sells }) });
+
+test('★ $GTA6 A4BeF, 17-18 Nov: 9 buys a minute from returning wallets and no sells for half an hour is a drip', () => {
+  const gta6 = Array.from({ length: 40 }, (_, i) => d(i, i % 7 === 0 ? 8 : 9, 0));
+  assert.ok(dripRun(gta6, DRIP));
+  assert.equal(volumeBot(gta6, BARS), false, 'far under the $Grok bars: the reason it was picked');
+});
+
+test('a drip needs no one selling, returning wallets, and a steady count, for its full length', () => {
+  assert.equal(dripRun(Array.from({ length: 40 }, (_, i) => d(i, 9, 3)), DRIP), false, 'people sell');
+  assert.equal(dripRun(Array.from({ length: 40 }, (_, i) => d(i, 9, 0, 5)), DRIP), false, 'new buyers');
+  assert.equal(dripRun(Array.from({ length: 40 }, (_, i) => d(i, 6 + (i % 3) * 4, 0)), DRIP), false, 'a moving count');
+  assert.equal(dripRun(Array.from({ length: 29 }, (_, i) => d(i, 9, 0)), DRIP), false, '29 minutes is not 30');
+  assert.equal(dripRun(Array.from({ length: 40 }, (_, i) => d(i, 3, 0)), DRIP), false, 'too few buys to be a script');
+});
+
+test('a minute with no recorded sells is never a dripping one, and a gap breaks the run', () => {
+  assert.equal(dripRun(Array.from({ length: 40 }, (_, i) => d(i, 9, undefined)), DRIP), false);
+  const gap = Array.from({ length: 40 }, (_, i) => d(i < 20 ? i : i + 1, 9, 0));
+  assert.equal(dripRun(gap, DRIP), false);
 });

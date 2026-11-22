@@ -196,6 +196,8 @@ test('★ the coins picked for posts and the stated-name coins are read every pa
   assert.ok(picked !== undefined);
   assert.match(picked.sql, /internal\.narrative_coin_pick/);
   assert.match(picked.sql, /evidence->'ties' \? 'name_stated'/);
+  /* ★ $FIONA (19 Nov): the stated coin is kept by its NEWEST tie of any kind, not by the stated tie's own age. */
+  assert.match(picked.sql, /oc\.found_at >= \$2::timestamptz - make_interval\(secs => \$3::double precision \/ 1000\) and exists \(select 1 from internal\.one_coin_candidate s where s\.address = oc\.address and s\.evidence->'ties' \? 'name_stated'\)/);
   assert.match(picked.sql, /order by r\.taken_at asc nulls first/);
   assert.equal(picked.params.some((p) => Array.isArray(p) && (p as unknown[]).includes('fixture')), false, '★ a seeded address would be sent to a real market vendor');
 });

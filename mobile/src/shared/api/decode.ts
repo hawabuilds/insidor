@@ -27,7 +27,7 @@ import { postPicFile } from '../post-pic.ts';
 import { posterPicFile } from '../poster-pic.ts';
 import type { BoardProvenance, BoardRow, BoardTick, Spark, SparkPoint, Tone } from './wire/board.ts';
 import type { Coin, CoinEvidence, CoinLink, CoinOrigin, MarketCapBasis, PostCoinLink, RacingCoin } from './wire/coin.ts';
-import type { CardVideo, OlderCoin, PostInStory, PostTranslation, QuotedPost, RisingFeed, SharedBy, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
+import type { CardVideo, Gallery, GalleryItem, OlderCoin, PictureSize, PostInStory, PostTranslation, QuotedPost, RisingFeed, SharedBy, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
 import type { DiscussionPost, EarliestPost, Evidence, InWindow, NarrativesList, NarrativesPage, PostViews, RowPost, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
 import type { Candle, CoinMarket, MarketPair, MarketTimeframe, MarketTrade } from './wire/market.ts';
 import type { CreatedCoin, Gain, Holding, Portfolio, PortfolioRange } from './wire/wallet.ts';
@@ -620,6 +620,7 @@ function decodeRowPosts(raw: unknown): readonly RowPost[] {
       thumbUrl: httpsOrNull(r['thumbUrl']),
       thumbFile: postPicFile(r['thumbFile']),
       thumbIsVideo: r['thumbIsVideo'] === true,
+      ...decodeThumbSize(r['thumbSize']),
       ...decodeCardVideo(r['video']),
       postedAt,
       views,
@@ -731,6 +732,8 @@ export function decodeRisingPost(raw: unknown, path = '$.post'): RisingPost {
     ...decodeTranslation(o.translation, `${path}.translation`),
     ...decodeInStory(o.inStory),
     ...decodeCardVideo(o.video),
+    ...decodeThumbSize(o.thumbSize),
+    ...decodeGallery(o.gallery),
     ...decodeQuote(o.quote, `${path}.quote`),
     ...decodeDeleted(o.deletedAt),
     ...decodeSharedBy(o.sharedBy, `${path}.sharedBy`),
@@ -855,6 +858,47 @@ function decodeCardVideo(raw: unknown): { video?: CardVideo } {
   const playUrl = httpsOrNull(o['playUrl']);
   if (playUrl === null || !/\.mp4(\?|$)/i.test(playUrl)) return {};
   return { video: { playUrl, loops: o['loops'] === true } };
+}
+
+/** The most pictures a card's row draws (services/read card-media.ts GALLERY_MAX): what X shows before its "+N". */
+const GALLERY_ITEMS = 4;
+
+/**
+ * Every picture of a post that holds several (services/read card-media.ts). A picture with no https
+ * link is left out, never the card; fewer than two left is no gallery, and the card shows its one
+ * picture as before. A count of further pictures that is not a whole number above zero is none.
+ */
+export function decodeGallery(raw: unknown): { gallery?: Gallery } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  if (!Array.isArray(o['items'])) return {};
+  const all = o['items'].flatMap((it): GalleryItem[] => {
+    if (typeof it !== 'object' || it === null || Array.isArray(it)) return [];
+    const r = it as Record<string, unknown>;
+    const url = httpsOrNull(r['url']);
+    if (url === null) return [];
+    const size = decodeThumbSize(r['size']).thumbSize;
+    return [{ url, isVideo: r['isVideo'] === true, ...(size === undefined ? {} : { size }), ...decodeCardVideo(r['video']) }];
+  });
+  if (all.length < 2) return {};
+  const items = all.slice(0, GALLERY_ITEMS);
+  const said = o['more'];
+  const more = typeof said === 'number' && Number.isInteger(said) && said > 0 ? said : 0;
+  return { gallery: { items, more: more + (all.length - items.length) } };
+}
+
+/**
+ * How big a card's picture is (services/read card-media.ts). Absent, or anything but two finite
+ * numbers above zero: none, and the card's box takes its shape from the picture once it has loaded.
+ * A zero is refused here because the box divides one by the other.
+ */
+export function decodeThumbSize(raw: unknown): { thumbSize?: PictureSize } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  const width = o['width'];
+  const height = o['height'];
+  if (typeof width !== 'number' || typeof height !== 'number' || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return {};
+  return { thumbSize: { width, height } };
 }
 
 /** One older coin trading since a post: a number we were not sent is a dash, never zero. */

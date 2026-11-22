@@ -9,6 +9,7 @@ import { createPostSheet, launchClock, SHEET_COINS_SQL, SHEET_ITEM_SQL, SHEET_LI
 import { QUOTE_FACES_SQL } from './quote-faces.ts';
 import { PICTURE_FILES_SQL } from './post-pics.ts';
 import type { Row } from './queries.ts';
+import { SCAM_AMONG_SQL } from './scam-coins.ts';
 
 const SILENT = { info: () => undefined, error: () => undefined } as never;
 
@@ -166,4 +167,15 @@ test('★ a coin\'s own post no feed held opens from the stored post: its words,
   /* A post with no reading is a dash with why, never zero. */
   const unread = JSON.parse((await createPostSheet(deps({ [SHEET_ITEM_SQL]: [{ ...item, counters: {} }] })).sheet('x:2118413834356457724')).body).post;
   assert.deepEqual([unread.reach, unread.readAt], [{ v: null, why: 'not_read_yet' }, { at: null, why: 'not_read_yet' }]);
+});
+
+test('★ a scam coin is not on the sheet, not even as the post\'s own coin (scam-coins.ts)', async () => {
+  const sheet = createPostSheet(deps({
+    [SHEET_POST_SQL]: [{ payload: POST, first_seen_at: new Date(500), media: [] }],
+    [SHEET_LIST_SQL]: [{ address: 'B' }, { address: 'A' }],
+    [SHEET_COINS_SQL]: [{ address: 'A', symbol: 'AAA' }, { address: 'B', symbol: 'BEE' }],
+    [SCAM_AMONG_SQL]: [{ address: 'B' }],
+  }, new Map([['A', quote(1_000)], ['B', quote(86_000)]])));
+  const body = JSON.parse((await sheet.sheet('x:1')).body);
+  assert.deepEqual(body.coins.map((c: { ticker: string }) => c.ticker), ['AAA']);
 });

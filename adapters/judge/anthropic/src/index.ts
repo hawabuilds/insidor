@@ -38,7 +38,7 @@ import type { BatchAnswer, Frame, JudgeClient, JudgeRequest, JudgeResponse, Usag
 import { VENDOR, precedentsOf, sharedLine } from './client.ts';
 import { createHash } from 'node:crypto';
 
-import { POST_PROMPT_SET_SHA, PRECEDENTS_PROMPT, PROMPT_SET_SHA, PROMPTS, SAME_SUBJECT_PROMPT, VETO_PROMPT_SET_SHA, VIRAL_PROMPT_SET_SHA } from './prompts.ts';
+import { POST_PROMPT_SET_SHA, PRECEDENTS_PROMPT, PROMPT_SET_SHA, PROMPTS, SAME_SUBJECT_PROMPT, VETO_PROMPT_SET_SHA, VIRAL_PROMPT_SET_SHA, ADULT_PROMPT_SET_SHA } from './prompts.ts';
 import { BATCH_PRICE_FRACTION, priceFor, usdForTokens, type ModelPrice } from './prices.ts';
 import { NO_FRAME, allUnavailable, frameUriFor, lookedAtFor, pictureUriFor, toOutcomes } from './to-judgement.ts';
 
@@ -56,11 +56,11 @@ const INSTRUCTIONS = `${PROMPTS['coinability-core'].text}\n\n${PROMPTS['subject-
  * QUALIFY's question about a narrative. `post`: could people make a coin about this ONE post — the
  * feed's question, with its own prompt set and ids (POST_PROMPT_SET_SHA), so the two never mix.
  */
-export type JudgeQuestion = 'story' | 'post' | 'kind' | 'viral';
+export type JudgeQuestion = 'story' | 'post' | 'kind' | 'viral' | 'adult';
 const QUESTION: Readonly<Record<JudgeQuestion, { system: string; instructions: string; sha: () => string; label: string }>> = {
   story: { system: SYSTEM, instructions: INSTRUCTIONS, sha: () => PROMPT_SET_SHA, label: 'coinability' },
   post: { system: PROMPTS['post-system'].text, instructions: PROMPTS['post-coinability'].text, sha: () => POST_PROMPT_SET_SHA, label: 'post-coinability' },
-  /* The feed's second question: which kind of post (TRAGEDY, AD, SPORT, FANDOM, SHOWBIZ,
+  /* The feed's second question: which kind of post (ADULT, TRAGEDY, PLUSH, MASCOT, REALITY_TV, AD, SPORT, FANDOM, SHOWBIZ,
      MEDIA_NEWS, CORP_NEWS, POLITICS, OTHER — core's kinds.ts holds which of them hold), answered in
      the same fields — coinable is "kind is OTHER", proposedName is the kind. Its prompt id carries
      the prompt files' hash, so a wording change files every answer after it under a new id. */
@@ -70,6 +70,9 @@ const QUESTION: Readonly<Record<JudgeQuestion, { system: string; instructions: s
      answers live in their own table (0138), never in post_judgement, so no reader of a post's
      newest answer can mistake one for the post question's. */
   viral: { system: PROMPTS['post-viral-system'].text, instructions: PROMPTS['post-viral'].text, sha: () => VIRAL_PROMPT_SET_SHA, label: 'post-viral' },
+  /* Porn and sexual content (Policy.judge.adult): proposedName ADULT or CLEAN, coinable is "clean". An
+     ADULT answer is filed as the post's newest answer and held on every surface (core kinds.ts). */
+  adult: { system: PROMPTS['post-adult-system'].text, instructions: PROMPTS['post-adult'].text, sha: () => ADULT_PROMPT_SET_SHA, label: 'post-adult' },
 };
 
 /**

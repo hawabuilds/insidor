@@ -1,5 +1,6 @@
 [
   {"slug": "hawa", "name": "Hawa", "handle": "hawabuilds", "role": "CO-FOUNDER", "code": "HAWA"},
-  {"slug": "qaale", "name": "Qaale", "handle": "justgemhodler", "role": "CO-FOUNDER", "code": "QAALE"},
-  {"slug": "athos", "name": "Athos", "handle": "athosxbt", "role": "CO-FOUNDER", "code": "ATHOS"}
+  {"slug": "wasim", "name": "Wasim", "handle": "defi_woke", "role": "CO-FOUNDER", "code": "WASIM"},
+  {"slug": "qaale", "name": "Qaale", "handle": "justgemhodler", "role": "FOUNDING TEAM", "code": "QAALE"},
+  {"slug": "athos", "name": "Athos", "handle": "athosxbt", "role": "FOUNDING TEAM", "code": "ATHOS"}
 ]

@@ -27,9 +27,12 @@ import { searchedKey } from './searched-key.ts';
 import { TokenView, type TokenFacts } from './TokenView.tsx';
 import styles from './token.module.css';
 
-/** `back`: where Back goes when nothing of ours is under this page; Search, unless the caller knows better. */
-export function SearchedToken({ coinId, note = null, back = { screen: 'search' } }: { coinId: string; note?: string | null; back?: Route }) {
-  const [coin] = useLoad(searchedKey(coinId), (signal) => fetchSearchedCoin(coinId, signal), 'phone');
+/**
+ * `back`: where Back goes when nothing of ours is under this page; Search, unless the caller knows better.
+ * `held`: opened from the person's own holdings, so the read answers even for a coin kept out of every list.
+ */
+export function SearchedToken({ coinId, note = null, back = { screen: 'search' }, held = false }: { coinId: string; note?: string | null; back?: Route; held?: boolean }) {
+  const [coin] = useLoad(searchedKey(coinId), (signal) => fetchSearchedCoin(coinId, signal, held), 'phone');
   return (
     <section className={styles['page']}>
       {coin.state !== 'ready' ? (

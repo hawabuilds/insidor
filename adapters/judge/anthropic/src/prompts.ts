@@ -28,7 +28,9 @@ export const POST_PROMPT_NAMES = ['post-system', 'post-coinability'] as const;
 export const VETO_PROMPT_NAMES = ['post-veto-system', 'post-veto'] as const;
 /** The viral-moment question, asked only of a huge, fast post the first answer turned down (Policy.judge.viral). */
 export const VIRAL_PROMPT_NAMES = ['post-viral-system', 'post-viral'] as const;
-export type PromptName = (typeof PROMPT_NAMES)[number] | (typeof POST_PROMPT_NAMES)[number] | (typeof VETO_PROMPT_NAMES)[number] | (typeof VIRAL_PROMPT_NAMES)[number];
+/** Porn and sexual content, asked one post a call so each picture sits beside its own words (Policy.judge.adult). */
+export const ADULT_PROMPT_NAMES = ['post-adult-system', 'post-adult'] as const;
+export type PromptName = (typeof PROMPT_NAMES)[number] | (typeof POST_PROMPT_NAMES)[number] | (typeof VETO_PROMPT_NAMES)[number] | (typeof VIRAL_PROMPT_NAMES)[number] | (typeof ADULT_PROMPT_NAMES)[number];
 
 export interface Prompt {
   readonly name: PromptName;
@@ -54,6 +56,8 @@ export const PROMPTS: Readonly<Record<PromptName, Prompt>> = Object.freeze({
   'post-veto': load('post-veto'),
   'post-viral-system': load('post-viral-system'),
   'post-viral': load('post-viral'),
+  'post-adult-system': load('post-adult-system'),
+  'post-adult': load('post-adult'),
 });
 
 /**
@@ -86,6 +90,12 @@ export const VETO_PROMPT_SET_SHA: string = createHash('sha256')
 /** The viral-moment question's own hash, apart from the post and kind questions' for the same reason. */
 export const VIRAL_PROMPT_SET_SHA: string = createHash('sha256')
   .update(VIRAL_PROMPT_NAMES.map((n) => PROMPTS[n].sha).join('|'))
+  .digest('hex')
+  .slice(0, 8);
+
+/** The adult question's own hash: an ADULT answer names the exact wording that gave it. */
+export const ADULT_PROMPT_SET_SHA: string = createHash('sha256')
+  .update(ADULT_PROMPT_NAMES.map((n) => PROMPTS[n].sha).join('|'))
   .digest('hex')
   .slice(0, 8);
 

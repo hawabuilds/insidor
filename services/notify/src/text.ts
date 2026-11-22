@@ -151,6 +151,43 @@ function earlyText(f: Facts): { title: string; body: string } {
   const words = cutWords(f['excerpt'], EXCERPT_CHARS);
   return { title: `${ticker(f)} from ${who === '' ? 'a post on For You' : `${possessive(who)} post`}: ${parts.join(', ')}`, body: words !== null ? `"${words}".` : 'A post on For You.' };
 }
+/** A coin in a story alert: "$FIONA (Fiona the Hippo) $44K". */
+function storyCoin(c: unknown, withName: boolean): string {
+  const o = typeof c === 'object' && c !== null ? (c as Facts) : {};
+  const t = typeof o['ticker'] === 'string' && o['ticker'] !== '' ? `$${o['ticker'].replace(/^\$+/, '')}` : s(o['name'], 'a coin');
+  const name = withName && typeof o['name'] === 'string' && o['name'] !== '' && o['name'].toUpperCase() !== t.slice(1).toUpperCase() ? ` (${o['name']})` : '';
+  const cap = n(o['capUsd']);
+  return `${t}${name}${cap === null ? '' : ` $${compact(cap)}`}`;
+}
+
+/**
+ * The runner's story surge and its PvP (services/runner work/story-surge.ts), the owner's own: an older
+ * coin of a story bought hard in one minute, with the story's other coins being bought beside it; or a
+ * coin of that story becoming the one worth most. Facts of the market only: caps, buys, its age.
+ */
+function storyText(f: Facts): { title: string; body: string } {
+  const story = s(f['story'], 'a story');
+  const self = { ticker: f['ticker'], name: f['name'], capUsd: f['capUsd'] };
+  const t = storyCoin({ ticker: f['ticker'] }, false);
+  if (f['what'] === 'story-pvp') {
+    const passed = storyCoin({ ...(typeof f['passed'] === 'object' && f['passed'] !== null ? (f['passed'] as Facts) : {}), capUsd: undefined }, false);
+    return { title: `PvP on ${story}: ${t} passed ${passed}`, body: `${storyCoin(self, true)} is now worth more than ${storyCoin(f['passed'], true)}.` };
+  }
+  const cap = n(f['capUsd']);
+  const base = n(f['baselineUsd']);
+  const buys = n(f['buys']);
+  const launched = typeof f['launchedAt'] === 'string' ? Date.parse(f['launchedAt']) : NaN;
+  const minute = typeof f['minuteAt'] === 'string' ? Date.parse(f['minuteAt']) : NaN;
+  const hours = Number.isFinite(launched) && Number.isFinite(minute) ? (minute - launched) / 3_600_000 : null;
+  const age = hours === null ? null : hours >= 48 ? `${Math.floor(hours / 24)} days old` : `${Math.floor(hours)} hours old`;
+  const posts = n(f['posts']);
+  const rivals = Array.isArray(f['rivals']) ? (f['rivals'] as unknown[]) : [];
+  const rise = `${base === null ? 'Went' : `Went from $${compact(base)}`} to ${cap === null ? 'a new high' : `$${compact(cap)}`} in one minute${buys === null ? '' : ` on ${buys} buys`}.`;
+  const about = [age, posts === null ? null : `on ${posts} posts about ${story}`].filter((x): x is string => x !== null).join(', ');
+  const others = rivals.length === 0 ? 'No other coin of the story is trading.' : `PvP: ${rivals.map((r) => storyCoin(r, true)).join(', ')} also being bought.`;
+  return { title: `${t} is surging${cap === null ? '' : `: $${compact(cap)}`}`, body: `${s(f['name'], t)} ${rise.charAt(0).toLowerCase()}${rise.slice(1)}${about === '' ? '' : ` ${about.charAt(0).toUpperCase()}${about.slice(1)}.`} ${others}` };
+}
+
 const moved = (f: Facts): string | null => {
   const c = n(f['change24h']);
   if (c === null || Math.round(c) === 0) return null;
@@ -516,9 +553,11 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
             body: `${rate} name guesses per post For You took in the last ${hours} hours${posts === null ? '' : ` (${recent ?? 'few'} for ${posts} ${posts === 1 ? 'post' : 'posts'})`}, against ${usualRate} usually. Coins are matched by name less, and alerts come later.`,
           };
         }
+        /* Matching counts posts given a coin from 19 Nov (0180); an older alert counted coin-to-post ties. */
+        const what = names ? 'name guesses' : f['unit'] === 'posts' ? 'posts given a coin' : 'coin matches';
         return {
           title: names ? 'Posts are not being named' : 'Coins are not being matched to posts',
-          body: `${recent ?? 'Few'} ${names ? 'name guesses' : 'coin matches'} in the last ${hours} hours, against ${usual ?? 'many more'} in the same hours the day before. ${names ? 'Coins are matched by name less, and alerts come later.' : 'Fewer coins reach posts, and alerts come later.'}`,
+          body: `${recent ?? 'Few'} ${what} in the last ${hours} hours, against ${usual ?? 'many more'} in the same hours the day before. ${names ? 'Coins are matched by name less, and alerts come later.' : 'Fewer coins reach posts, and alerts come later.'}`,
         };
       }
       if (f['what'] === 'lang') {
@@ -543,6 +582,7 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       }
       /* The early pick, the owner's own (services/runner work/early-pick.ts): a coin made for a For You post, under $20K, far ahead of its rivals. */
       if (f['what'] === 'early-pick') return earlyText(f);
+      if (f['what'] === 'story-surge' || f['what'] === 'story-pvp') return storyText(f);
       if (f['what'] === 'missed-runner') {
         /* The runner's missed-runner net (services/runner work/missed-runners.ts): a coin over the cap
            bar that no post's or narrative's coin was, and the post we held it came from, if any. */

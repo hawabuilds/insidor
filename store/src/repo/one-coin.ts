@@ -74,6 +74,8 @@ export interface TradeRollup {
   readonly cap: number | null;
   readonly peakCap: number | null;
   readonly creatorSold: boolean;
+  /** Our record's first trade (the earlier of the state's first trade and its first minute); null: unknown. */
+  readonly firstTradeMs?: number | null;
 }
 
 export interface MinuteRow {
@@ -151,7 +153,7 @@ const lastHourOf = (r: Record<string, unknown>): LastHour | null => {
   return v !== null && b !== null && s !== null && Number.isFinite(v + b + s) ? { volume1hUsd: v, trades1h: b + s, capUsd: num(r['cap']) } : null;
 };
 const truthy = (v: string | null): boolean => v !== null && (v === 'true' || v === 't' || (/^[0-9.eE+-]+$/.test(v) && Number(v) > 0));
-const tradeRollupOf = (r: { net: string | null; new_buyers: string | null; last_usd: string | null; last_cap: string | null; peak_minutes: string | null; creator_minutes: string | null; unique_buyers: string | null; peak: string | null; state_cap: string | null; creator_flag: string | null }): TradeRollup => {
+const tradeRollupOf = (r: { net: string | null; new_buyers: string | null; last_usd: string | null; last_cap: string | null; peak_minutes: string | null; creator_minutes: string | null; unique_buyers: string | null; peak: string | null; state_cap: string | null; creator_flag: string | null; first?: string | null }): TradeRollup => {
   const peak = [num(r.peak), num(r.peak_minutes)].filter((x): x is number => x !== null);
   return {
     uniqueBuyers: num(r.unique_buyers) ?? num(r.new_buyers) ?? 0,
@@ -160,6 +162,7 @@ const tradeRollupOf = (r: { net: string | null; new_buyers: string | null; last_
     cap: num(r.state_cap) ?? num(r.last_cap),
     peakCap: peak.length === 0 ? null : Math.max(...peak),
     creatorSold: truthy(r.creator_flag) || truthy(r.creator_minutes),
+    firstTradeMs: ms(r.first ?? null),
   };
 };
 
@@ -777,6 +780,31 @@ export class PgOneCoinRepo {
     }
   }
 
+  /**
+   * Of these coins, those the trade feed is measuring AT THIS MOMENT: confirmed, not ended, and its
+   * heartbeat (measured_to, moved on every flush while the socket is live) within `freshMs` of `nowMs`.
+   * `watched` says a coin was measured from a moment on and never cut; it does not say the measurement
+   * is still running. A coin whose watch ended an hour after its launch and was re-opened days later by
+   * a new tie is never subscribed again (chainwatch trade-watch.ts reads only coins never measured), so
+   * by `watched` alone its first hour's trades read as today's: "Fiona the Hippo" (19 Nov) was judged a
+   * $2.4K coin being sold while it traded at $1.3M. The runner asks this for its older coins only
+   * (work/one-coin.ts `contendersOf`). Empty before 0114.
+   */
+  async measuringNow(addresses: readonly string[], nowMs: number, freshMs: number): Promise<ReadonlySet<string>> {
+    if (addresses.length === 0) return new Set();
+    try {
+      const rows = await this.#db.query<{ address: string }>(
+        `select address from internal.coin_watch
+          where address = any($1::text[]) and measured_from is not null and unmeasured_from is null and measured_to >= $2`,
+        [[...new Set(addresses)], new Date(nowMs - freshMs).toISOString()],
+      );
+      return new Set(rows.map((r) => r.address));
+    } catch (e) {
+      if (missingTable(e)) return new Set();
+      throw e;
+    }
+  }
+
   /** Of these coins, those the trade feed stopped measuring (0114: a cap, an outage, …). Empty before 0114. */
   async unmeasured(addresses: readonly string[]): Promise<ReadonlySet<string>> {
     if (addresses.length === 0) return new Set();
@@ -798,17 +826,18 @@ export class PgOneCoinRepo {
   async tradeFacts(addresses: readonly string[]): Promise<ReadonlyMap<string, TradeRollup> | null> {
     if (addresses.length === 0) return new Map();
     try {
-      const rows = await this.#db.query<{ address: string; net: string | null; new_buyers: string | null; last_usd: string | null; last_cap: string | null; peak_minutes: string | null; creator_minutes: string | null; unique_buyers: string | null; peak: string | null; state_cap: string | null; creator_flag: string | null }>(
+      const rows = await this.#db.query<{ address: string; net: string | null; new_buyers: string | null; last_usd: string | null; last_cap: string | null; peak_minutes: string | null; creator_minutes: string | null; unique_buyers: string | null; peak: string | null; state_cap: string | null; creator_flag: string | null; first: string | null }>(
         `select a.address,
                 mm.net, mm.new_buyers, mm.last_usd, mm.last_cap, mm.peak_minutes, mm.creator_minutes,
-                s.unique_buyers::text as unique_buyers, s.peak_mcap_sol::text as peak, s.last_mcap_sol::text as state_cap, s.creator_sold::text as creator_flag
+                s.unique_buyers::text as unique_buyers, s.peak_mcap_sol::text as peak, s.last_mcap_sol::text as state_cap, s.creator_sold::text as creator_flag,
+                least(s.first_trade_at, mm.first)::text as first
            from unnest($1::text[]) as a(address)
            left join lateral (
              select sum(net_sol)::text as net, sum(new_buyers)::text as new_buyers, max(last_mcap_sol)::text as peak_minutes,
                     sum(creator_sold_sol)::text as creator_minutes,
                     (array_agg(last_mcap_usd order by minute desc) filter (where last_mcap_usd is not null))[1]::text as last_usd,
                     (array_agg(last_mcap_sol order by minute desc) filter (where last_mcap_sol is not null))[1]::text as last_cap,
-                    count(*) as n
+                    min(minute) as first, count(*) as n
                from internal.coin_trade_minute m where m.address = a.address) mm on true
            left join internal.coin_trade_state s on s.address = a.address
           where (mm.n > 0 or s.address is not null)
@@ -898,14 +927,14 @@ export class PgOneCoinRepo {
          union all
          select 't', a.address, jsonb_build_object('net', mm.net, 'new_buyers', mm.new_buyers, 'last_usd', mm.last_usd, 'last_cap', mm.last_cap,
                   'peak_minutes', mm.peak_minutes, 'creator_minutes', mm.creator_minutes, 'unique_buyers', s.unique_buyers::text,
-                  'peak', s.peak_mcap_sol::text, 'state_cap', s.last_mcap_sol::text, 'creator_flag', s.creator_sold::text)
+                  'peak', s.peak_mcap_sol::text, 'state_cap', s.last_mcap_sol::text, 'creator_flag', s.creator_sold::text, 'first', least(s.first_trade_at, mm.first)::text)
            from a
            left join lateral (
              select sum(net_sol)::text as net, sum(new_buyers)::text as new_buyers, max(last_mcap_sol)::text as peak_minutes,
                     sum(creator_sold_sol)::text as creator_minutes,
                     (array_agg(last_mcap_usd order by minute desc) filter (where last_mcap_usd is not null))[1]::text as last_usd,
                     (array_agg(last_mcap_sol order by minute desc) filter (where last_mcap_sol is not null))[1]::text as last_cap,
-                    count(*) as n
+                    min(minute) as first, count(*) as n
                from internal.coin_trade_minute m where m.address = a.address) mm on true
            left join internal.coin_trade_state s on s.address = a.address
           where $5::boolean and (mm.n > 0 or s.address is not null)
@@ -1252,16 +1281,36 @@ export class PgOneCoinRepo {
    * volume-bot screen's input (Policy.oneCoin.volumeBot). A coin with no minute is absent. One indexed read a
    * pass for the coins being screened, so it costs the database a few hundred small rows.
    */
-  async botMinutes(addresses: readonly string[], sinceMs: number): Promise<ReadonlyMap<string, readonly { readonly t: number; readonly buys: number; readonly buyers: number; readonly newBuyers: number }[]>> {
+  /**
+   * Marks coins as scams (0178 internal.scam_coin): shown nowhere from then on. A coin already marked keeps
+   * its first mark: a screen never re-labels or un-marks one.
+   */
+  async markScams(rows: readonly { readonly address: string; readonly kind: 'bundle' | 'volume_bot' | 'drip'; readonly evidence: Readonly<Record<string, unknown>> }[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.#db.query(
+      `insert into internal.scam_coin (address, kind, evidence)
+       select r.address, r.kind, r.evidence from jsonb_to_recordset($1::jsonb) as r(address text, kind text, evidence jsonb)
+       on conflict (address) do nothing`,
+      [JSON.stringify(rows)],
+    );
+  }
+
+  /** Every coin marked a scam (0178), for the runner's screens to start from after a restart. */
+  async scamCoins(): Promise<ReadonlySet<string>> {
+    const rows = await this.#db.query<{ address: string }>(`select address from internal.scam_coin`);
+    return new Set(rows.map((r) => r.address));
+  }
+
+  async botMinutes(addresses: readonly string[], sinceMs: number): Promise<ReadonlyMap<string, readonly { readonly t: number; readonly buys: number; readonly buyers: number; readonly newBuyers: number; readonly sells: number }[]>> {
     if (addresses.length === 0) return new Map();
-    const rows = await this.#db.query<{ address: string; minute: string | Date; buys: number; buyers: number; new_buyers: number }>(
-      `select address, minute, buys, buyers, new_buyers from internal.coin_trade_minute where address = any($1::text[]) and minute >= $2 order by address, minute`,
+    const rows = await this.#db.query<{ address: string; minute: string | Date; buys: number; sells: number; buyers: number; new_buyers: number }>(
+      `select address, minute, buys, sells, buyers, new_buyers from internal.coin_trade_minute where address = any($1::text[]) and minute >= $2 order by address, minute`,
       [[...new Set(addresses)], new Date(sinceMs).toISOString()],
     );
-    const out = new Map<string, { t: number; buys: number; buyers: number; newBuyers: number }[]>();
+    const out = new Map<string, { t: number; buys: number; buyers: number; newBuyers: number; sells: number }[]>();
     for (const r of rows) {
       const list = out.get(r.address) ?? [];
-      list.push({ t: new Date(r.minute).getTime(), buys: Number(r.buys), buyers: Number(r.buyers), newBuyers: Number(r.new_buyers) });
+      list.push({ t: new Date(r.minute).getTime(), buys: Number(r.buys), buyers: Number(r.buyers), newBuyers: Number(r.new_buyers), sells: Number(r.sells) });
       out.set(r.address, list);
     }
     return out;

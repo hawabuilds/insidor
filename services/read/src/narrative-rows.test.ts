@@ -53,6 +53,18 @@ test('each row post gets its face and, for a video with a file, the file; others
   assert.deepEqual(card?.rowPosts[2], { id: 'c' });
 });
 
+test('★ a row post says how big the picture it shows is, found by its own link; none reported is no field', async () => {
+  const first = 'https://pbs.twimg.com/media/first.jpg';
+  const shown = 'https://pbs.twimg.com/media/shown.jpg';
+  const db = { query: async () => [
+    { item_id: 'a', media: [{ kind: 'image', uri: first, width: 1936, height: 1922 }, { kind: 'image', uri: shown, width: 1046, height: 2048 }], picture_url: null, picture_copy: null },
+    { item_id: 'b', media: [{ kind: 'image', uri: shown }], picture_url: null, picture_copy: null },
+  ] };
+  const [card] = await withRowFaces(db, [{ id: 's1', rowPosts: [{ id: 'a', thumbUrl: shown }, { id: 'b', thumbUrl: shown }] }]) as { rowPosts: Record<string, unknown>[] }[];
+  assert.deepEqual(card?.rowPosts[0]?.['thumbSize'], { width: 1046, height: 2048 });
+  assert.equal('thumbSize' in (card?.rowPosts[1] ?? {}), false);
+});
+
 test('cards with no row ask nothing; a database without the tables serves the cards as they were', async () => {
   let asked = false;
   await withRowFaces({ query: async () => { asked = true; return []; } }, [{ id: 's1' }]);

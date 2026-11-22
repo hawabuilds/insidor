@@ -10,10 +10,17 @@
  * bar, on its story's page, and — if For You ever showed it — on the scroll's older pages
  * (feed-members.ts). So nothing is hidden, a big topic is just not most of the first screen.
  *
- * A topic is joined by any of three facts, transitively: the same promoted story; the same name
+ * A topic is joined by any of four facts, transitively: the same promoted story; the same name
  * (the judge's proposed name, else the namer's top guess), normalised so GTA6, GTA VI and gta-6
- * are one; or meaning vectors (internal.post_embedding) at least `rising.varietySameMeaning`
- * alike. Most launch-day posts were in no story, so a story alone would have caught none of them.
+ * are one; meaning vectors (internal.post_embedding) at least `rising.varietySameMeaning`
+ * alike; or the post's own words saying a name other posts carry (`mentionLinks`,
+ * `rising.varietyMentions`). Most launch-day posts were in no story, so a story alone would have
+ * caught none of them, and most launch-weekend posts were named for their joke, not the game.
+ *
+ * ★ THE SCROLL, THE SAME WAY (the owner, 2026-11-22). Under the live list the scroll showed every
+ * member newest first, and on GTA VI's launch weekend that was 30 of every 80 cards. The projector
+ * now runs this rule over the scroll's whole window too (scroll-variety.ts) and the overflow is
+ * marked `crowded` (store 0182), which the scroll's pages skip.
  *
  * ★ ONE ACCOUNT, THE SAME WAY (the owner, 2026-10-23: "there's too much Mario Nawfal on For You").
  * A news account posts all day and clears the views bar every time, so it held 6 of 60 cards while
@@ -55,6 +62,18 @@ export interface TopicFacts {
   readonly storyId: string | null;
   /** The judge's proposed name, else the namer's top guess; null when neither. */
   readonly name: string | null;
+  /** The post's words and the namer's guess, read for a topic it names (`mentionLinks`); absent: none read. */
+  readonly words?: string | null;
+}
+
+/** How a post's own words join it to a topic the list is already naming (Policy.rising.varietyMentions). */
+export interface MentionRule {
+  /** Posts that must carry a name for it to be a topic others can join by mentioning it. */
+  readonly minNamed: number;
+  /** A shorter name key (letters and digits) is too common a word to join by. */
+  readonly minLength: number;
+  /** The longest run of words read as one name ("GTA VI" is two). */
+  readonly maxWords: number;
 }
 
 const ROMAN: Readonly<Record<string, string>> = { II: '2', III: '3', IV: '4', V: '5', VI: '6', VII: '7', VIII: '8', IX: '9', X: '10' };
@@ -75,10 +94,69 @@ export function topicName(name: string | null): string | null {
 }
 
 /**
- * Each post's topic id: posts linked by a shared story, a shared name, or a pair in `alike`
- * (meaning vectors over the bar) are one topic. A post linked to nothing is its own topic.
+ * ★ A POST THAT SAYS THE TOPIC'S NAME IS IN THE TOPIC (the owner, 2026-11-22: "gta flooded the fyp").
+ * The judge names a post for its own joke, so on GTA VI's launch weekend one game's posts came named
+ * POLICE DOG, SIMULATION, LUCIA, ARTHURMORGAN, VERMINVIGILANTE — ten topics of one or two, none over
+ * the share — while their words all said "GTA 6" or "GTA VI", and seven others were named GTA6
+ * outright. The meaning vectors could not tell them apart either (a GTA post's nearest GTA neighbour
+ * 0.71–0.83, an unrelated post's nearest GTA post up to 0.83).
+ * So: a name at least `minNamed` posts of the list carry (normalised, `topicName`) is a topic, and a
+ * post whose words or namer's guess contain it — any run of up to `maxWords` words read the same way —
+ * joins it. A post mentioning several joins only the most-named one (its own name counted among
+ * them, so a GTA6 post that also says "Bigfoot" stays GTA6), and one post naming two big topics never
+ * fuses them; names under `minLength` letters are common words and join nothing.
+ * Returns pairs (post, a post carrying the name) for `topicsOf`, which MOVES that one post into the
+ * name's topic rather than merging the two: joined, a post named BULL that said "GTA 6" pulled every
+ * BULL post with it, and over the scroll's week 1,777 of 3,382 members became one topic.
+ * ★ AND ONLY A POST THAT IS ALONE (the owner, 2026-11-22: "how are you able to recognise whether a post
+ * is a general GTA post or a specific character or meme from the game?"). A post already joined to
+ * others — the same narrative, a specific name two posts share (SIMULATION, the self-aware NPC, in
+ * Turkish and Spanish), the same picture (the tie cat under a Spanish and a French joke) — is a meme of
+ * its own with its own share; only a one-off joke (POLICE DOG) or a plain game post folds into GTA6.
  */
-export function topicsOf(ids: readonly string[], facts: ReadonlyMap<string, TopicFacts>, alike: readonly (readonly [string, string])[]): ReadonlyMap<string, string> {
+export function mentionLinks(ids: readonly string[], facts: ReadonlyMap<string, TopicFacts>, rule: MentionRule): (readonly [string, string])[] {
+  const holders = new Map<string, string[]>();
+  for (const id of ids) {
+    const key = topicName(facts.get(id)?.name ?? null);
+    if (key !== null) holders.set(key, [...(holders.get(key) ?? []), id]);
+  }
+  const named = new Map([...holders].filter(([key, hs]) => hs.length >= rule.minNamed && key.length >= rule.minLength));
+  if (named.size === 0) return [];
+  const pairs: (readonly [string, string])[] = [];
+  for (const id of ids) {
+    const f = facts.get(id);
+    const own = topicName(f?.name ?? null);
+    const words = (f?.words ?? '').toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w !== '');
+    /* Its own name, when a topic, competes too: a GTA6 post that also says "Bigfoot" stays in GTA6. */
+    let best: string | null = own !== null && named.has(own) ? own : null;
+    for (let i = 0; i < words.length; i += 1) {
+      for (let n = 1; n <= rule.maxWords && i + n <= words.length; n += 1) {
+        const key = topicName(words.slice(i, i + n).join(' '));
+        if (key === null || !named.has(key)) continue;
+        const size = (named.get(key) as string[]).length;
+        const bestSize = best === null ? -1 : (named.get(best) as string[]).length;
+        /* A tie keeps what it has: its own name first, else the first name read. */
+        if (size > bestSize) best = key;
+      }
+    }
+    const to = best === null || best === own ? undefined : (named.get(best) as string[])[0];
+    if (to !== undefined && to !== id) pairs.push([id, to]);
+  }
+  return pairs;
+}
+
+/**
+ * Each post's topic id: posts linked by a shared story, a shared name, or a pair in `alike`
+ * (meaning vectors or pictures over their bars) are one topic. A post linked to nothing is its own
+ * topic. Then each pair in `moves` (`mentionLinks`) puts its first post, when it is still alone, into
+ * its second's topic.
+ */
+export function topicsOf(
+  ids: readonly string[],
+  facts: ReadonlyMap<string, TopicFacts>,
+  alike: readonly (readonly [string, string])[],
+  moves: readonly (readonly [string, string])[] = [],
+): ReadonlyMap<string, string> {
   const parent = new Map(ids.map((id) => [id, id] as const));
   const find = (id: string): string => {
     let root = id;
@@ -104,7 +182,14 @@ export function topicsOf(ids: readonly string[], facts: ReadonlyMap<string, Topi
     }
   }
   for (const [a, b] of alike) join(a, b);
-  return new Map(ids.map((id) => [id, find(id)] as const));
+  const out = new Map(ids.map((id) => [id, find(id)] as const));
+  /* ★ Only a post that is alone moves. One already joined to others — by its narrative, a name it
+     shares, the same picture — is part of a specific meme and stays there (the owner, 2026-11-22: the
+     self-aware NPC, named SIMULATION in Turkish and Spanish, is its own meme, not "a GTA post"). */
+  const size = new Map<string, number>();
+  for (const root of out.values()) size.set(root, (size.get(root) ?? 0) + 1);
+  for (const [id, to] of moves) if (out.has(id) && parent.has(to) && size.get(out.get(id) as string) === 1) out.set(id, find(to));
+  return out;
 }
 
 /**
@@ -157,6 +242,8 @@ export async function loadTopicLinks(
   sameMeaning: number,
   /** The post vectors' space (Policy.group.image.postSpace): the bar was measured in it, never across two. */
   space: string,
+  /** The picture link (Policy.rising.varietyMentions.samePicture); null: none. */
+  samePicture: { readonly bar: number; readonly from: number; readonly width: number } | null = null,
 ): Promise<{ readonly guesses: ReadonlyMap<string, string>; readonly alike: readonly (readonly [string, string])[] }> {
   if (ids.length < 2) return { guesses: new Map(), alike: [] };
   const guarded = async <R>(name: string, sql: string, params: unknown[]): Promise<R[]> => {
@@ -191,5 +278,20 @@ export async function loadTopicLinks(
         and 1 - (x.embedding <=> y.embedding) >= $2`,
     [[...ids], sameMeaning, space],
   );
-  return { guesses: new Map(guessRows.map((r) => [r.item_id, r.name] as const)), alike: pairRows.map((r) => [r.a, r.b] as const) };
+  /* The picture half alone. A post with no picture has a zero half, whose distance is NaN — and Postgres
+     orders NaN above every number, so it would pass any bar and chain every words-only post into one
+     topic (2026-11-22: 292 pairs among 60 cards). Only halves that hold a picture are compared. */
+  const pic = (t: string): string => `subvector(${t}.embedding::vector, $3::int, $4::int)::vector`;
+  const pictureRows = samePicture === null ? [] : await guarded<{ a: string; b: string }>(
+    'variety_picture',
+    `select x.item_id as a, y.item_id as b
+       from internal.post_embedding x
+       join internal.post_embedding y on y.space = x.space and y.item_id > x.item_id
+      where x.space = $5
+        and x.item_id = any($1::text[]) and y.item_id = any($1::text[])
+        and vector_norm(${pic('x')}) > 0.1 and vector_norm(${pic('y')}) > 0.1
+        and 1 - (${pic('x')} <=> ${pic('y')}) >= $2`,
+    [[...ids], samePicture.bar, samePicture.from, samePicture.width, space],
+  );
+  return { guesses: new Map(guessRows.map((r) => [r.item_id, r.name] as const)), alike: [...pairRows, ...pictureRows].map((r) => [r.a, r.b] as const) };
 }

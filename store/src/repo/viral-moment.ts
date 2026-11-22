@@ -109,7 +109,7 @@ export class PgViralMomentRepo {
          from big b
          join public.item i on i.item_id = b.item_id
          left join lateral (
-                select pj.coinable from internal.post_judgement pj
+                select pj.coinable, pj.proposed_name from internal.post_judgement pj
                  where pj.item_id = b.item_id and pj.prompt_id not like 'post-kind%'
                  order by pj.judged_at desc, pj.id desc limit 1
               ) j on true
@@ -118,6 +118,16 @@ export class PgViralMomentRepo {
                   from internal.post_judgement pj
                  where pj.item_id = b.item_id
                  order by pj.judged_at desc, pj.id desc limit 1
+              ) k0 on true
+         /* ★ The owner's repeat "not a meme" hold (0183, services/project owner-repeat.ts): a post no other
+            held kind holds, whose account or judge-given name is listed, is OWNER_REPEAT here as it is on
+            the feed, so a huge and fast one is still asked. The name is spelled as core repeatName spells it. */
+         left join lateral (
+                select case when (k0.kind_label is null or not (k0.kind_label = any($${n + 3}::text[])))
+                             and exists (select 1 from internal.owner_repeat_hold h
+                                          where (h.kind = 'account' and h.value = i.author_key)
+                                             or (h.kind = 'name' and h.value = regexp_replace(lower(coalesce(j.proposed_name, '')), '[^a-z0-9]', '', 'g')))
+                            then 'OWNER_REPEAT' else k0.kind_label end as kind_label
               ) k on true
         where i.origin = 'observed'
           and i.posted_at >= $${n + 1}

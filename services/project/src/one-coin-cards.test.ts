@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { liveCoinLine, pickedEvidence, type CardPick } from './one-coin-cards.ts';
+import { liveCoinLine, loadNarrativePicks, loadPostPicks, pickedEvidence, type CardPick } from './one-coin-cards.ts';
 import type { WireCoin, WirePostCoinLink } from './wire.ts';
 
 const coin = { address: 'PICK', ticker: 'PAN' } as unknown as WireCoin;
@@ -52,4 +52,31 @@ test('★ PvP: the race\'s coins ride beside the count, highest cap first, an un
   /* A coin the owner called wrong is never listed. */
   const line = liveCoinLine(unsure, picked({ racing: ['PICK', 'KJI'] }), c('PICK', 1), { count: 2, more: false }, new Set(['KJI']), [c('PICK', 1), c('KJI', 2)]);
   assert.equal(line.kind === 'matched' ? line.evidence.racingCoins : 'x', undefined);
+});
+
+test('★ a runner pick of a scam coin is no pick: Create, never Buy, and a scam racer is off the race (scam-coins.ts)', async () => {
+  const asked: string[] = [];
+  const db = {
+    query: async (sql: string) => {
+      asked.push(sql);
+      return [
+        { item_id: 'x:scam', address: 'SCAM', outcome: 'picked', ties: ['link'], after: 60_000, racing: [], scam: true },
+        { item_id: 'x:ok', address: 'OK', outcome: 'picked', ties: [], after: null, racing: ['OK', 'R2'], scam: false },
+      ];
+    },
+  } as never;
+  const picks = await loadPostPicks(db, ['x:scam', 'x:ok']);
+  assert.deepEqual(picks.get('x:scam'), { address: null, outcome: 'none', ties: [], launchedAfterMs: null, racing: [] });
+  assert.equal(picks.get('x:ok')?.address, 'OK');
+  assert.match(asked[0] ?? '', /\(p\.address is not null and not not exists \(select 1 from internal\.scam_coin sc where sc\.address = p\.address\)\) as scam/);
+  assert.match(asked[0] ?? '', /where not exists \(select 1 from internal\.scam_coin sc where sc\.address = x\.a\)\) as racing/);
+  const line = liveCoinLine({ kind: 'pending' }, picks.get('x:scam'), null, { count: 0, more: false }, new Set());
+  assert.deepEqual(line, { kind: 'none' }, 'no coin shown');
+});
+
+test('★ a narrative\'s pick of a scam coin reads as no pick (scam-coins.ts)', async () => {
+  const asked: string[] = [];
+  const db = { query: async (sql: string) => { asked.push(sql); return [{ narrative_id: 'n1', address: null }]; } } as never;
+  assert.equal((await loadNarrativePicks(db, ['n1'])).get('n1'), null);
+  assert.match(asked[0] ?? '', /case when p\.address is not null and not exists \(select 1 from internal\.scam_coin sc where sc\.address = p\.address\) then p\.address end as address/);
 });

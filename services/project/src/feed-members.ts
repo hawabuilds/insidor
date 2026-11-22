@@ -17,6 +17,9 @@
  *     post only pointing at another account's bigger post is never what we show). Withdrawn after the
  *     owner's calls are applied, so his "Is a meme" on a promotion does not bring it back; nothing
  *     restores it, since the rule is about what the post is, not about a judge's answer.
+ *   - ★ And so does a post named ADULT (store 0181 internal.adult_post; the owner, 2026-11-19: porn never
+ *     reaches the app). The one judge's answer that takes a member out: not a matter of taste but of
+ *     what the picture shows. Nothing restores it but the owner deleting its mark.
  *
  * ★ EACH MEMBER'S CARD IS KEPT CURRENT WHILE IT CAN BE. A member in this run's frame or day window
  * gets this run's card; older members are re-projected a few at a time, longest-untried first
@@ -169,5 +172,14 @@ export async function writeMembership(
     if (promotions.length > 0) {
       await db.query(`update public.feed_post set withdrawn_at = $1::timestamptz where withdrawn_at is null and item_id = any($2::text[])`, [now, [...promotions]]);
     }
+  });
+  /* ★ An ADULT post (store 0181) is withdrawn from every feed, after the owner's calls so his "Is a meme"
+     cannot bring it back. Its own savepoint: a database before 0181 skips it, the rest still commits. */
+  await guarded(db, 'feed_members_adult', async () => {
+    await db.query(
+      `update public.feed_post f set withdrawn_at = $1::timestamptz
+        where f.withdrawn_at is null and exists (select 1 from internal.adult_post ap where ap.item_id = f.item_id)`,
+      [now],
+    );
   });
 }

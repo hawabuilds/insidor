@@ -127,6 +127,10 @@ export const RISING_POST_FIELDS = [
   'sharedBy',
   /* The video the card plays in the feed (services/read card-video.ts). */
   'video',
+  /* How big the card's picture is (services/read card-media.ts): the shape of its box. */
+  'thumbSize',
+  /* Every picture of a post that holds several (services/read card-media.ts): the sideways row. */
+  'gallery',
 ] as const;
 
 /** A huge account's share of a card's post (`RisingPost.sharedBy`). */

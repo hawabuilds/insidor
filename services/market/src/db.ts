@@ -383,10 +383,17 @@ const WAITING_MIN_PEAK_QUOTE = 100;
  * 23 Oct 3,026 of the 11,242 coins first seen 18:00-22:00 UTC were never read at all, "You Missed Coin"
  * ($BITCHES) among them — the coin a post had stated, which ran to millions while the pick stayed on
  * a copycat because the rule never saw it trade. This reads, newest first, every coin a post's or a
- * narrative's pick holds (picked, updated since `withinMs`), every candidate tied by the stated
- * name (0113 evidence `name_stated`) found since then — the longest unread first, so about 240 such
- * coins over two days are each read every few passes — at most `limit` a pass. The running pick on For
- * You and the missed-runner net read the same readings. A failed read here is an empty list.
+ * narrative's pick holds (picked, updated since `withinMs`), every coin tied by the stated name
+ * (0113 evidence `name_stated`) — the longest unread first — at most `limit` a pass. The running pick on
+ * For You and the missed-runner net read the same readings. A failed read here is an empty list.
+ *
+ * ★ A STATED COIN'S WINDOW RUNS FROM ITS NEWEST TIE, NOT ITS FIRST (the owner, 2026-11-19, $FIONA
+ * B34nX…): "Fiona the Hippo" was tied by the stated name at 19:00 on 17 Nov, sat at $2-9k for two
+ * days while new Fiona posts kept tying it by name, and left this list at 19:00 on 19 Nov — two hours
+ * before the hippo's death broke and it ran to $308k. The pick then saw only a three-hour-old $4.8k
+ * reading, too old to judge, and held a $93k look-alike. A coin that once carried a post's stated
+ * name now stays here while any post is still being tied to it (any tie, found within `withinMs`).
+ * Measured on 19 Nov: 1,836 coins on the old rule, 1,984 on this one.
  */
 async function pickedCoins(db: Db, chain: string, w: PickedCoins): Promise<readonly (AssetRow & { tier: number })[]> {
   try {
@@ -397,7 +404,9 @@ async function pickedCoins(db: Db, chain: string, w: PickedCoins): Promise<reado
                  union all
                  select address, updated_at from internal.narrative_coin_pick where outcome = 'picked' and updated_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000)
                  union all
-                 select address, found_at from internal.one_coin_candidate where found_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000) and evidence->'ties' ? 'name_stated'
+                 select oc.address, oc.found_at from internal.one_coin_candidate oc
+                  where oc.found_at >= $2::timestamptz - make_interval(secs => $3::double precision / 1000)
+                    and exists (select 1 from internal.one_coin_candidate s where s.address = oc.address and s.evidence->'ties' ? 'name_stated')
                ) u group by address) c
          join public.asset a on a.chain = $1 and a.address = c.address
          left join lateral (select m.taken_at from public.market_reading m where m.asset_key = a.asset_key order by m.taken_at desc limit 1) r on true

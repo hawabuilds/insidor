@@ -100,6 +100,7 @@ import {
   PgOneCoinRepo,
   PgOwnerCoinCallRepo,
   PgMissedRunnerRepo,
+  PgStorySurgeRepo,
   PgImagePairRepo,
   PgCoinPostCheckRepo,
   PgJudgementRepo,
@@ -131,6 +132,7 @@ import {
   withAdvisoryLock,
   withTransaction,
   type Db,
+  PgAdultPostRepo,
 } from '@insidor/store';
 
 import type { RunnerConfig } from './config.ts';
@@ -138,6 +140,7 @@ import { storeArrivals } from './work/arrivals.ts';
 import { gatewayRest, isRateLimit } from './work/gateway-rest.ts';
 import { laneLedger, type LaneLedger } from './work/lane-ledger.ts';
 import { scorePosts, type ScoringResult } from './work/score-posts.ts';
+import { itemIdOfSubject, withAdultScreen } from './work/adult-screen.ts';
 import { earlyJudge, type EarlyResult } from './work/early-judge.ts';
 import { viralMoments } from './work/viral-moments.ts';
 import { resurface } from './work/resurface.ts';
@@ -187,6 +190,7 @@ import { embedCoinPictures, pictureCoinMatches } from './work/coin-match.ts';
 import { newOneCoinState, oneCoinPass, type OneCoinResult } from './work/one-coin.ts';
 import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
 import { missedRunnerPass, newMissedRunnerState } from './work/missed-runners.ts';
+import { newStorySurgeState, storySurgePass } from './work/story-surge.ts';
 import { gifThumbHashes, hashPictures } from './work/picture-hashes.ts';
 
 /** A coin search is abandoned after this long; the next pass asks again. */
@@ -921,6 +925,42 @@ export async function withRuntime<T>(
         void runnerPass();
         setInterval(() => void runnerPass(), policy.runnerLink.missed.everyMs).unref();
       }
+      /* ★ THE STORY SURGE AND ITS PVP (work/story-surge.ts, Policy.runnerLink.surge): an older coin of a
+         story bought hard on our own minute candles, and the lead changing hands among the story's coins,
+         told to the owner within the minute. DB only. One pass at a time: a slow read is skipped, not stacked. */
+      if (policy.runnerLink.surge.on) {
+        const surgeRepo = new PgStorySurgeRepo(db);
+        const surgeState = newStorySurgeState();
+        const surgeLog = log.child({ step: 'story-surge' });
+        let surgeBusy = false;
+        const surgePass = async (): Promise<void> => {
+          if (surgeBusy) return;
+          surgeBusy = true;
+          try {
+            await storySurgePass(
+              {
+                bursts: (sinceMs, minBuys, minCapUsd) => surgeRepo.bursts(sinceMs, minBuys, minCapUsd),
+                ties: (addresses, sinceMs) => surgeRepo.ties(addresses, sinceMs),
+                coinsOfPosts: (itemIds, sinceMs) => surgeRepo.coinsOfPosts(itemIds, sinceMs),
+                hours: (addresses, sinceMs) => surgeRepo.hours(addresses, sinceMs),
+                closes: (addresses, sinceMs) => surgeRepo.closes(addresses, sinceMs),
+                ownerWallets: cfg.ownerWallets,
+                owner,
+                policy,
+                log: surgeLog,
+                now: () => Date.now(),
+              },
+              surgeState,
+            );
+          } catch (e) {
+            surgeLog.error('story surge pass failed', { err: errorText(e) });
+          } finally {
+            surgeBusy = false;
+          }
+        };
+        void surgePass();
+        setInterval(() => void surgePass(), policy.runnerLink.surge.everyMs).unref();
+      }
       /* ★ THE OWNER'S JUDGE COST ALARM (judge-cost-alarm.ts): the judge's booked cost a call over the
          last hour against the median hour of the week before; past twice it, the owner is told, at
          most once in six hours (Policy.notify.judgeCost). Read from the ledger, so it runs whichever
@@ -1128,7 +1168,20 @@ export async function withRuntime<T>(
          waits for it, so a missing one empties For You (2026-10-17 11:06–15:30 UTC: with Nemotron
          first and no separate backup host, the pair below had no first side and answered nothing).
          With no pair, the post question's own judges ask it, in the same order. */
-      const kindJudge = pick(askWith.kind, () => openJudgePair('kind') ?? mainKindJudge(), mainKindJudge);
+      const kindOnly = pick(askWith.kind, () => openJudgePair('kind') ?? mainKindJudge(), mainKindJudge);
+      /* ★ THE ADULT SCREEN (work/adult-screen.ts, Policy.judge.adult): asked in front of the kind question,
+         one post a call so each picture sits beside its own words, on the post question's model and order
+         and sharing its rest. An ADULT post is filed as a held kind and written to internal.adult_post. */
+      const adultOn = (side: typeof firstSide): JudgePort | null =>
+        side === null ? null : buildOpenJudge(side.setup, side.model, meter, policy, policy.judge.postBatchMaxOutputTokens, 'adult', null, false, undefined, 1);
+      const adultFirst = policy.judge.adult.on ? adultOn(firstSide) : null;
+      const adultBehind = policy.judge.adult.on ? adultOn(behindSide) : null;
+      const adultJudge =
+        adultFirst === null
+          ? adultBehind
+          : failoverJudge({ primary: adultFirst, fallback: adultBehind, state: failover, policy: failoverPolicy, names: { primary: sideName(firstSide!), fallback: behindSide === null ? 'none' : sideName(behindSide) }, question: 'adult', log: failoverLog, now: () => Date.now() });
+      if (policy.judge.adult.on && adultJudge === null) log.warn('no model for the adult question: the kind question alone screens adult posts');
+      const kindJudge = kindOnly === null ? null : withAdultScreen(kindOnly, adultJudge, { sink: new PgAdultPostRepo(db), itemIdOf: itemIdOfSubject, log: log.child({ step: 'adult-screen' }), now: () => Date.now() as Millis });
       /* ★ THE VIRAL-MOMENT QUESTION (Policy.judge.viral, work/viral-moments.ts) goes where the kind
          question goes, in the same order and sharing its rest: the two are asked of the same posts. */
       const mainViralJudge = (): JudgePort | null => withFallback(roles.primary === 'open' ? (firstSide === null ? null : buildOpenJudge(firstSide.setup, firstSide.model, meter, policy, policy.judge.postBatchMaxOutputTokens, 'viral')) : buildJudge(cfg, meter, policy, log, policy.judge.postBatchMaxOutputTokens, 'viral'), null, 'viral');
@@ -1162,6 +1215,7 @@ export async function withRuntime<T>(
         translate: translator?.model ?? null,
         translateEcho: echoTranslator?.model ?? null,
         kind: kindJudge?.id ?? null,
+        adult: adultJudge?.id ?? null,
         viral: viralJudge?.id ?? null,
         stories: judge?.id ?? null,
         sameSubject: pairsJudge?.id ?? null,

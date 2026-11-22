@@ -98,6 +98,15 @@
  * read $8.9B on a $105k pool and held a post's pick over a $160M runner.
  * A reading with no liquidity figure (a coin on its curve) is unknown, and judged on its cap.
  *
+ * ★ A PRICE NOBODY BOUGHT IS NOT A RUN (Policy.oneCoin.thinBuyers; the owner, 2026-11-19, $CHUD BNksz…:
+ * "one wallet holds 49% and we received notification"). On readings the cap is all the rule sees, so a
+ * coin two wallets traded between themselves read $83K and was pushed to everyone. When our own trade
+ * record has watched the coin from within `thinRecordFromLaunchMs` of its launch, we know every buyer it
+ * ever had: under `minUniqueBuyers` of them with a cap over `maxCapPerBuyer` a buyer (the trade rule's
+ * own bars) is out (`thin_buyers`). $CHUD: 4 buyers, $83K. A record that starts later counts only the
+ * buyers since, so it says nothing ($Retard, a real runner, was first watched 4 h after launch); no
+ * record is no claim either. Replayed on the 95 real runners (19 Oct-9 Nov): none put out, none delayed.
+ *
  * ★ NOTHING HERE REACHES A SCREEN. The standings (net buying, buyers, why a coin is out) are kept
  * with the pick for the owner's tools and the refit; the card says only "Coin for this post: $X".
  *
@@ -391,6 +400,8 @@ export interface OneCoinBars {
    * that runs the price without organic distribution. Zero disables the check.
    */
   readonly maxCapPerBuyer: number;
+  /** On readings, a trade record starting this soon after launch counts every buyer (`thin_buyers`). Absent or zero: off. */
+  readonly thinRecordFromLaunchMs?: number;
 }
 
 /** A candidate's trading over its life so far (internal.coin_trade_minute and _state). */
@@ -427,10 +438,12 @@ export interface Contender {
   /** Its trading: facts; `quiet` (watched, no trade yet: a measured nothing); null (unknown). */
   readonly trades: TradeFacts | 'quiet' | null;
   readonly market: MarketFacts | null;
+  /** Our trade record whatever the basis: its buyers so far and its first trade. Absent or null: none. */
+  readonly record?: { readonly uniqueBuyers: number; readonly firstTradeMs: number | null } | null;
 }
 
 export type Basis = 'trades' | 'market_readings';
-export type OutReason = 'creator_sold' | 'fell_from_peak' | 'after_older_coin' | 'behind_stated' | 'price_frozen';
+export type OutReason = 'creator_sold' | 'fell_from_peak' | 'after_older_coin' | 'behind_stated' | 'price_frozen' | 'thin_buyers';
 
 /** How one candidate stood at this judgement. Kept with the pick; never shown. */
 export interface Standing {
@@ -496,9 +509,19 @@ function standingOf(c: Contender, basis: Basis, nowMs: number, bars: OneCoinBars
   if (m === null) return { address: c.address, evidence: c.evidence, visible, measured: false, strength: null, uniqueBuyers: null, capUsd: null, out: null, clears: false };
   /* ★ An older coin whose quote is frozen is out on readings (see the header): its cap is not a price. */
   if (isOlder(c) && m.priceFrozen === true) return { address: c.address, evidence: c.evidence, visible, measured: true, strength: 0, uniqueBuyers: null, capUsd: m.capUsd, out: 'price_frozen', clears: false };
+  if (thinBuyers(c, m.capUsd, bars)) return { address: c.address, evidence: c.evidence, visible, measured: true, strength: 0, uniqueBuyers: c.record?.uniqueBuyers ?? null, capUsd: m.capUsd, out: 'thin_buyers', clears: false };
   const out: OutReason | null = m.peakCapUsd > 0 && m.capUsd < bars.rugShareOfPeak * m.peakCapUsd ? 'fell_from_peak' : null;
   const noPool = m.liquidityUsd !== undefined && m.liquidityUsd !== null && (m.liquidityUsd < bars.minLiquidityUsd || m.capUsd > bars.maxCapToPool * m.liquidityUsd);
   return { address: c.address, evidence: c.evidence, visible, measured: true, strength: noPool ? 0 : Math.max(0, m.capUsd - bars.openingCapUsd), uniqueBuyers: null, capUsd: m.capUsd, out, clears: !noPool && out === null && m.capUsd >= bars.minCapUsd };
+}
+
+/** Our record covers the coin from its launch, and its few buyers cannot carry its cap (see the header). */
+function thinBuyers(c: Contender, capUsd: number, bars: OneCoinBars): boolean {
+  const from = bars.thinRecordFromLaunchMs ?? 0;
+  const r = c.record;
+  if (from <= 0 || r === undefined || r === null || r.firstTradeMs === null || c.launchedAtMs === null || isOlder(c)) return false;
+  if (r.firstTradeMs - c.launchedAtMs > from || r.uniqueBuyers >= bars.minUniqueBuyers) return false;
+  return bars.maxCapPerBuyer > 0 && capUsd > bars.maxCapPerBuyer * Math.max(1, r.uniqueBuyers);
 }
 
 /** A coin the second path found already trading when the post came. */
@@ -628,7 +651,7 @@ export function pickOneCoin(contenders: readonly Contender[], holder: Holder | n
  * (internal.one_coin_fit, 0113). Every bar not in the refit stays the policy's.
  */
 export function oneCoinBars(
-  p: { readonly judgeFromMs: number; readonly confirmByMs: number; readonly minCapUsd: number; readonly leadRatio: number; readonly minUniqueBuyers: number; readonly handOverRatio: number; readonly switchRatio: number; readonly rugShareOfPeak: number; readonly rugFloorUsd: number; readonly rugGraceMs: number; readonly rugKeepAboveUsd: number; readonly creatorDumpShareOfPeak: number; readonly crashCapRatio: number; readonly openingCapUsd: number; readonly minLiquidityUsd: number; readonly maxCapToPool: number; readonly maxCapPerBuyer: number },
+  p: { readonly judgeFromMs: number; readonly confirmByMs: number; readonly minCapUsd: number; readonly leadRatio: number; readonly minUniqueBuyers: number; readonly handOverRatio: number; readonly switchRatio: number; readonly rugShareOfPeak: number; readonly rugFloorUsd: number; readonly rugGraceMs: number; readonly rugKeepAboveUsd: number; readonly creatorDumpShareOfPeak: number; readonly crashCapRatio: number; readonly openingCapUsd: number; readonly minLiquidityUsd: number; readonly maxCapToPool: number; readonly maxCapPerBuyer: number; readonly thinBuyers?: { readonly on: boolean; readonly recordFromLaunchMs: number } },
   fit: Partial<Pick<OneCoinBars, 'minCapUsd' | 'leadRatio' | 'handOverRatio' | 'minUniqueBuyers'>> | null = null,
 ): OneCoinBars {
   return {
@@ -650,5 +673,6 @@ export function oneCoinBars(
     minLiquidityUsd: p.minLiquidityUsd,
     maxCapToPool: p.maxCapToPool,
     maxCapPerBuyer: p.maxCapPerBuyer,
+    thinRecordFromLaunchMs: p.thinBuyers?.on === true ? p.thinBuyers.recordFromLaunchMs : 0,
   };
 }

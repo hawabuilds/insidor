@@ -36,6 +36,7 @@ export { PgOlderCoinRepo } from './repo/older-coin.ts';
 export { fromBits, missingTable, PgImageHashRepo, toBits } from './repo/image-hash.ts';
 export type { DuePicture, PictureNeighbour } from './repo/image-hash.ts';
 /* One post, one coin (0113, with 0112's trade feed when it is there): the runner's matcher and rule, and the tools. */
+export { PgAdultPostRepo } from './repo/adult-posts.ts';
 export { PgOneCoinRepo } from './repo/one-coin.ts';
 export { PgMissedRunnerRepo, runnerKey, type RunnerCoinRow, type RunnerPostRow } from './repo/missed-runners.ts';
 export { PgCoinFirstRepo } from './repo/coin-first.ts';
@@ -43,6 +44,8 @@ export type { AccountCoinRow, CoinFirstRecord, CoinFirstRole, CoinFirstRow, Coin
 export { PgChartRepo } from './repo/coin-chart.ts';
 export { PgCandleCapRepo } from './repo/candle-caps.ts';
 export type { CandleCap } from './repo/candle-caps.ts';
+export { PgStorySurgeRepo } from './repo/story-surge.ts';
+export type { BurstMinute, CoinClose, StoryTie } from './repo/story-surge.ts';
 export type { CandleDeltaWrite, ChartCoinWrite, ChartWrite, LaunchOpenWrite } from './repo/coin-chart.ts';
 export { PgSmartWalletRepo } from './repo/smart-wallets.ts';
 export type { SmartWalletRules, SmartWalletRun } from './repo/smart-wallets.ts';

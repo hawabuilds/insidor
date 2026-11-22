@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { SILENT } from './log.ts';
 import { CALLS_SQL, CALL_PRICES_SQL, KEPT_BOARD_SQL, SAVE_BOARD_SQL, board, callsFrom, createCalls, due, keptFrom, measure, type Call, type CallRow } from './calls.ts';
 import type { Row } from './queries.ts';
+import { SCAM_AMONG_SQL } from './scam-coins.ts';
 import { handle } from './routes.ts';
 
 const NOW = 1_800_000_000_000;
@@ -236,4 +237,30 @@ test('a saved board with a malformed entry keeps the rest', () => {
   const good = { row: { ...row(call(), 2) }, at: NOW, notifiedAt: NOW };
   assert.equal(keptFrom([good, { row: { address: 'x' }, at: 1, notifiedAt: 1 }, null, 'x']).length, 1);
   assert.deepEqual(keptFrom(null), []);
+});
+
+test('★ a scam coin is never a call: the list leaves it out, and so does a restart\'s saved board (scam-coins.ts)', async () => {
+  assert.match(CALLS_SQL, /not exists \(select 1 from public\.scam_coin sc where sc\.address = x\.address\)/);
+  const listed = () => [{ address: 'Coin1pump', notified: NOW - DAY, notified_cap: 5_000, minted: NOW - DAY - MIN, ticker: 'COIN', image_url: null }];
+  const first = fakeDb(listed, hist({ hist_after_peak: 0.00005, hist_after_traded: 40_000 }));
+  await createCalls({ db: first.db, log: SILENT, now: () => NOW, origins: ['live_stream'] }).passNow();
+  const second = fakeDb(() => [], hist(), first.saved());
+  /* The list itself cannot be read this time, so what is served is the saved board alone. */
+  const db = (scam: readonly Row[]) => ({
+    query: async (sql: string, params?: readonly unknown[]) => {
+      if (sql === SCAM_AMONG_SQL) return scam;
+      if (sql === CALLS_SQL) throw new Error('down');
+      return second.db.query(sql, params);
+    },
+  });
+  const served = async (scam: readonly Row[]) => {
+    const calls = createCalls({ db: db(scam), log: SILENT, now: () => NOW, origins: ['live_stream'] });
+    calls.read('week');
+    await new Promise((r) => setTimeout(r, 0));
+    return calls.read('week');
+  };
+  const clean = await served([]);
+  assert.equal(clean.state === 'ready' ? clean.rows.length : -1, 1, 'unmarked, the saved board answers');
+  const marked = await served([{ address: 'Coin1pump' }]);
+  assert.equal(marked.state, 'counting', 'marked, its only call is left off the saved board');
 });

@@ -66,6 +66,7 @@
  * whole coins put its cap a million times too low.
  */
 
+import { notAdult } from './adult-posts.ts';
 import { pictureFiles } from './post-pics.ts';
 import type { Db, Row } from './queries.ts';
 import type { Logger } from './log.ts';
@@ -119,7 +120,7 @@ select f.item_id, (extract(epoch from i.posted_at) * 1000)::bigint as posted_ms,
   from public.feed_post f
   join public.item i on i.item_id = f.item_id
   left join public.author a on a.author_key = i.author_key
- where f.payload #>> '{coins,kind}' = 'matched' and f.payload #>> '{coins,coin,address}' = $1
+ where f.payload #>> '{coins,kind}' = 'matched' and f.payload #>> '{coins,coin,address}' = $1 and ${notAdult('f.item_id')}
  order by (coalesce(f.payload ->> 'thumbUrl', '') = '') asc, i.posted_at asc nulls last, f.item_id asc
  limit 1`;
 

@@ -12,11 +12,19 @@
  * inside the card (it never opens the sheet). "Translated from …" sits under the words because it
  * is about the words, and the list's own line (today's gain, Trending's speed) under that.
  *
- * ★ THE MEDIA IS ONE FIXED HEIGHT ON EVERY CARD (row.module.css `.media`), so the feed scrolls with
- * an even rhythm. An X video or GIF plays in it, muted, while it is on screen (FeedVideo.tsx, the
- * server's `video`); a TikTok video shows its cover with a play icon and plays in the sheet, where
- * TikTok's player is. The narrative tag sits on the media's bottom left; a card with no media shows
- * it under the words. A post with no picture, or one that will not load, has no media box at all.
+ * ★ THE MEDIA SHOWS WHOLE, LAID OUT THE WAY X LAYS IT OUT (the owner, 2026-11-22: "the videos and
+ * images are cropped on the feed and I would need to open the image or video to see it in full
+ * size", then "I want it the same way X does it"; until then every box was one fixed height and the
+ * media was cut to fill it). One picture or video is a box of its own shape: the card's width for a
+ * wide or square one, and for a tall one a box no taller than 510px, narrower at the left rather
+ * than wide and cut. A post's several pictures are a row swiped sideways, each whole
+ * (MediaStrip.tsx, the server's `gallery`). The rules and numbers are X's own
+ * (shared/media-box.ts). The box has its shape before the picture loads, from the size the server
+ * sends (`thumbSize`), so the cards under it do not jump. An X video or GIF plays in it, muted,
+ * while it is on screen (FeedVideo.tsx, the server's `video`); a TikTok video shows its cover with
+ * a play icon and plays in TikTok's own player in the box. The narrative tag sits on the media's
+ * bottom left, or under it where the media is a row or too small to carry it; a card with no media
+ * shows it under the words. A post with no picture, or one that will not load, has no media box.
  *
  * A post written in another language shows its English, with "Translated from <language>" and
  * "Show original" under it (shared/ui/Translated.tsx); a tap there swaps the words and never opens
@@ -82,8 +90,9 @@
  * as well, and a card that opens anything but the post sheet sends the person out of the flow.
  */
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { RisingPost } from '../api/index.ts';
+import type { PictureSize } from '../api/wire/rising.ts';
 import type { Measured } from '../format/measure.ts';
 import { quotePictureLeads, sharedByLabel, type PostInStory } from '../api/wire/rising.ts';
 import { storyWords } from '../story-words.ts';
@@ -96,8 +105,11 @@ import { formatCount } from '../format/number.ts';
 import { tickerText } from '../format/ticker.ts';
 import { deletedLine, platformOf } from '../platform.ts';
 import { postPicSources } from '../post-pic.ts';
+import { CARD_BOX, SQUARE, UPRIGHT, carriesLabel, mediaBox, sameShape, settledSize, type BoxLimits } from '../media-box.ts';
+import { loadedSize, noteLoadedSize } from '../loaded-sizes.ts';
 import { CoinLogo } from './CoinLogo.tsx';
 import { FeedVideo } from './FeedVideo.tsx';
+import { MediaStrip } from './MediaStrip.tsx';
 import { TikTokPlayer } from '../../features/post-sheet/TikTokPlayer.tsx';
 import { Viewer, type Full } from '../../features/post-sheet/PostMedia.tsx';
 import { tiktokVideoId } from '../../features/post-sheet/tiktok-player.ts';
@@ -127,9 +139,6 @@ export interface PostHandlers {
   /** Opens the narrative the post is part of. Absent (as on that narrative's own page): no tag. */
   readonly openStory?: (storyId: string) => void;
 }
-
-/** The media box's height on every card, in px (row.module.css `.media`). */
-const MEDIA_HEIGHT = 168;
 
 /** The coin a card's Buy is for. */
 export type BuyCoin = Extract<CardAction, { readonly kind: 'buy' }>['coin'];
@@ -199,8 +208,16 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
       ) : null}
       {post.deletedAt !== undefined ? <span className={styles['gone']}>{deletedLine(post.sourceLabel)}</span> : null}
 
-      {/* The picture or video at full width, the narrative tag on it; with no media, the tag alone. */}
-      <CardMedia post={post} tag={tag} />
+      {/* The post's several pictures as X's sideways row, the narrative tag under it; else its one picture or
+          video in a box of its own shape, the tag on it; with no media, the tag alone. */}
+      {post.gallery !== undefined ? (
+        <>
+          <MediaStrip post={post} gallery={post.gallery} />
+          {tag}
+        </>
+      ) : (
+        <CardMedia post={post} tag={tag} />
+      )}
 
       {/* The post this one quotes, inside the card (QuoteInset.tsx); its picture only when it is not already the card's. */}
       {post.quote !== undefined ? <QuoteInset quote={post.quote} showPicture={!quotePictureLeads(post)} now={now} /> : null}
@@ -282,19 +299,28 @@ function PostWords({ text }: { text: string }) {
 }
 
 /**
- * The card's picture or video at full width, one height on every card. Our stored copy at the
- * sheet's size first (post-pic.ts), then the link as it came. An X video or GIF plays in the box
- * (FeedVideo.tsx); a video that fails shows its still, and a still that will not load takes the box
- * away, leaving the narrative tag alone under the words.
+ * The card's picture or video, whole, in a box of its own shape, X's way (shared/media-box.ts
+ * holds the rule): the column's full width for a wide or square one, and for a tall one a box no
+ * taller than X's 510px, narrower rather than cut. Our stored copy at the sheet's size first
+ * (post-pic.ts), then the link as it came. An X video or GIF plays in the box (FeedVideo.tsx); a
+ * video that fails shows its still, and a still that will not load takes the box away, leaving the
+ * narrative tag alone under the words.
+ *
+ * ★ THE BOX HAS ITS SHAPE BEFORE THE PICTURE LOADS, from the size the server sent (`thumbSize`), so
+ * nothing under it moves when the picture arrives. With no size sent it holds a stand-in shape,
+ * the picture fitted inside whole, and takes the picture's own shape once it has loaded
+ * (shared/loaded-sizes.ts keeps it for the visit, so a card drawn again opens at the right shape).
  */
 /** What a media box needs of a post: a For You card's post, or one post of a narrative's row (Story.rowPosts). */
-export type MediaPost = Pick<RisingPost, 'id' | 'sourceLabel' | 'thumbUrl' | 'thumbFile' | 'thumbIsVideo' | 'video'>;
+export type MediaPost = Pick<RisingPost, 'id' | 'sourceLabel' | 'thumbUrl' | 'thumbFile' | 'thumbIsVideo' | 'video' | 'thumbSize'>;
 
 /**
- * `height`: the box's height (the card's MEDIA_HEIGHT by default). `badge`: something laid on the
- * box's bottom left, under nothing else (the narrative row's views); `tag` sits there on a card.
+ * `limits`: how tall and wide the box may get (a card's by default; a narrative row's slide passes
+ * its own, media-box.ts). `badge`: something laid on the box's bottom left, under nothing else (the
+ * narrative row's views); `tag` sits there on a card. Either goes under the box instead when the
+ * box is too thin or too short to carry it (a panorama, a long strip), so it is never cut.
  */
-export function CardMedia({ post, tag = null, badge = null, height = MEDIA_HEIGHT }: { post: MediaPost; tag?: ReactNode; badge?: ReactNode; height?: number }) {
+export function CardMedia({ post, tag = null, badge = null, limits = CARD_BOX }: { post: MediaPost; tag?: ReactNode; badge?: ReactNode; limits?: BoxLimits }) {
   const sources = postPicSources(post.thumbFile, post.thumbUrl === null ? [] : [post.thumbUrl], POST_PIC_BASE, 'sheet');
   const { src, tryKey, fail } = usePictureTries(sources);
   const [videoFailed, setVideoFailed] = useState(false);
@@ -305,12 +331,28 @@ export function CardMedia({ post, tag = null, badge = null, height = MEDIA_HEIGH
      with sound and controls from the second it was at, a GIF looping. A TikTok video plays in
      TikTok's player in the box instead, whose own full-screen button is the way to full screen. */
   const [full, setFull] = useState<Full | null>(null);
+  /* The size the picture itself reported when it loaded, in this visit (shared/loaded-sizes.ts). */
+  const [loaded, setLoaded] = useState<PictureSize | null>(() => loadedSize(post.id));
+  /* The playing video's own shape, once its file has said it. */
+  const [videoShape, setVideoShape] = useState<number | null>(null);
   const video = post.video !== undefined && !videoFailed ? post.video : null;
   if (src === null && video === null) return tag;
+  /* A video we hold only the cover of is upright until its cover says otherwise; any other picture of unknown size, square. */
+  const box = mediaBox(settledSize(post.thumbSize, loaded), limits, post.thumbIsVideo && post.video === undefined ? UPRIGHT : SQUARE);
+  const onBox = carriesLabel(box);
+  /* The playing file can be another shape than the still (a post of several, from a server that
+     sends no gallery; a box at a stand-in shape): fitted inside, never cut. */
+  const videoWhole = !box.exact || (videoShape !== null && !sameShape(videoShape, box.ratio));
+  const noteSize = (width: number, height: number) => {
+    const size = noteLoadedSize(post.id, width, height);
+    if (size !== null) setLoaded(size);
+  };
   const tap = () => {
     if (tiktok !== null) setTiktokOn(true);
     else if (src !== null) setFull({ kind: 'picture' });
   };
+  /* The box's shape (read by row.module.css `.media`) and the widest it may be; it is the column's width where that is less. */
+  const shape = { '--media-ratio': String(box.ratio), maxWidth: `${box.maxWidthPx}px` } as CSSProperties;
   /* The viewer sits beside the box, not in it: a portal's taps still reach its React parents, and
      inside the box its X would reach `tap` and open it again. */
   return (
@@ -321,21 +363,34 @@ export function CardMedia({ post, tag = null, badge = null, height = MEDIA_HEIGH
         <Viewer media={{ playUrl: video?.playUrl ?? null, posterUrl: src ?? '' }} full={full} onClose={() => setFull(null)} />
       </span>
     ) : null}
-    <div className={styles['media']} style={{ height }} onClick={tiktokOn ? undefined : (e) => { e.stopPropagation(); tap(); }}>
-      {src !== null ? <img key={tryKey} className={styles['mediaImg']} src={src} alt="" loading="lazy" decoding="async" onError={() => fail(src)} /> : null}
+    <div className={styles['media']} style={shape} onClick={tiktokOn ? undefined : (e) => { e.stopPropagation(); tap(); }}>
+      {src !== null ? (
+        <img
+          key={tryKey}
+          className={box.exact ? styles['mediaImg'] : styles['mediaImgWhole']}
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onLoad={(e) => noteSize(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
+          onError={() => fail(src)}
+        />
+      ) : null}
       {video !== null ? (
         <FeedVideo
           src={video.playUrl}
           poster={src}
           silent={video.loops}
           hold={full !== null}
+          whole={videoWhole}
+          onShape={setVideoShape}
           onOpen={(at) => setFull({ kind: 'video', at, muted: video.loops, loop: video.loops })}
           onFail={() => setVideoFailed(true)}
         />
       ) : null}
       {tiktok !== null && tiktokOn && src !== null ? (
         <div className={styles['mediaFill']}>
-          <TikTokPlayer id={tiktok} posterUrl={src} height={height} onFail={() => setTiktokOn(false)} />
+          <TikTokPlayer id={tiktok} posterUrl={src} height="100%" onFail={() => setTiktokOn(false)} />
         </div>
       ) : null}
       {video === null && post.thumbIsVideo && !tiktokOn ? (
@@ -349,9 +404,11 @@ export function CardMedia({ post, tag = null, badge = null, height = MEDIA_HEIGH
           </span>
         )
       ) : null}
-      {tag !== null ? <div className={styles['mediaTag']}>{tag}</div> : null}
-      {badge !== null ? <div className={styles['mediaBadge']}>{badge}</div> : null}
+      {tag !== null && onBox ? <div className={styles['mediaTag']}>{tag}</div> : null}
+      {badge !== null && onBox ? <div className={styles['mediaBadge']}>{badge}</div> : null}
     </div>
+    {!onBox ? tag : null}
+    {!onBox && badge !== null ? <div className={styles['mediaBadgeUnder']}>{badge}</div> : null}
     </>
   );
 }

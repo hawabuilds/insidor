@@ -92,3 +92,13 @@ test('the story coin answers the same with only the pairs at the lowest bar or o
   }
   assert.ok(matched > 20, `only ${matched} posts matched: the case tests nothing`);
 });
+
+test('★ a scam coin is wrong for every post: off its lists and its narrative\'s link; the owner\'s own coin for a post still stands (scam-coins.ts)', () => {
+  const calls = foldCoinCalls([call('x:own', 'right', 'SCAM', 1)]);
+  const checks = coinChecks(['x:p', 'x:own'], calls, new Map(), new Set(['SCAM']));
+  const check = checks.get('x:p') ?? null;
+  assert.equal(check?.wrong.has('SCAM'), true);
+  assert.equal(withoutWrong({ kind: 'one', coin: coin('SCAM') }, check), undefined);
+  assert.deepEqual(lookupWithoutWrong({ coins: ['SCAM', 'B'], more: false }, check ?? undefined), { coins: ['B'], more: false });
+  assert.equal(checks.get('x:own')?.wrong.has('SCAM') ?? false, false, 'the owner\'s explicit call is truth over the mark');
+});

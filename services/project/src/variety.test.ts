@@ -7,7 +7,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { topicName, topicsOf, withVariety, type TopicFacts, type VarietyCard } from './variety.ts';
+import { mentionLinks, topicName, topicsOf, withVariety, type TopicFacts, type VarietyCard } from './variety.ts';
 
 test('names normalise: GTA6, GTA VI, gta-6 and GTAVI are one topic; other names stay apart', () => {
   for (const n of ['GTA6', 'GTA VI', 'gta-6', 'GTAVI', 'Gta 6']) assert.equal(topicName(n), 'GTA6', n);
@@ -116,4 +116,98 @@ test('★ topics join by story, by normalised name, or by alike meaning, transit
   assert.notEqual(t('inStory'), t('trailer'));
   assert.notEqual(t('car'), t('trailer'));
   assert.notEqual(t('nameless'), t('car'));
+});
+
+const MENTIONS = { minNamed: 2, minLength: 4, maxWords: 3 };
+
+test('★ a post named for its joke joins the topic its words name (GTA VI launch weekend, 2026-11-22)', () => {
+  /* Real cards from that frame: two named GTA6, the rest named for their joke, words saying the game. */
+  const facts = new Map<string, TopicFacts>([
+    ['ratings', { storyId: null, name: 'GTA6', words: "Player ratings for 'Grand Theft Auto 6' on consoles GTA VI" }],
+    ['parkour', { storyId: null, name: 'GTA6', words: 'Parkour finally works. GTA 5 (2013) vs GTA 6 (2026) Parkour' }],
+    ['dog', { storyId: null, name: 'POLICE DOG', words: 'Un perro policía fue descubierto en GTA VI. Police Dog' }],
+    ['npc', { storyId: null, name: 'SIMULATION', words: "GTA 6'da bir NPC, aslında bir video oyununun içinde It's A Simulation" }],
+    ['lucia', { storyId: null, name: 'LUCIA', words: 'GTA 6da Jason’ın sevgilisi Lucia GTA 6 Lucia' }],
+    ['tag', { storyId: null, name: 'MAP', words: 'نسخة الطباعة للخريطة #GTA6 GTA 6 Map' }],
+    ['tiger', { storyId: null, name: 'TIGER', words: 'If tigers are so dangerous, explain this Tiger' }],
+    ['bigfoot1', { storyId: null, name: 'BIGFOOT', words: 'Trump administration releases files on Bigfoot' }],
+  ]);
+  const ids = [...facts.keys()];
+  const topics = topicsOf(ids, facts, [], mentionLinks(ids, facts, MENTIONS));
+  const game = topics.get('ratings');
+  for (const id of ['parkour', 'dog', 'npc', 'lucia', 'tag']) assert.equal(topics.get(id), game, id);
+  assert.notEqual(topics.get('tiger'), game);
+  assert.notEqual(topics.get('bigfoot1'), game);
+});
+
+test('a name only one post carries is no topic; a short name joins nothing', () => {
+  const facts = new Map<string, TopicFacts>([
+    ['zelda', { storyId: null, name: 'LINK', words: 'Link from Zelda congratulates the game' }],
+    ['bio', { storyId: null, name: 'CAT', words: 'link in bio' }],
+    ['ai1', { storyId: null, name: 'AI', words: 'AI news' }],
+    ['ai2', { storyId: null, name: 'AI', words: 'AI again' }],
+    ['ai3', { storyId: null, name: 'ROBOT', words: 'an AI robot' }],
+  ]);
+  assert.deepEqual(mentionLinks([...facts.keys()], facts, MENTIONS), []);
+});
+
+test('a post naming two big topics joins only the most-named one, so it never fuses them', () => {
+  const facts = new Map<string, TopicFacts>([
+    ['g1', { storyId: null, name: 'GTA6', words: '' }],
+    ['g2', { storyId: null, name: 'GTA6', words: '' }],
+    ['g3', { storyId: null, name: 'GTA6', words: '' }],
+    ['b1', { storyId: null, name: 'BIGFOOT', words: '' }],
+    ['b2', { storyId: null, name: 'BIGFOOT', words: '' }],
+    ['both', { storyId: null, name: 'TRUMP', words: 'Bigfoot plays GTA 6' }],
+  ]);
+  const ids = [...facts.keys()];
+  const topics = topicsOf(ids, facts, [], mentionLinks(ids, facts, MENTIONS));
+  assert.equal(topics.get('both'), topics.get('g1'));
+  assert.notEqual(topics.get('b1'), topics.get('g1'));
+});
+
+test('★ a meme of its own stays its own: two posts named SIMULATION that say "GTA 6" keep their own share; a lone joke folds into GTA', () => {
+  const facts = new Map<string, TopicFacts>([
+    ['g1', { storyId: null, name: 'GTA6', words: '' }],
+    ['g2', { storyId: null, name: 'GTA6', words: '' }],
+    ['g3', { storyId: null, name: 'GTA6', words: '' }],
+    ['npcTr', { storyId: null, name: 'SIMULATION', words: "GTA 6'da bir NPC" }],
+    ['npcEs', { storyId: null, name: 'SIMULATION', words: 'En GTA VI, hay un NPC consciente' }],
+    ['dog', { storyId: null, name: 'POLICE DOG', words: 'Un perro policía en GTA VI' }],
+    ['story', { storyId: 'nar-lucia', name: 'LUCIATERMINATOR', words: 'Lucia in GTA 6' }],
+    ['story2', { storyId: 'nar-lucia', name: 'LUCIA', words: '' }],
+  ]);
+  const ids = [...facts.keys()];
+  const topics = topicsOf(ids, facts, [], mentionLinks(ids, facts, MENTIONS));
+  assert.equal(topics.get('npcTr'), topics.get('npcEs'));
+  assert.notEqual(topics.get('npcTr'), topics.get('g1'));
+  assert.equal(topics.get('dog'), topics.get('g1'));
+  assert.equal(topics.get('story'), topics.get('story2'), 'the narrative decides');
+  assert.notEqual(topics.get('story'), topics.get('g1'));
+});
+
+test('the same picture keeps a template together even when one repost says the bigger name', () => {
+  const facts = new Map<string, TopicFacts>([
+    ['g1', { storyId: null, name: 'GTA6', words: '' }],
+    ['g2', { storyId: null, name: 'GTA6', words: '' }],
+    ['catEs', { storyId: null, name: 'CHEGO', words: 'Soy estudiante de derecho' }],
+    ['catFr', { storyId: null, name: 'CATTIE', words: 'Je suis étudiant, je joue à GTA 6' }],
+  ]);
+  const ids = [...facts.keys()];
+  const topics = topicsOf(ids, facts, [['catEs', 'catFr']], mentionLinks(ids, facts, MENTIONS));
+  assert.equal(topics.get('catFr'), topics.get('catEs'));
+  assert.notEqual(topics.get('catFr'), topics.get('g1'));
+});
+
+test('a post whose own name is the bigger topic stays in it when it also mentions a smaller one', () => {
+  const facts = new Map<string, TopicFacts>([
+    ['g1', { storyId: null, name: 'GTA6', words: '' }],
+    ['g2', { storyId: null, name: 'GTA6', words: '' }],
+    ['g3', { storyId: null, name: 'GTA6', words: 'Bigfoot found in the game' }],
+    ['b1', { storyId: null, name: 'BIGFOOT', words: '' }],
+    ['b2', { storyId: null, name: 'BIGFOOT', words: '' }],
+  ]);
+  const ids = [...facts.keys()];
+  const topics = topicsOf(ids, facts, [], mentionLinks(ids, facts, MENTIONS));
+  assert.equal(topics.get('g3'), topics.get('g1'));
 });

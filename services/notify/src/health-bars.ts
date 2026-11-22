@@ -51,7 +51,7 @@ export const judgingBroken = (judged: number): boolean => judged < JUDGED_MIN;
  * above stayed green because each watches whether a step runs. These watch what two steps PRODUCE —
  * name guesses and coin-to-post ties — over the last `FLOW_WINDOW_HOURS`, against the same hours one
  * and two days before (0155 internal.flow_counts). The larger of the two is the usual, so one bad
- * day does not become the new normal. Coin-to-post ties are judged so; name guesses are judged per
+ * day does not become the new normal. Posts given a coin are judged so (ties until 19 Nov, 0180); name guesses are judged per
  * post For You took (`namesFallen` below).
  */
 export const FLOW_WINDOW_HOURS = 3;

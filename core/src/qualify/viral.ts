@@ -38,7 +38,7 @@
 import type { Policy } from '@insidor/contracts/policy.ts';
 
 import { MS_PER_MINUTE } from '../math.ts';
-import { heldKind } from './kinds.ts';
+import { heldKind, isAlwaysHeld } from './kinds.ts';
 import type { ReachLevel } from './reach-bar.ts';
 
 /** The viral-moment answer and the kind answer stored for one post (internal.viral_moment). */
@@ -64,7 +64,8 @@ export function viralEligible(firstCoinable: boolean | null, kindLabel: string |
   const v = p.judge.viral;
   if (!v.on || firstCoinable === null) return false;
   const held = heldKind(kindLabel, p.judge.heldKinds);
-  if (held !== null) return v.liftsKinds.includes(held);
+  /* ADULT is never lifted, however huge and fast (kinds.ts): a policy edit cannot list it into this. */
+  if (held !== null) return !isAlwaysHeld(held) && v.liftsKinds.includes(held);
   return !firstCoinable;
 }
 

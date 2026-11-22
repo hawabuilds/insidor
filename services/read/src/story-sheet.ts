@@ -20,14 +20,20 @@
  * more than that; the page asks for the rest by id (`?posts=`, `buildStoryPosts`), a screenful at a
  * time, at most MEMBERS_MAX ids a call. A story never makes one statement unbounded.
  *
+ * ★ A SCAM COIN IS NOT AMONG ITS COINS (the owner, 2026-11-18; scam-coins.ts), and coins-made.ts
+ * leaves it out of the "See N coins" count by the same rule, so the button and the list agree.
+ *
  * What breaks if changed carelessly: dropping a post with no readings from `members` would make the
  * phone's total look complete when it is not; it must stay, with its empty readings.
  */
 
+import { notAdult } from './adult-posts.ts';
 import type { Db, Row } from './queries.ts';
 import { withCardVideos } from './card-video.ts';
 import { withPictureFiles } from './post-pics.ts';
+import { withCardMedia } from './card-media.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
+import { scamAmong } from './scam-coins.ts';
 import { translationsOf, withTranslations } from './translations.ts';
 
 /** The most posts one narrative's sheet carries. */
@@ -53,6 +59,7 @@ select e.value ->> 'evidenceId' as item_id,
   from public.story_view v
   cross join lateral jsonb_array_elements(coalesce(v.payload -> 'evidence', '[]'::jsonb)) with ordinality as e(value, ord)
  where v.story_id = $1
+   and ${notAdult("e.value ->> 'evidenceId'")}
  order by e.ord
  limit $2`;
 
@@ -143,17 +150,22 @@ async function membersOut(db: Db, rows: readonly Row[]) {
      and our copy of its picture (post-pics.ts): the two reads sent at once, then put together. */
   const posts = rows.map((r) => r['post'] ?? null).filter((p) => p !== null);
   const ids = rows.flatMap((r) => str(r['item_id']) ?? []);
-  /* And the video each card can play in place (card-video.ts), as For You's cards carry it: the
-     narrative screen draws these cards, and its videos play as For You's do. */
-  const [translated, pictured, faces, english, videos] = await Promise.all([withTranslations(db, posts), withPictureFiles(db, posts), quoteFaces(db, posts), translationsOf(db, ids), withCardVideos(db, posts)]);
+  /* And the video each card can play in place (card-video.ts), the size of its picture and every
+     picture of a post that holds several (card-media.ts), as For You's cards carry them: the
+     narrative screen draws these cards, its videos play as For You's do, and its pictures show
+     whole as For You's do. */
+  const [translated, pictured, faces, english, videos, media] = await Promise.all([withTranslations(db, posts), withPictureFiles(db, posts), quoteFaces(db, posts), translationsOf(db, ids), withCardVideos(db, posts), withCardMedia(db, posts)]);
   const cards = translated.map((p, i) => {
     const file = rec(pictured[i])['thumbFile'];
     const quote = rec(pictured[i])['quote'];
     const video = videos[i] === posts[i] ? undefined : rec(videos[i])['video'];
+    const thumbSize = media[i] === posts[i] ? undefined : rec(media[i])['thumbSize'];
+    const gallery = media[i] === posts[i] ? undefined : rec(media[i])['gallery'];
     /* The quoted post with our copy of its picture (post-pics.ts) and its account's face (quote-faces.ts). */
     const withQuote = quote === undefined ? p : { ...rec(p), quote };
     const withVideo = video === undefined ? withQuote : { ...rec(withQuote), video };
-    return withQuoteFace(typeof file === 'string' ? { ...rec(withVideo), thumbFile: file } : withVideo, faces);
+    const withMedia = thumbSize === undefined && gallery === undefined ? withVideo : { ...rec(withVideo), ...(thumbSize === undefined ? {} : { thumbSize }), ...(gallery === undefined ? {} : { gallery }) };
+    return withQuoteFace(typeof file === 'string' ? { ...rec(withMedia), thumbFile: file } : withMedia, faces);
   });
   const byId = new Map(cards.map((p) => [str(rec(p)['id']) ?? '', p] as const));
   return rows.flatMap((r) => {
@@ -210,7 +222,10 @@ export async function buildStorySheet(storyId: string, deps: { readonly db: Db; 
     const c = rec(rec(m.post)['coins']);
     return c['kind'] === 'matched' || c['kind'] === 'one' ? (str(rec(c['coin'])['address']) ?? []) : [];
   });
-  const addresses = [...new Set([...link.addresses, ...listed, ...fromPosts])].slice(0, STORY_COINS_MAX);
+  /* A scam coin is listed nowhere (scam-coins.ts): dropped before the bound, as coins-made.ts counts. */
+  const every = [...new Set([...link.addresses, ...listed, ...fromPosts])];
+  const scam = await scamAmong(deps.db, every);
+  const addresses = every.filter((a) => !scam.has(a)).slice(0, STORY_COINS_MAX);
   const { coins, marketDown } = await deps.coinsFor(addresses, link.proven, link.coin);
   /* The narrative's own coin first, then the rest by market cap as the post sheet orders them. */
   const ordered = [...coins.filter((c) => c.proven), ...coins.filter((c) => !c.proven)];

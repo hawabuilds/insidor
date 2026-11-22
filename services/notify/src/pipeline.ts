@@ -45,7 +45,7 @@ import type { AlertKind } from '@insidor/core';
 import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
 
 import { coinFacts, type Quotes } from './coin-facts.ts';
-import { coinGate, coinGateFacts, type CoinGateFacts } from './coin-gate.ts';
+import { coinGate, coinGateFacts, scamCoins, type CoinGateFacts } from './coin-gate.ts';
 import { queue, type Db } from './deliver.ts';
 import { seenKeys } from './seen.ts';
 import { checkFirstCoins } from './first-coin.ts';
@@ -408,7 +408,9 @@ export async function checkPipeline(db: Db, ports: PipelinePorts = {}): Promise<
 
   const c = await seenSet(db, 'story-coin');
   c.keys.delete(SEEDED);
-  const events = coinEvents(board, c.keys);
+  /* A scam coin is never announced (coin-gate.ts): a narrative's scam coin is as if it were not on the page. */
+  const boardScam = await scamCoins(db, board.flatMap((s) => s.coins.map((x) => x.address)));
+  const events = coinEvents(boardScam.size === 0 ? board : board.map((s) => ({ ...s, coins: s.coins.filter((x) => !boardScam.has(x.address)) })), c.keys);
   if (c.seeded) queued += await send(db, events.proposed, [], first.told);
   await markSeen(db, 'story-coin', [SEEDED, ...events.keys]);
 
@@ -420,7 +422,9 @@ export async function checkPipeline(db: Db, ports: PipelinePorts = {}): Promise<
   const seededDue = fyp.events.filter((e) => (e.kind === 'fyp_coin' ? fc.seeded : e.kind === 'fyp_proven' ? fp.seeded : fs.seeded));
   /* ★ A coin found is said only for a launchpad coin launched after we had the post (coin-gate.ts); the post is spent either way. */
   const gate = await coinGateFacts(db, seededDue.filter((e) => e.kind === 'fyp_coin'));
-  const due = seededDue.filter((e) => e.kind !== 'fyp_coin' || fypCoinPasses(e, gate));
+  /* And no push of any of the three ever names a scam coin (coin-gate.ts `scam`). */
+  const fypScam = await scamCoins(db, seededDue.map((e) => e.address));
+  const due = seededDue.filter((e) => !fypScam.has(e.address) && (e.kind !== 'fyp_coin' || fypCoinPasses(e, gate)));
   queued += await send(db, await fypCoinProposals(db, rising, due, ports), ports.ownerWallets ?? []);
   await markSeen(db, 'fyp-coin', [SEEDED, ...fyp.coinKeys]);
   await markSeen(db, 'fyp-proven', [SEEDED, ...fyp.provenKeys]);

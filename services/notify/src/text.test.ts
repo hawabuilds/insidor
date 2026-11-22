@@ -189,6 +189,14 @@ test('names down is said per post For You took; an older alert with counts only 
   );
 });
 
+test('matching down is said as posts given a coin; an older alert without the unit reads as coin matches', () => {
+  assert.deepEqual(alertText('outage', { what: 'matching', state: 'down', recent: 94, usual: 208, windowHours: 3, unit: 'posts' }), {
+    title: 'Coins are not being matched to posts',
+    body: '94 posts given a coin in the last 3 hours, against 208 in the same hours the day before. Fewer coins reach posts, and alerts come later.',
+  });
+  assert.match(alertText('outage', { what: 'matching', state: 'down', recent: 5494, usual: 13719, windowHours: 3 }).body, /^5494 coin matches in the last 3 hours/);
+});
+
 test("a language's finds down, or every language's, said as counts against the day before; back says when it fell", () => {
   assert.deepEqual(alertText('outage', { what: 'lang', state: 'down', source: 'X', lang: 'en', language: 'English', finds: 310, baselineFinds: 1034, windowHours: 3, sinceAt: '2026-10-17T00:50:00.000Z' }), {
     title: 'X English finds down 70%',
@@ -308,4 +316,20 @@ test('the nightly launch summary: counts, rates with their bases, "too few yet" 
   assert.match(t.body, /Rug within an hour: 31\.2% of 407\./);
   assert.match(t.body, /86%, too few yet with a \$13k early line \(12 pushes\)/);
   assert.match(t.body, /Nothing changed; yours to decide\./);
+});
+
+test('★ the story surge and its PvP, as the owner reads them ($FIONA, 19 Nov)', () => {
+  const surge = alertText('outage', {
+    what: 'story-surge', story: 'FIONA', address: 'B34nX', ticker: 'FIONA', name: 'Fiona the Hippo', capUsd: 44_151, baselineUsd: 4_791, buys: 409,
+    minuteAt: '2026-11-19T20:53:00.000Z', launchedAt: '2026-11-17T18:58:06.000Z', posts: 7,
+    rivals: [{ address: 'B7nc', ticker: 'Fiona', name: 'Hippowifhat', capUsd: 266_485 }],
+  });
+  assert.deepEqual(surge, {
+    title: '$FIONA is surging: $44.2K',
+    body: 'Fiona the Hippo went from $4.8K to $44.2K in one minute on 409 buys. 2 days old, on 7 posts about FIONA. PvP: $Fiona (Hippowifhat) $266.5K also being bought.',
+  });
+  const alone = alertText('outage', { what: 'story-surge', story: 'FOOD', ticker: 'FOOD', name: 'FOOD', capUsd: 2_276_000, baselineUsd: null, buys: 1839, posts: 6, rivals: [] });
+  assert.equal(alone.body, 'FOOD went to $2.3M in one minute on 1839 buys. On 6 posts about FOOD. No other coin of the story is trading.');
+  const pvp = alertText('outage', { what: 'story-pvp', story: 'FIONA', ticker: 'FIONA', name: 'Fiona the Hippo', capUsd: 169_038, passed: { ticker: 'Fiona', name: 'Hippowifhat', capUsd: 157_974 } });
+  assert.deepEqual(pvp, { title: 'PvP on FIONA: $FIONA passed $Fiona', body: '$FIONA (Fiona the Hippo) $169K is now worth more than $Fiona (Hippowifhat) $158K.' });
 });
