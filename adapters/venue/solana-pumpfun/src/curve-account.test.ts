@@ -1,13 +1,14 @@
 /**
  * The curve account, decoded from bytes laid out as the chain holds them (a live curve's values,
  * recorded 2026-10-12): believed only when the launchpad's program owns it and it carries the
- * curve marker; progress measured as tokens sold.
+ * curve marker; progress measured as tokens sold; and where its price stands against where it opened,
+ * on $mog's curve as the chain held it on 2026-11-22 and $PUMP's on 2026-11-23.
  */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { INITIAL_REAL_TOKEN_UNITS, PROGRAM_ID, curveProgressOf, readCurveAccount } from './curve-account.ts';
+import { INITIAL_REAL_TOKEN_UNITS, PROGRAM_ID, curveProgressOf, curveStandingOf, readCurveAccount } from './curve-account.ts';
 
 function account(fields: { vToken: bigint; vSol: bigint; rToken: bigint; rSol: bigint; complete: boolean }): Uint8Array {
   const b = new Uint8Array(166);
@@ -27,6 +28,39 @@ test('★ a live curve: its reserves, and progress as tokens sold out of 793.1M'
   assert.equal(Math.round((curve === null ? 0 : curveProgressOf(curve)) * 1000) / 10, 21.8);
   assert.equal(curveProgressOf({ ...curve!, complete: true }), 1);
   assert.equal(curveProgressOf({ ...curve!, realTokenUnits: INITIAL_REAL_TOKEN_UNITS }), 0);
+});
+
+/* $mog 4rtPE… as read on 22 Nov 2026, 22:20 UTC: 809 SOL of virtual reserve, 0.0115 SOL of real money, 8.8M tokens sold. */
+const MOG = { vToken: 1_064_158_589_809_751n, vSol: 809_425_398_348n, rToken: 784_258_589_809_751n, rSol: 11_509_339n, complete: false };
+
+/* $PUMP HVW8R… as read on 23 Nov 2026: a sixth of its tokens for sale gone, and one lamport of real SOL in the curve. */
+const PUMP = { vToken: 934_347_296_428_390n, vSol: 556_038_463_307n, rToken: 654_447_296_428_390n, rSol: 1n, complete: false };
+
+test('★ where a curve opened and how far real money moved it: the usual curve opens at 1; $mog opened at 27 times that with 81 cents paid in', () => {
+  const round = (n: number | undefined, places = 1000) => Math.round((n ?? NaN) * places) / places;
+  /* The usual curve a fifth sold: opened at the usual price, and the 5.77 SOL paid in has its price up 42%. */
+  const live = curveStandingOf(readCurveAccount(account(LIVE), PROGRAM_ID)!);
+  assert.equal(round(live?.openedAt), 1);
+  assert.equal(round(live?.risen), 1.422);
+  /* Untouched, it has risen nothing: exactly 1, never a rounding of it. */
+  assert.deepEqual(curveStandingOf(readCurveAccount(account({ vToken: 1_073_000_000_000_000n, vSol: 30_000_000_000n, rToken: INITIAL_REAL_TOKEN_UNITS, rSol: 0n, complete: false }), PROGRAM_ID)!), { openedAt: 1, risen: 1 });
+  const mog = curveStandingOf(readCurveAccount(account(MOG), PROGRAM_ID)!);
+  assert.equal(round(mog?.openedAt), 26.759);
+  assert.equal(round(mog?.risen, 100_000), 1.00003, '0.0115 SOL against 803: three thousandths of a percent');
+});
+
+test('★ the rise is what real money made, not the tokens sold: $PUMP, a sixth of its tokens gone with nothing paid in, has risen nothing', () => {
+  const pump = curveStandingOf(readCurveAccount(account(PUMP), PROGRAM_ID)!);
+  assert.equal(Math.round((pump?.openedAt ?? 0) * 10) / 10, 16.1);
+  assert.equal(Math.round((pump?.risen ?? 0) * 1_000_000) / 1_000_000, 1, 'by tokens sold it would read 32% up');
+});
+
+test('a curve that cannot say where it stands answers null: complete, emptied, or holding more tokens than a curve starts with', () => {
+  const curve = readCurveAccount(account(LIVE), PROGRAM_ID)!;
+  assert.equal(curveStandingOf({ ...curve, complete: true }), null);
+  assert.equal(curveStandingOf({ ...curve, virtualTokenUnits: 0n }), null);
+  assert.equal(curveStandingOf({ ...curve, virtualSolLamports: 0n }), null);
+  assert.equal(curveStandingOf({ ...curve, realTokenUnits: INITIAL_REAL_TOKEN_UNITS + 1n }), null);
 });
 
 test('★ an account the launchpad does not own, or without the curve marker, is not a curve', () => {

@@ -93,6 +93,7 @@ const SCREENS = {
   ProfileScreen: later(() => import('./features/people/ProfileScreen.tsx'), (m) => m.ProfileScreen),
   ImportScreen: later(() => import('./features/portfolio/ImportScreen.tsx'), (m) => m.ImportScreen),
   WalletsScreen: later(() => import('./features/portfolio/WalletsScreen.tsx'), (m) => m.WalletsScreen),
+  PotScreen: later(() => import('./features/pot/PotScreen.tsx'), (m) => m.PotScreen),
 };
 /* Sign-up after sign-in (Username to Done): seen once per member, so its own chunk, never on For You's path. */
 const SignUpSteps = lazy(() => import('./features/onboarding/SignUpSteps.tsx').then((m) => ({ default: m.SignUpSteps })));
@@ -105,6 +106,7 @@ const Leaderboard = SCREENS.Leaderboard.Component;
 const ProfileScreen = SCREENS.ProfileScreen.Component;
 const ImportScreen = SCREENS.ImportScreen.Component;
 const WalletsScreen = SCREENS.WalletsScreen.Component;
+const PotScreen = SCREENS.PotScreen.Component;
 const NarrativePage = SCREENS.NarrativePage.Component;
 const Search = SCREENS.Search.Component;
 const SearchedToken = SCREENS.SearchedToken.Component;
@@ -268,6 +270,8 @@ function Screen({ route, create, unread, onAlertsSeen, readUnread }: ScreenProps
       return <WalletsScreen />;
     case 'import':
       return <ImportScreen />;
+    case 'pot':
+      return <PotScreen />;
     default:
       return <ComingSoonScreen which="narratives" />;
   }

@@ -105,7 +105,7 @@ import { formatCount } from '../format/number.ts';
 import { tickerText } from '../format/ticker.ts';
 import { deletedLine, platformOf } from '../platform.ts';
 import { postPicSources } from '../post-pic.ts';
-import { CARD_BOX, SQUARE, UPRIGHT, carriesLabel, mediaBox, sameShape, settledSize, type BoxLimits } from '../media-box.ts';
+import { CARD_BOX, SQUARE, UPRIGHT, carriesLabel, mediaBox, sameShape, settledSize } from '../media-box.ts';
 import { loadedSize, noteLoadedSize } from '../loaded-sizes.ts';
 import { CoinLogo } from './CoinLogo.tsx';
 import { FeedVideo } from './FeedVideo.tsx';
@@ -210,14 +210,7 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
 
       {/* The post's several pictures as X's sideways row, the narrative tag under it; else its one picture or
           video in a box of its own shape, the tag on it; with no media, the tag alone. */}
-      {post.gallery !== undefined ? (
-        <>
-          <MediaStrip post={post} gallery={post.gallery} />
-          {tag}
-        </>
-      ) : (
-        <CardMedia post={post} tag={tag} />
-      )}
+      <CardPictures post={post} tag={tag} />
 
       {/* The post this one quotes, inside the card (QuoteInset.tsx); its picture only when it is not already the card's. */}
       {post.quote !== undefined ? <QuoteInset quote={post.quote} showPicture={!quotePictureLeads(post)} now={now} /> : null}
@@ -299,6 +292,25 @@ function PostWords({ text }: { text: string }) {
 }
 
 /**
+ * ★ A POST'S MEDIA, WHEREVER A POST IS DRAWN: its several pictures as X's row swiped sideways
+ * (MediaStrip.tsx, the server's `gallery`), else its one picture or video in a box of its own shape
+ * (`CardMedia` below). One component for a For You card, a post on a narrative's screen and a post
+ * in a narrative's row on the Narratives tab (the owner, 2026-11-22: "optimize narratives too"), so
+ * a post's media is laid out the same on all three and a change to one is a change to all.
+ * `tag` lies on a single box and comes under a row; `badge` lies on a single box only, and a caller
+ * that wants it said for a row says it itself.
+ */
+export function CardPictures({ post, tag = null, badge = null }: { post: MediaPost; tag?: ReactNode; badge?: ReactNode }) {
+  if (post.gallery === undefined) return <CardMedia post={post} tag={tag} badge={badge} />;
+  return (
+    <>
+      <MediaStrip post={post} gallery={post.gallery} />
+      {tag}
+    </>
+  );
+}
+
+/**
  * The card's picture or video, whole, in a box of its own shape, X's way (shared/media-box.ts
  * holds the rule): the column's full width for a wide or square one, and for a tall one a box no
  * taller than X's 510px, narrower rather than cut. Our stored copy at the sheet's size first
@@ -312,15 +324,14 @@ function PostWords({ text }: { text: string }) {
  * (shared/loaded-sizes.ts keeps it for the visit, so a card drawn again opens at the right shape).
  */
 /** What a media box needs of a post: a For You card's post, or one post of a narrative's row (Story.rowPosts). */
-export type MediaPost = Pick<RisingPost, 'id' | 'sourceLabel' | 'thumbUrl' | 'thumbFile' | 'thumbIsVideo' | 'video' | 'thumbSize'>;
+export type MediaPost = Pick<RisingPost, 'id' | 'sourceLabel' | 'thumbUrl' | 'thumbFile' | 'thumbIsVideo' | 'video' | 'thumbSize' | 'gallery'>;
 
 /**
- * `limits`: how tall and wide the box may get (a card's by default; a narrative row's slide passes
- * its own, media-box.ts). `badge`: something laid on the box's bottom left, under nothing else (the
- * narrative row's views); `tag` sits there on a card. Either goes under the box instead when the
- * box is too thin or too short to carry it (a panorama, a long strip), so it is never cut.
+ * `badge`: something laid on the box's bottom left, under nothing else (the narrative row's views);
+ * `tag` sits there on a card. Either goes under the box instead when the box is too thin or too
+ * short to carry it (a panorama, a long strip), so it is never cut.
  */
-export function CardMedia({ post, tag = null, badge = null, limits = CARD_BOX }: { post: MediaPost; tag?: ReactNode; badge?: ReactNode; limits?: BoxLimits }) {
+function CardMedia({ post, tag = null, badge = null }: { post: MediaPost; tag?: ReactNode; badge?: ReactNode }) {
   const sources = postPicSources(post.thumbFile, post.thumbUrl === null ? [] : [post.thumbUrl], POST_PIC_BASE, 'sheet');
   const { src, tryKey, fail } = usePictureTries(sources);
   const [videoFailed, setVideoFailed] = useState(false);
@@ -338,7 +349,7 @@ export function CardMedia({ post, tag = null, badge = null, limits = CARD_BOX }:
   const video = post.video !== undefined && !videoFailed ? post.video : null;
   if (src === null && video === null) return tag;
   /* A video we hold only the cover of is upright until its cover says otherwise; any other picture of unknown size, square. */
-  const box = mediaBox(settledSize(post.thumbSize, loaded), limits, post.thumbIsVideo && post.video === undefined ? UPRIGHT : SQUARE);
+  const box = mediaBox(settledSize(post.thumbSize, loaded), CARD_BOX, post.thumbIsVideo && post.video === undefined ? UPRIGHT : SQUARE);
   const onBox = carriesLabel(box);
   /* The playing file can be another shape than the still (a post of several, from a server that
      sends no gallery; a box at a stand-in shape): fitted inside, never cut. */

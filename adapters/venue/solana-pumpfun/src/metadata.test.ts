@@ -49,3 +49,10 @@ test('the content id is found in every shape a link carries it', () => {
 test('★ a document over the size cap stops being read', async () => {
   await assert.rejects(fetchMetadata(DOCUMENT_URI, config(serving('x'.repeat(5_000)), 1_000)), /over 1000 bytes/);
 });
+
+test('a document read through a backup gateway writes its picture on `pictureGateway`, fetching the text from `gateway`', async () => {
+  const asked: string[] = [];
+  const read = await fetchMetadata(DOCUMENT_URI, { ...config(serving(JSON.stringify(DOCUMENT), asked)), pictureGateway: 'https://pictures.invalid' });
+  assert.deepEqual(asked, [`${GATEWAY}/ipfs/bafkreiexampleexampleexampleexampleexampleexampleexample`]);
+  assert.equal(read.kind === 'read' ? read.metadata.imageUri : null, 'https://pictures.invalid/ipfs/bafkreiaaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllllmm');
+});

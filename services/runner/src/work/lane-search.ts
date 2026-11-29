@@ -23,9 +23,15 @@
  * before each. A language whose page throws ends alone and the ask's end is `failed`, so its caller
  * asks the window again; the others' posts are stored and charged as usual.
  *
+ * ★ A PAGE THE SUPPLIER REFUSED FOR NOTHING IS ASKED AGAIN (work/free-refusals.ts): the same page, in
+ * its language's next turn, `FREE_REASKS` times at most and never past the deadline. It is not
+ * charged to the lane's day. The account watch asked three groups every six minutes through the
+ * supplier's failing hours of 22 Nov 2026 and was charged a quote for each refusal, with none billed.
+ *
  * What breaks if changed carelessly: storing before counting the new posts would count none of
  * them new (the store writes the credit), and the lane would never be charged for its judging.
- * A page that threw is charged its quote unless the meter refused it (then nothing went out).
+ * A page that threw is charged its quote unless the meter refused it (then nothing went out), the
+ * supplier said it charged nothing, or it refused the page for billing (vendor-kit `costNothing`).
  */
 
 import type { Author, Item, Millis } from '@insidor/contracts';
@@ -33,10 +39,11 @@ import type { Meter } from '@insidor/contracts/ports/meter.ts';
 import type { DiscoveryQuery, PlatformAdapter } from '@insidor/contracts/ports/platform.ts';
 import type { LaneCapPolicy } from '@insidor/contracts/policy.ts';
 import { laneJudgeUsd, laneMayAsk } from '@insidor/core';
-import { BudgetRefused } from '@insidor/vendor-kit';
+import { BudgetRefused, costNothing, isNotCharged } from '@insidor/vendor-kit';
 
 import { errorText, type Logger } from '../log.ts';
 import type { FoundLane } from './arrivals.ts';
+import { FREE_REASKS } from './free-refusals.ts';
 import type { CappedLane, LaneLedger } from './lane-ledger.ts';
 import { languageAsks, roundOrder } from './languages.ts';
 
@@ -89,7 +96,7 @@ export async function laneSearch(deps: LaneSearchDeps, ask: LaneAsk): Promise<La
   const day = ask.ledgerLane ?? lane;
   /* ★ ONE SEARCH PER LANGUAGE (work/languages.ts), each on its own cursor and to `maxPages` pages,
      paged round-robin under the lane's one day: every page of every language is checked first. */
-  const threads = languageAsks(ask.query).map((l) => ({ lang: l.lang, query: l.query, cursor: null as string | null, pages: 0, open: true, end: 'done' as 'done' | 'pages' | 'failed' }));
+  const threads = languageAsks(ask.query).map((l) => ({ lang: l.lang, query: l.query, cursor: null as string | null, pages: 0, open: true, end: 'done' as 'done' | 'pages' | 'failed', refusals: 0 }));
   let pages = 0;
   let returned = 0;
   let fresh = 0;
@@ -129,14 +136,23 @@ export async function laneSearch(deps: LaneSearchDeps, ask: LaneAsk): Promise<La
         page = await adapter.discover(query, { capUsd: line.capUsd, spentUsd: line.spentUsd, maxCalls: 1, deadline: Math.min(ask.deadline, now + PAGE_DEADLINE_MS) as Millis });
       } catch (e) {
         if (e instanceof BudgetRefused) return result('budget', errorText(e));
-        /* A page that threw was still billed. It ends its language only; the others are asked. */
-        usd += quote.usd;
-        await deps.ledger.add(day, now, quote.usd);
+        /* ★ NOT CHARGED, AND ASKED AGAIN: the language stays open on the same page (the header). */
+        if (isNotCharged(e) && t.refusals < FREE_REASKS) {
+          t.refusals += 1;
+          continue;
+        }
+        /* A page that threw was still billed, unless it cost nothing (the header). It ends its
+           language only; the others are asked. */
+        if (!costNothing(e)) {
+          usd += quote.usd;
+          await deps.ledger.add(day, now, quote.usd);
+        }
         error ??= `${t.lang === null ? '' : `lang ${t.lang}: `}${errorText(e)}`;
         t.open = false;
         t.end = 'failed';
         continue;
       }
+      t.refusals = 0;
       pages += 1;
       t.pages += 1;
       const items = page.value.items;

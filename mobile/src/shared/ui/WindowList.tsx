@@ -21,24 +21,36 @@
  * page is asked for well before anybody reaches the bottom. The caller ignores repeats while a
  * page is on its way.
  *
+ * ★ WHAT IT DRAWS NEVER DECIDES HOW TALL THE SCREEN IS (2026-11-25, React error #185 on every open
+ * of the owner's installed iPhone app). The screen's height comes from shared/scroller.ts, which
+ * never hands back a height that follows the column's content; and the draw-again after each draw
+ * is counted and stops (window-range.ts `settleStep`), so no reading, however wrong, can keep this
+ * list drawing until React gives up on the page. The page is read again when it comes back on
+ * screen, since a page loaded in the background is sized late and tells nobody.
+ *
  * Written here rather than taken from a library: the app has no list library, and the ones that
  * do this well bring their own scroll container, which would break pull to refresh and the live
  * list's anchoring, both of which scroll the page itself. What breaks if changed carelessly: a row
  * wrapper that lets its card's bottom margin collapse through it measures 12px short on every card
  * (hence `display: flow-root`); reading the scroll position in render instead of in the scroll
- * handler draws the wrong rows for a frame.
+ * handler draws the wrong rows for a frame; and a `setState` in the after-draw effect that is not
+ * behind `settleStep` is the 2026-11-25 crash again the next time a phone reports a wrong size.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useScreenActive } from '../screen-active.ts';
-import { onColumnScroll, scrollByY, scrollTopNow, viewHeight } from '../scroller.ts';
-import { anchorShift, rowAt, rowOffsets, rowsNear } from './window-range.ts';
+import { onColumnScroll, pageSizes, scrollByY, scrollTopNow, viewHeight, windowHeight } from '../scroller.ts';
+import { noteTap } from '../tap-log.ts';
+import { anchorShift, rowAt, rowOffsets, rowsNear, settleStep } from './window-range.ts';
 
 /** Within this many pixels of the top counts as at the top: nothing is held there. */
 const TOP_SLACK_PX = 8;
 
 const scrollTop = scrollTopNow;
+
+/** A list that gave up correcting itself is said once a visit, with the page's sizes (shared/tap-log.ts): it means a reading this file trusted was wrong. */
+let saidStopped = false;
 
 export function WindowList<T>({
   items,
@@ -71,8 +83,10 @@ export function WindowList<T>({
   const heights = useRef(new Map<string, number>());
   const [measuredAt, setMeasuredAt] = useState(0);
   /* Where the screen is relative to the list, from the last scroll or resize. */
-  const view = useRef({ top: 0, height: typeof window === 'undefined' ? 800 : window.innerHeight });
+  const view = useRef({ top: 0, height: typeof window === 'undefined' ? 800 : windowHeight() });
   const [, setViewTick] = useState(0);
+  /* How many times running the list has drawn again after its own draw (window-range.ts `settleStep`). */
+  const redrawn = useRef(0);
   const anchor = useRef<{ readonly key: string; readonly at: number } | null>(null);
 
   const keys = useMemo(() => items.map(keyOf), [items, keyOf]);
@@ -115,9 +129,12 @@ export function WindowList<T>({
     };
     const stopScroll = onColumnScroll(onScroll);
     window.addEventListener('resize', onScroll);
+    /* Back on screen: a page loaded or left in the background is given its size late, with no resize said. */
+    document.addEventListener('visibilitychange', onScroll);
     return () => {
       stopScroll();
       window.removeEventListener('resize', onScroll);
+      document.removeEventListener('visibilitychange', onScroll);
       cancelAnimationFrame(frame);
     };
   }, [overscan, readView]);
@@ -135,7 +152,14 @@ export function WindowList<T>({
     }
     readView();
     const next = rowsNear(offsets, view.current.top, view.current.height, overscan);
-    if (next.start !== start || next.end !== end) setViewTick((t) => t + 1);
+    /* Draw again only while the count allows: a reading that follows what is drawn would never settle (see the header). */
+    const step = settleStep({ start, end }, next, redrawn.current);
+    redrawn.current = step.redrawn;
+    if (step.redraw) setViewTick((t) => t + 1);
+    else if (!saidStopped && (next.start !== start || next.end !== end)) {
+      saidStopped = true;
+      noteTap('list-stopped', { ...pageSizes(), rows: keys.length, drawn: `${start}-${end}`, near: `${next.start}-${next.end}`, top: Math.round(view.current.top) });
+    }
     noteAnchor();
   });
 

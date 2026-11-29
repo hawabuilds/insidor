@@ -265,7 +265,36 @@ export interface Wallet {
   linkedWallets(): readonly string[];
   /** Open the provider's own flow to join an outside wallet for viewing. Resolves with how it ended — never a key. */
   linkWallet(): Promise<LinkOutcome>;
+  /**
+   * ★ THE POT: a SECOND wallet of the person's own, made by the same provider, which a server signer
+   * may sign for within the limits named by `grant` (the provider's ids for our signer and for the
+   * rules it is held to). Resolves with the pot's address; a person who already has a second wallet
+   * gets that one back, never a third. The pot is never `account` in `WalletState`: the connected
+   * account stays the person's first wallet, so every Buy, Sell and Send still signs from it.
+   * Optional: only a wallet that can make one has it, and a screen shows no button without it.
+   * Never rejects.
+   */
+  createPot?(grant: PotGrant): Promise<PotOutcome>;
+  /**
+   * `signAndSendTransaction`, signed by one named wallet of this person's own provider wallets
+   * instead of the connected account — a withdrawal from the pot, which the person signs on the
+   * phone. An address that is not one of their own provider wallets is `unavailable`, never signed.
+   */
+  signAndSendTransactionFrom?(account: AccountRef, payload: Uint8Array): Promise<SendOutcome>;
 }
+
+/** The provider's ids for our server signer and for the rules it signs under. Opaque; never shown. */
+export interface PotGrant {
+  readonly signerId: string;
+  readonly limitsId: string;
+}
+
+/** What came of making the pot. `refused` is the person closing a prompt; nothing else carries words. */
+export type PotOutcome =
+  | { readonly kind: 'created'; readonly account: AccountRef }
+  | { readonly kind: 'refused' }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'failed'; readonly code: WalletFailure };
 
 export type LinkOutcome = 'linked' | 'refused' | 'unavailable' | 'failed';
 

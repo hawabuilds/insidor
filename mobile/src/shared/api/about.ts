@@ -32,6 +32,9 @@ export interface AboutPost {
   readonly own: boolean;
   readonly sourceLabel: string;
   readonly authorLabel: string;
+  /** The poster's picture: our stored copy's name and the source's link; null when we hold none (the letter is drawn). */
+  readonly authorPictureFile: string | null;
+  readonly authorPictureUrl: string | null;
   readonly permalink: string | null;
   readonly excerpt: string;
   readonly thumbUrl: string | null;
@@ -40,6 +43,9 @@ export interface AboutPost {
   readonly foundAt: number | null;
   /** Its views as its feed card last read them; pending with its reason when unread, never zero. */
   readonly views: Measured;
+  /** When `views` was read; null when the server does not say. A count read in the post's first
+   *  minutes and never again is not shown (features/token/viral-post.ts `viewsShown`). */
+  readonly viewsReadAt: number | null;
   /** The narrative the post is on, when it is on one. `story` on the wire: the word is ours. */
   readonly story: { readonly storyId: string; readonly title: string } | null;
   readonly evidence: CoinEvidence;
@@ -116,6 +122,8 @@ export function decodeCoinAbout(raw: unknown, path = '$.about'): CoinAbout {
       own: r['own'] === true,
       sourceLabel: text(r['sourceLabel']) ?? '',
       authorLabel: text(r['authorLabel']) ?? '',
+      authorPictureFile: text(r['authorPictureFile']),
+      authorPictureUrl: ((u) => (u !== null && u.startsWith('https://') ? u : null))(text(r['authorPictureUrl'])),
       permalink: text(r['permalink']),
       excerpt: text(r['excerpt']) ?? '',
       thumbUrl: text(r['thumbUrl']),
@@ -126,6 +134,11 @@ export function decodeCoinAbout(raw: unknown, path = '$.about'): CoinAbout {
         return typeof at === 'number' && Number.isFinite(at) ? at : null;
       })(),
       views: measuredOf(r['views']),
+      viewsReadAt: (() => {
+        const f = r['viewsReadAt'];
+        const at = typeof f === 'object' && f !== null ? (f as Record<string, unknown>)['at'] : null;
+        return typeof at === 'number' && Number.isFinite(at) ? at : null;
+      })(),
       story: storyId !== null && title !== null ? { storyId, title } : null,
       evidence: r['evidence'] === null || r['evidence'] === undefined ? { linksPost: null, samePicture: null, launchedAfterMs: null } : decodeCoinEvidence(r['evidence'], `${path}.posts[${i}].evidence`),
     }];

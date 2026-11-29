@@ -330,3 +330,10 @@ export const InstagramMark = (p: IconProps) => (
     <circle cx="16.8" cy="7.2" r=".6" fill="currentColor" />
   </Stroke>
 );
+
+/** The pot's auto-buy: a bolt, for "bought at once". */
+export const BoltIcon = (p: IconProps) => (
+  <Stroke {...p}>
+    <path d="M13 3 5 14h6l-1 7 8-11h-6z" />
+  </Stroke>
+);

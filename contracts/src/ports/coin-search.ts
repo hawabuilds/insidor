@@ -23,6 +23,13 @@ export interface CoinSearchHit {
   /** When its market was created — for a curve coin, its launch. */
   readonly createdAt: number | null;
   readonly marketCapUsd: number | null;
+  /**
+   * Dollars traded and trades made in its market over the last hour, when the source says; null when
+   * it does not. Read to tell a coin running NOW from a dead one of the same name (services/runner
+   * work/key-people.ts), never stored as a reading.
+   */
+  readonly volume1hUsd?: number | null;
+  readonly trades1h?: number | null;
   /** The source's own copy of the picture, for a search list only — never stored as the coin's. */
   readonly imageUrl: string | null;
   /** Which source found it. */

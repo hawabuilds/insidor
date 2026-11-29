@@ -84,6 +84,27 @@ test('a coin proven from one of its posts is listed, but never as the narrative\
   assert.deepEqual(body.coins.map((c: { ticker: string; proven: boolean }) => [c.ticker, c.proven]), [['MMM', false]]);
 });
 
+test('★ a post no feed holds says what its media is, from its own stored media; a post with a card leaves that to the card', async () => {
+  const still = 'https://pbs.twimg.com/amplify_video_thumb/1/img/a.jpg';
+  const mp4 = 'https://video.twimg.com/amplify_video/1/vid/avc1/720x1280/a.mp4';
+  const first = 'https://pbs.twimg.com/media/first.jpg';
+  const s = sheet({
+    [STORY_MEMBERS_SQL]: [
+      { item_id: 'x:1', posted_at: 100, post: null, thumb_url: still, media: [{ kind: 'video', uri: still, width: 720, height: 1280, durationMs: 9000, playUri: mp4 }], listed: 4, coins: { kind: 'none' } },
+      { item_id: 'x:2', posted_at: 100, post: null, thumb_url: first, media: [{ kind: 'image', uri: first, width: 1200, height: 800 }, { kind: 'image', uri: 'https://pbs.twimg.com/media/second.jpg', width: 800, height: 1200 }], listed: 4, coins: { kind: 'none' } },
+      { item_id: 'x:3', posted_at: 100, post: null, thumb_url: null, media: [{ kind: 'image', uri: first, width: 1200, height: 800 }], listed: 4, coins: { kind: 'none' } },
+      { item_id: 'x:4', posted_at: 100, post: { id: 'x:4', thumbUrl: null }, thumb_url: first, media: [{ kind: 'image', uri: first, width: 1200, height: 800 }], listed: 4, coins: { kind: 'none' } },
+    ],
+  });
+  const [video, several, noPicture, withCard] = JSON.parse((await s.story('st_1')).body).members;
+  assert.deepEqual([video.thumbIsVideo, video.thumbSize, video.video], [true, { width: 720, height: 1280 }, { playUrl: mp4, loops: false }]);
+  assert.deepEqual(several.thumbSize, { width: 1200, height: 800 });
+  assert.equal(several.gallery.items.length, 2);
+  assert.equal(several.thumbIsVideo, false);
+  /* No listed picture: nothing is said of media it does not show. A post with a card: the card says it. */
+  for (const m of [noPicture, withCard]) for (const k of ['thumbSize', 'gallery', 'thumbIsVideo', 'video']) assert.equal(k in m, false, k);
+});
+
 test('the page\'s own foundAt is the Found marker when it has one', async () => {
   const s = sheet({
     [STORY_MEMBERS_SQL]: [{ item_id: 'x:1', posted_at: 100, post: null, listed: 1, coins: { kind: 'none' }, found_at: { at: 777 } }],

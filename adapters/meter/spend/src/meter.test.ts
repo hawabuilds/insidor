@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BudgetRefused } from '@insidor/vendor-kit';
+import { BudgetRefused, NotCharged, OutOfCredit } from '@insidor/vendor-kit';
 
 import { inMemoryMeter } from './in-memory.ts';
 import { metered } from './meter.ts';
@@ -59,6 +59,29 @@ test('a call that throws is still recorded — the vendor billed us either way',
   assert.equal(meter.entries().length, 1);
   assert.equal(meter.entries()[0]?.units, 20); // the estimate, the only honest number available
   assert.equal(meter.spentUsd(), 0.02);
+});
+
+
+test('★ a failed call the vendor did not charge for is not recorded: its own word, or a billing refusal', async () => {
+  const meter = ledger(10);
+  const spec = { vendor: 'acme', endpoint: 'search', unit: 'per-item-returned', estUnits: 20, at: AT } as const;
+
+  for (const error of [new NotCharged('acme', 'GET /search', 'responded 503', 503), new OutOfCredit('acme', 'GET /search', 'payment required', 402)]) {
+    await assert.rejects(
+      metered(meter, BOOK, spec, async () => {
+        throw error;
+      }),
+      (thrown: unknown) => thrown === error,
+    );
+  }
+
+  // Nothing booked: 754 refusals at their estimates once read as $1.90 spent, and held the day's searches.
+  assert.equal(meter.entries().length, 0);
+  assert.equal(meter.spentUsd(), 0);
+  // The next call is asked and billed as ever.
+  await metered(meter, BOOK, spec, async () => ({ value: 'page', units: 3 }));
+  assert.equal(meter.entries().length, 1);
+  assert.equal(meter.entries()[0]?.units, 3);
 });
 
 test('a successful call records the units the vendor actually charged for', async () => {

@@ -249,6 +249,13 @@ test('★ a saved post\'s two pushes (2026-10-24): launched from it, then the on
   assert.deepEqual(alertText('watched_first_coin', { saved: 'running', symbol: 'KURIBO', excerpt: 'インスタ最高の瞬間', author: '@AOYAN_xD', mcUsd: 206_800 }), { title: '$KURIBO is the one running for a post you saved', body: '"インスタ最高の瞬間" (@AOYAN_xD). $206.8K MC.' });
 });
 
+test("★ a key person's post and a running coin: who posted, the coin, its market — facts only", () => {
+  const t = alertText('coin_launched', { keyPerson: true, symbol: 'JENSEN', author: '@rajgokal', excerpt: 'if you’re in high fashion and you make a white leather bomber, you should have exactly one focus right now', mcUsd: 170_000, volume1hUsd: 1_900_000 });
+  assert.equal(t.title, '@rajgokal just posted, and $JENSEN is running');
+  assert.match(t.body, /^"if you’re in high fashion.*"\. \$170K cap, \$1\.9M traded in the last hour\.$/);
+  assert.deepEqual(alertText('coin_launched', { keyPerson: true, symbol: 'JENSEN', author: '@rajgokal', mcUsd: null, volume1hUsd: null }), { title: '@rajgokal just posted, and $JENSEN is running', body: 'A new post.' }, 'no market read: left out, never a zero');
+});
+
 test('★ the one push says the coin, the post and its cap, and nothing of why', () => {
   assert.deepEqual(alertText('coin_launched', { symbol: 'FALCON', excerpt: 'Falcon 9 lands on the drone ship again tonight, the tenth time', author: '@SpaceX', mcUsd: 48_200 }), {
     title: '$FALCON launched for a post you may have seen',
@@ -316,6 +323,17 @@ test('the nightly launch summary: counts, rates with their bases, "too few yet" 
   assert.match(t.body, /Rug within an hour: 31\.2% of 407\./);
   assert.match(t.body, /86%, too few yet with a \$13k early line \(12 pushes\)/);
   assert.match(t.body, /Nothing changed; yours to decide\./);
+  assert.doesNotMatch(t.body, /smart wallet early/);
+  const h = alertText('launch_intel', { launches: 10, smart: 3, teams: 1, smartN: 120, smartWinPct: 4.2, baseWinPct: 1.1, rugPct: null, rugN: 0, pushBefore: null, pushAfter: null, pushN: 0, picksAsPicked: null, picksWithRule: null, picksN: 0 });
+  assert.match(h.body, /^Last week, launches with a smart wallet early ran 4\.2% of 120, against 1\.1% of all \(list learned on the weeks before\)\. Rug/);
+});
+
+test('the nightly judge scoreboard: runners each caught, named, and a junk rate with the passes it stands on', () => {
+  const t = alertText('judge_scoreboard', { days: 7, judgePasses: 8513, runnersJudged: 15, judgeRunners: 9, modelRunners: 7, judgeOnly: ['$GTAVI', '$ANT'], modelOnly: [], judgeNot: 283, judgeLabelled: 980, modelNot: 0, modelLabelled: 0, memes: 11, judgeMemes: 11, modelMemes: 8 });
+  assert.equal(t.title, 'Our model vs the judge: runners 7 vs 9 of 15');
+  assert.match(t.body, /only the judge caught: \$GTAVI, \$ANT\. Only the model: none\./i);
+  assert.match(t.body, /judge 29% of 980, model no word yet\./);
+  assert.match(t.body, /model 8 of 11\. Nothing changed\./);
 });
 
 test('★ the story surge and its PvP, as the owner reads them ($FIONA, 19 Nov)', () => {

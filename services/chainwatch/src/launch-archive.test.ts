@@ -42,6 +42,8 @@ test('the launch file carries creator, name, first-minute buys, first-second buy
   assert.equal(r?.symbol, 'CORGI');
   assert.deepEqual(r?.firstBuyers, ['b1', 'b2']);
   assert.equal(r?.minuteBuys?.length, 4);
+  /* Each buy's tokens too (2026-11-24): the Info tab's bundle, snipers and first buyers need no replay. */
+  assert.deepEqual(r?.minuteBuys?.slice(0, 3).map((x) => x.tok), [50_000_000, 30_000_000, 30_000_000]);
   assert.equal(r?.devBuySol, 2);
   f.done();
   assert.equal(b.due(Date.UTC(2026, 10, 8, 15, 10)).filter((x) => x.path.startsWith('launches/')).length, 0);

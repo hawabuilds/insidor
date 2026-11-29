@@ -9,6 +9,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 
+import { readCharacterSettings, topTwo } from './characters.ts';
 import { loadEmbedConfig } from './config.ts';
 import { meanPool, type Encoder } from './model.ts';
 import { fetchPicture, privateAddress } from './picture.ts';
@@ -241,4 +242,55 @@ test('★ the same picture bytes are encoded once: the second time is the kept v
   assert.deepEqual(again.vectors[1], fresh.vectors[0], 'combined with words exactly as an encoded one');
   await embed([{ imageUrl: 'https://img.example/notimage.jpg' }, { imageUrl: 'https://img.example/notimage.jpg' }], counting, d);
   assert.equal(encoded, 3, 'a picture that does not decode is never kept, so it is tried again');
+});
+
+/* The character model: its own route, never a vector, and off until loaded. */
+const CLASSES = ['CJ', 'Doge', 'none'];
+const characters = {
+  model: 'abc123def456',
+  classes: CLASSES,
+  name: async (bytes: Uint8Array) => (bytes[0] === 0xff ? Float32Array.from([0.8, 0.15, 0.05]) : null),
+};
+
+test('★ /characters names each picture, a dead or unreadable one is a null, and no vector comes back', async () => {
+  const { url, server } = await serve(deps({ characters: () => characters }));
+  try {
+    const res = await fetch(`${url}/characters`, { method: 'POST', headers: { [SECRET_HEADER]: SECRET }, body: JSON.stringify({ imageUrls: ['https://img.example/ok.jpg', 'https://img.example/gone.jpg', 'https://img.example/notimage.jpg'] }) });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { model: string; names: unknown[]; vectors?: unknown };
+    assert.equal(body.model, 'abc123def456');
+    assert.deepEqual(body.names, [{ name: 'CJ', p: 0.8, second: 'Doge', secondP: 0.15 }, null, null]);
+    assert.equal(body.vectors, undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test('★ /characters is 503 until the model is loaded, and needs the secret like /embed', async () => {
+  const off = await serve(deps());
+  const on = await serve(deps({ characters: () => characters }));
+  try {
+    const body = JSON.stringify({ imageUrls: ['https://img.example/ok.jpg'] });
+    assert.equal((await fetch(`${off.url}/characters`, { method: 'POST', headers: { [SECRET_HEADER]: SECRET }, body })).status, 503);
+    assert.equal((await fetch(`${on.url}/characters`, { method: 'POST', body })).status, 401);
+    assert.equal((await fetch(`${on.url}/characters`, { method: 'POST', headers: { [SECRET_HEADER]: SECRET }, body: '{"imageUrls": "x"}' })).status, 400);
+  } finally {
+    off.server.close();
+    on.server.close();
+  }
+});
+
+test('topTwo: the best class and the runner-up, wherever they sit', () => {
+  assert.deepEqual(topTwo(Float32Array.from([0.1, 0.2, 0.7]), CLASSES), { name: 'none', p: 0.7, second: 'Doge', secondP: 0.2 });
+  assert.deepEqual(topTwo(Float32Array.from([0.6, 0.3, 0.1]), CLASSES), { name: 'CJ', p: 0.6, second: 'Doge', secondP: 0.3 });
+  assert.equal(topTwo(Float32Array.from([1]), CLASSES), null);
+});
+
+test('★ character settings: all three or off, with a reason; the classes must end in "none"', () => {
+  assert.deepEqual(readCharacterSettings({}), { off: 'not configured' });
+  const sha = 'a'.repeat(64);
+  assert.ok('off' in readCharacterSettings({ CHARACTER_MODEL_URL: 'http://x', CHARACTER_MODEL_SHA256: sha, CHARACTER_CLASSES: '["CJ","none"]' }));
+  assert.ok('off' in readCharacterSettings({ CHARACTER_MODEL_URL: 'https://x', CHARACTER_MODEL_SHA256: sha, CHARACTER_CLASSES: '["CJ","Doge"]' }));
+  const ok = readCharacterSettings({ CHARACTER_MODEL_URL: 'https://x/m.onnx', CHARACTER_MODEL_SHA256: sha.toUpperCase(), CHARACTER_CLASSES: '["CJ","none"]' });
+  assert.deepEqual(ok, { url: 'https://x/m.onnx', sha256: sha, classes: ['CJ', 'none'] });
 });

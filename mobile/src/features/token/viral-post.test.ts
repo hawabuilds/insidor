@@ -7,14 +7,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { AboutPost } from '../../shared/api/index.ts';
-import { viralPost } from './viral-post.ts';
+import { EARLY_FRESH_MS, EARLY_READ_MS, viewsShown, viralPost } from './viral-post.ts';
 
 const LAUNCH = 100;
 const p = (postId: string, views: number | null, linksPost: boolean | null, at = 1): AboutPost => ({
-  postId, own: false, sourceLabel: 'X', authorLabel: '@a', permalink: null, excerpt: '', thumbUrl: null,
+  postId, own: false, sourceLabel: 'X', authorLabel: '@a', authorPictureFile: null, authorPictureUrl: null, permalink: null, excerpt: '', thumbUrl: null,
   postedAt: { known: true, at: at as never },
   foundAt: null,
   views: views === null ? { known: false, pending: 'not_reported' } : { known: true, amount: views },
+  viewsReadAt: null,
   story: null,
   evidence: { linksPost, samePicture: null, launchedAfterMs: null },
 });
@@ -60,4 +61,25 @@ test('★ a linked post nobody saw does not lead under the chart: $JENSEN (2026-
   assert.equal(shown?.proven, false);
   assert.equal(viralPost([promo, at('cryptowalax', 64_933, false, -11_136_000)], { launchedAt: LAUNCH })?.post.postId, 'esotericpigeon', 'nothing from before the launch: the coin\'s own claim is still shown');
   assert.equal(viralPost([p('big', 9_000_000, false), p('linked', 400_000, true)], { launchedAt: LAUNCH })?.post.postId, 'linked', 'a linked post that was seen still leads ($Donkey)');
+});
+
+test('★ a count read in the post\'s first hour is shown only while fresh; a later count always; no time, as before', () => {
+  const POSTED = 1_000_000;
+  const read = (afterPostMs: number | null) => ({ ...p('a', 0, true, POSTED), viewsReadAt: afterPostMs === null ? null : POSTED + afterPostMs });
+  /* The linked post read 18 seconds after it was posted: "0 views" a minute later, nothing a day later. */
+  assert.equal(viewsShown(read(18_000), POSTED + 60_000), true);
+  assert.equal(viewsShown(read(18_000), POSTED + 18_000 + EARLY_FRESH_MS + 1), false);
+  assert.equal(viewsShown(read(18_000), POSTED + 86_400_000), false);
+  /* Read again once the post was an hour old: shown whatever its age. */
+  assert.equal(viewsShown(read(EARLY_READ_MS), POSTED + 30 * 86_400_000), true);
+  assert.equal(viewsShown(read(null), POSTED + 86_400_000), true, 'an older server sends no time');
+  const kept = { ...read(18_000) } as Record<string, unknown>;
+  delete kept['viewsReadAt'];
+  assert.equal(viewsShown(kept as never, POSTED + 86_400_000), true, 'a page kept on the phone from before has no such field');
+  assert.equal(viewsShown({ ...read(18_000), views: { known: false, pending: 'not_reported' } }, POSTED + 60_000), false);
+});
+
+test('★ hiding a stale count never changes which post leads: the linked post keeps its card', () => {
+  const only = { ...p('a', 0, true, 1), viewsReadAt: 2 };
+  assert.equal(viralPost([only], { launchedAt: LAUNCH })?.post.postId, 'a');
 });

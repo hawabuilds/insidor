@@ -1,145 +1,17 @@
-/* The Info tab: Trador's InfoPanel — a two-column stat card, a card of rows, then Insidor's part —
-   with Trador's sizes written out and our colours, on the approved system (tokens.css): cards on
-   the #1f1f26 hairline, no text under 12px, section headings 17 at 600, every small icon a 44px
-   touch, and no purple (the facts line is grey). The stat card and the rows card are table-like
-   and read by their alternate shading; no rule is drawn between their rows. */
+/* The Info tab (InfoPanel.tsx): the holders' summary and list, then Insidor's part, on the approved
+   system (tokens.css): no text under 12px, section headings 17 at 600, colours by name only.
+   The holders' half has no boxes, stripes or small capitals and sets every figure in the words' own
+   face (the owner, 2026-11-24: the boxed, striped, number-face version "looks cheap and tacky" beside
+   the trading apps); HoldersCard.tsx says what each part is. */
 
 .info {
   padding-bottom: 4px;
 }
 
-.up {
-  color: var(--up);
-}
-
-.down {
-  color: var(--down);
-}
-
 .faint {
+  margin: 20px 0 0;
   color: var(--text-3);
-  font-weight: 800;
-}
-
-.mono {
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.stats {
-  margin: 0;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: 12px;
-  overflow: hidden;
-  border: 1px solid var(--card-line);
-  border-radius: var(--r-card);
-  background: var(--card);
-}
-
-.stat {
-  padding: 12px 16px;
-}
-
-.stat:nth-child(odd) {
-  background: rgb(255 255 255 / 2.4%);
-}
-
-.stat dt {
-  color: var(--text-3);
-  font-size: var(--type-caption);
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-}
-
-.stat dd {
-  margin: 2px 0 0;
-  font-size: 15px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-
-.rows {
-  margin-top: 16px;
-  overflow: hidden;
-  border: 1px solid var(--card-line);
-  border-radius: var(--r-card);
-  background: var(--card);
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-}
-
-.row:nth-child(even) {
-  background: rgb(255 255 255 / 2.4%);
-}
-
-.rowLabel {
-  color: var(--text-3);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.rowValue {
-  min-width: 0;
-  font-size: 13px;
-  text-align: right;
-}
-
-.rowValue b {
-  font-weight: 800;
-}
-
-.strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 800;
-}
-
-.strong svg,
-.muted svg {
-  color: var(--text-3);
-}
-
-.muted {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-2);
-  font-weight: 600;
-}
-
-.mint {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: var(--text-2);
-}
-
-.mint button,
-.mint a {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  color: var(--text-3);
-}
-
-/* Copy and open: 28px drawn, a 44px touch. */
-.mint button::after,
-.mint a::after {
-  content: '';
-  position: absolute;
-  inset: -8px;
+  font-size: var(--type-secondary);
 }
 
 /* ── Insidor's part ────────────────────────────────────────────────── */
@@ -230,13 +102,295 @@
   font-weight: 700;
 }
 
-/* Copied (shared/useCopied.ts): the chip goes green and its icon a tick for a moment, where it was tapped. */
-.copied {
-  background: var(--up-wash);
-  color: var(--up);
-  transition: background 0.2s, color 0.2s;
+/* ── The holders (HoldersCard.tsx) ─────────────────────────────────── */
+
+/* A holding of nothing: grey, so the eye lands on what is still held. */
+.zero {
+  color: var(--text-3);
 }
 
-.copied button {
-  color: var(--up);
+/* The two numbers over the bar. */
+.pair {
+  display: flex;
+  gap: 36px;
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.pair dd,
+.legend dd {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.pair dd {
+  font-size: 22px;
+}
+
+.pair dt {
+  margin-top: 3px;
+  color: var(--text-3);
+  font-size: var(--type-secondary);
+}
+
+/* Who holds what no pool does, as one line that adds up. */
+.bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin-top: 18px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.bar i {
+  display: block;
+  min-width: 0;
+  flex-basis: 0;
+}
+
+.part-organic {
+  background: var(--brand);
+}
+
+.part-dev {
+  background: var(--part-dev);
+}
+
+.part-bundle {
+  background: var(--part-bundle);
+}
+
+.part-snipers {
+  background: var(--part-snipers);
+}
+
+.legend {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.legend dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: var(--type-secondary);
+  white-space: nowrap;
+}
+
+.legend dt i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.legend dd {
+  margin-top: 2px;
+  font-size: var(--type-section);
+}
+
+.note {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: var(--type-secondary);
+}
+
+/* The list's head: its name and count, and the switch between the two lists. */
+.listHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 26px;
+}
+
+.listHead h3,
+.sheetTitle {
+  margin: 0;
+  color: var(--text-1);
+  font-size: var(--type-section);
+  font-weight: 600;
+}
+
+.listHead h3 span,
+.sheetTitle span {
+  margin-left: 6px;
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--overlay-wash);
+}
+
+.seg button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--type-secondary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seg button.segOn {
+  background: var(--overlay-wash-hover);
+  color: var(--text-1);
+}
+
+/* A holder's row: one line, no card and no stripe. */
+.hrows {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.hrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+}
+
+.rk {
+  flex: none;
+  width: 20px;
+  color: var(--text-3);
+  font-size: var(--type-secondary);
+}
+
+.who {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.nm {
+  color: var(--text-1);
+  font-size: var(--type-body);
+  font-weight: 500;
+}
+
+/* A named wallet's address, after its name; the two are one link. */
+.ad {
+  color: var(--text-3);
+  font-size: var(--type-secondary);
+}
+
+.whoLink {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* What the chain says a wallet is: quiet grey, never amber (amber is a warning about the data). */
+.tag {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--overlay-wash);
+  color: var(--text-2);
+  font-size: var(--type-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.usd,
+.flow {
+  font-size: var(--type-body);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pc {
+  flex: none;
+  width: 52px;
+  color: var(--text-3);
+  font-size: var(--type-secondary);
+  text-align: right;
+}
+
+.flow i {
+  margin: 0 6px;
+  color: var(--text-4);
+  font-style: normal;
+  font-weight: 400;
+}
+
+/* The rest of the list, one tap away: a 44px touch. */
+.all {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 44px;
+  margin-top: 10px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--overlay-wash);
+  color: var(--text-1);
+  font: inherit;
+  font-size: var(--type-body);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.all svg {
+  color: var(--text-3);
+}
+
+/* The tab's last line: what the pools hold, the creator and the launch. */
+.foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px 0 0;
+  color: var(--text-3);
+  font-size: var(--type-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.foot b {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+/* Inside the sheet: the switch, the pools said once, then every row. */
+.sheetIn {
+  padding: 4px 4px 0;
+}
+
+.poolLine {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--overlay-wash);
+  color: var(--text-2);
+  font-size: var(--type-secondary);
+}
+
+.poolLine b {
+  color: var(--text-1);
+  font-weight: 600;
 }

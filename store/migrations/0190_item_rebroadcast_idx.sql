@@ -1,0 +1,25 @@
+-- 0190_item_rebroadcast_idx.sql
+--
+-- THE POSTS THAT REBROADCAST A POST, FOUND FROM AN INDEX INSTEAD OF A SCAN OF EVERY POST (2026-11-24;
+-- a user, through the owner: For You's Trending, the Narratives tab's Trending and Most viewed Today
+-- and Week all empty).
+--
+-- The coin model's facts (store/src/repo/coin-model.ts FACTS_SQL) count, for each post it scores, the
+-- posts that rebroadcast it. rebroadcast_of had no index, so the statement read the whole of
+-- public.item every time it ran: about 500 MB a call, every two minutes from the runner's coin-model
+-- loop. Measured that morning, it was the database's largest reader (17% of every block read in a
+-- three-minute sample) on a database already reading at its ceiling. Every other statement queued
+-- behind it; the projector's frame passed its statement limit on each run from 04:04 UTC, and the
+-- lists built from views gained (which need fresh frames) emptied.
+--
+-- A partial index: only reposts carry rebroadcast_of, so it holds a small share of the table's rows.
+-- An index changes how rows are found, never which.
+--
+-- HOW IT IS APPLIED: as 0166, built first by hand with CREATE INDEX CONCURRENTLY (the migrator runs
+-- each file in a transaction, where CONCURRENTLY cannot run, and a plain build would hold the
+-- runner's item writes). This file then finds it built and does nothing.
+--
+-- What breaks if changed carelessly: FACTS_SQL counts by `rebroadcast_of = <post>`; if the index's
+-- predicate or key changes, the count goes back to a scan of every post.
+
+create index if not exists item_rebroadcast_of_idx on public.item (rebroadcast_of, first_seen_at) where rebroadcast_of is not null;

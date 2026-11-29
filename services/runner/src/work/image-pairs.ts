@@ -33,7 +33,18 @@ const DAY_MS = 86_400_000;
 /** How long one question may take before it is abandoned. */
 const PAIR_DEADLINE_MS = 60_000;
 
-export async function checkPair(deps: PairCheckDeps, itemUri: string, memberUri: string): Promise<SameSubjectAnswer | null> {
+/**
+ * The day's cap and its count for one question. GROUP's borderline pairs count every stored answer
+ * against `group.image.pairChecksPerDay`, as before; the same-character question (narratives.ts,
+ * Policy.narrative.archive.character) counts only its own prompt's answers against its own `perDay`.
+ */
+export interface PairCap {
+  readonly perDay: number;
+  /** Count only answers whose prompt id starts with this; absent: every answer. */
+  readonly promptPrefix?: string;
+}
+
+export async function checkPair(deps: PairCheckDeps, itemUri: string, memberUri: string, cap?: PairCap): Promise<SameSubjectAnswer | null> {
   const judge = deps.judge;
   if (judge === null || judge.sameSubject === undefined || judge.sameSubjectPromptId === undefined) return null;
   const promptId = judge.sameSubjectPromptId;
@@ -43,9 +54,10 @@ export async function checkPair(deps: PairCheckDeps, itemUri: string, memberUri:
   if (deps.mode === 'dry') return null;
 
   const now = deps.now();
-  const asked = await deps.pairs.countSince((Math.floor(now / DAY_MS) * DAY_MS) as Millis);
-  if (asked >= deps.policy.group.image.pairChecksPerDay) {
-    deps.log.info('same-subject checks at the day\'s cap; this pair carries no picture evidence', { cap: deps.policy.group.image.pairChecksPerDay });
+  const perDay = cap?.perDay ?? deps.policy.group.image.pairChecksPerDay;
+  const asked = await deps.pairs.countSince((Math.floor(now / DAY_MS) * DAY_MS) as Millis, cap?.promptPrefix);
+  if (asked >= perDay) {
+    deps.log.info('picture-pair checks at the day\'s cap; this pair carries no picture evidence', { cap: perDay, prompt: cap?.promptPrefix ?? 'all' });
     return null;
   }
 

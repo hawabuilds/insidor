@@ -30,6 +30,7 @@
  * later still says what the coin had done by exactly that horizon.
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DEFAULT_POLICY } from '@insidor/contracts';
 import {
   encodeRecords, graduationsPath, launchesPath, outcomesPath, TRACKER_STATE_PATH,
@@ -81,7 +82,7 @@ interface Snap { peak: number | null; peakAt: number | null; end: number | null;
 interface Coin {
   a: string; t: number; pool: string | null; creator: string | null;
   name: string | null; symbol: string | null; uri: string | null;
-  buys1m: { w: string; sol: number | null; ms: number }[] | null;
+  buys1m: { w: string; sol: number | null; ms: number; tok?: number }[] | null;
   firstSec: string[]; devBuySol: number | null; devBuyUsd: number | null;
   blockTokens: number; devTokens: number; devSold: number; devFirstSell: number | null;
   bundle: string[]; bundleTokens: number; bundleSold: number; bundleFirstSell: number | null;
@@ -108,6 +109,14 @@ export interface LaunchArchive {
   readonly onTrades: (coin: string, ticks: readonly ChartTick[], launch: boolean, seenAtMs: number) => void;
   readonly meta: (address: string, m: LaunchMeta) => void;
   run(signal: AbortSignal): Promise<void>;
+  /**
+   * ★ GET /launch?coin=<mint> (2026-11-24): a launch whose hour file is not written yet, from the follow
+   * book: its creator, pool and first-minute buys (wallet, SOL, tokens, ms after launch), the same record
+   * the archive will hold. The read service's Info tab asks here for the last hour's coins and reads the
+   * archive for older ones (services/read early-buys.ts); the two meet exactly, as the book lets a coin's
+   * buys go when its file is written. `{ held: false }` for a coin it does not hold. A memory read only.
+   */
+  serve(req: IncomingMessage, res: ServerResponse): boolean;
 }
 
 const hourOf = (ms: number): number => Math.floor(ms / HOUR_MS) * HOUR_MS;
@@ -180,7 +189,7 @@ export class LaunchBook {
     }
     if (t.side === 'buy') {
       c.buys += 1;
-      if (c.buys1m !== null && ms < MINUTE_MS && c.buys1m.length < MAX_MINUTE_BUYS) c.buys1m.push({ w: t.maker, sol: t.sol, ms });
+      if (c.buys1m !== null && ms < MINUTE_MS && c.buys1m.length < MAX_MINUTE_BUYS) c.buys1m.push({ w: t.maker, sol: t.sol, ms, tok: t.tokens });
       if (ms < 1_000 && !isDev && !c.firstSec.includes(t.maker) && c.firstSec.length < SIGNALS.firstBuyersKept) c.firstSec.push(t.maker);
       if (ms <= SIGNALS.blockWindowMs) c.blockTokens += t.tokens;
       if (isDev) { c.devTokens += t.tokens; if (ms < MINUTE_MS) { c.devBuySol = (c.devBuySol ?? 0) + (t.sol ?? 0); c.devBuyUsd = (c.devBuyUsd ?? 0) + (t.usd ?? 0); } }
@@ -291,6 +300,15 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
   const quoteUsd = (mint: string): number | null => (mint === WRAPPED_SOL ? deps.solUsd() : DOLLARS.has(mint) ? 1 : null);
 
   return {
+    serve(req, res) {
+      const url = new URL(req.url ?? '/', 'http://local');
+      if (url.pathname !== '/launch') return false;
+      const coin = url.searchParams.get('coin') ?? '';
+      const c = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(coin) ? book.coins.get(coin) : undefined;
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(c === undefined || c.buys1m === null ? { held: false } : { held: true, launchedAt: c.t, pool: c.pool, creator: c.creator, minuteBuys: c.buys1m }));
+      return true;
+    },
     meta: (address, m) => book.meta(address, m, deps.now()),
     onTrades: (coin, ticks, launch, seenAtMs) => {
       if (deps.archive === null) return;

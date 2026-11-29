@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { DEFAULT_POLICY as P } from '@insidor/contracts/policy.ts';
 
-import { archiveJoins, archiveKeeps, archiveSweep, type ArchiveNarrative, type ArchivePost } from './narrative-archive.ts';
+import { archiveJoins, archiveKeeps, archiveSweep, characterAskId, characterAsks, characterJoins, type ArchiveNarrative, type ArchivePost } from './narrative-archive.ts';
 
 const unit = (angle: number) => Float32Array.from([Math.cos(angle), Math.sin(angle)]);
 /* cos(0.1) ≈ 0.995 (over the bar), cos(0.3) ≈ 0.955 (under it). */
@@ -98,4 +98,62 @@ test('★ a group carried by only half its posts needs its picture at halfPictur
   const most = { key: 'most', posts: [post('m1', unit(0.15)), post('m2', unit(0.15)), post('m3', unit(2))], since: -1 };
   const sure = { key: 'sure', posts: [post('s1', unit(0.05)), post('s2', unit(2))], since: -1 };
   assert.deepEqual([...archiveJoins([half, most, sure], [old], free, P).keys()].sort(), ['most', 'sure']);
+});
+
+/* ── the same character in a new scene (policy.v264) ── cos(0.5) ≈ 0.88 and cos(0.7) ≈ 0.76 are in the band [floor 0.7, bar 0.97); cos(1.0) ≈ 0.54 is under it. */
+const never = () => false;
+/* Off in the live policy from v265 (too many wrong joins); these tests hold the rule itself, switched on. */
+const ON = { ...P, narrative: { ...P.narrative, archive: { ...P.narrative.archive, character: { ...P.narrative.archive.character, on: true } } } };
+
+test('★ the $hello case: a post of the character in a new scene asks about its narrative; a picture at the bar or under the floor asks nothing', () => {
+  const man = narrative('n-mememan', [post('anchor', TIE_CAT)]);
+  const asks = characterAsks([
+    { key: 'post:swimmer', posts: [post('swimmer', unit(0.5))], since: -1 },
+    { key: 'post:far', posts: [post('far', unit(1.0))], since: -1 },
+    { key: 'post:same', posts: [post('same', unit(0.1))], since: -1 },
+  ], [man], new Set(), free, never, ON);
+  assert.deepEqual(asks.map((a) => [a.key, a.narrativeId, a.entryId]), [['post:swimmer', 'n-mememan', 'anchor']]);
+  assert.ok(asks[0]!.score > ON.narrative.archive.character.floor && asks[0]!.score < P.narrative.archive.pictureBar);
+});
+
+test('a candidate a picture or video already joined asks nothing; nor one at the bar with any narrative', () => {
+  const man = narrative('n-mememan', [post('anchor', TIE_CAT)]);
+  const other = narrative('n-other', [post('o', unit(0.6))]);
+  assert.equal(characterAsks([{ key: 'g', posts: [post('x', unit(0.5))], since: -1 }], [man], new Set(['g']), free, never, ON).length, 0);
+  /* At the bar with n-other (the archive rule's call), so nothing is asked about n-mememan either. */
+  assert.equal(characterAsks([{ key: 'g', posts: [post('x', unit(0.62))], since: -1 }], [man, other], new Set(), free, never, ON).length, 0);
+});
+
+test('the closest narratives first, at most `narrativesPerPost`; a settled pair and the owner\'s block are never asked', () => {
+  const n = [narrative('n1', [post('a', unit(0.3))]), narrative('n2', [post('b', unit(0.4))]), narrative('n3', [post('c', unit(-0.5))])];
+  const cand = [{ key: 'post:x', posts: [post('x', TIE_CAT)], since: -1 }];
+  const asks = characterAsks(cand, n, new Set(), free, never, ON);
+  assert.equal(asks.length, ON.narrative.archive.character.narrativesPerPost);
+  assert.deepEqual(asks.map((a) => a.narrativeId), ['n1', 'n2'].slice(0, ON.narrative.archive.character.narrativesPerPost));
+  const settled = (id: string) => id === characterAskId('x', 'n1', 'a');
+  assert.deepEqual(characterAsks(cand, n, new Set(), free, settled, ON).map((a) => a.narrativeId)[0], 'n2');
+  assert.deepEqual(characterAsks(cand, n, new Set(), (item, id) => item === 'x' && id === 'n1', never, ON).map((a) => a.narrativeId)[0], 'n2');
+});
+
+test('★ only a yes joins: the closest narrative said yes to, the whole group with it', () => {
+  const n = [narrative('n1', [post('a', unit(0.3))]), narrative('n2', [post('b', unit(0.4))])];
+  const asks = characterAsks([{ key: 'g', posts: [post('x', TIE_CAT), post('y', unit(2))], since: -1 }], n, new Set(), free, never, ON);
+  assert.equal(characterJoins(asks, new Set()).size, 0);
+  assert.deepEqual(characterJoins(asks, new Set([characterAskId('x', 'n2', 'b')])).get('g'), { into: 'n2', matched: ['x'], how: 'character', score: asks.find((a) => a.narrativeId === 'n2')!.score });
+  assert.equal(characterJoins(asks, new Set([characterAskId('x', 'n1', 'a'), characterAskId('x', 'n2', 'b')])).get('g')?.into, 'n1');
+});
+
+test('off, nothing is asked', () => {
+  const off = { ...P, narrative: { ...P.narrative, archive: { ...P.narrative.archive, character: { ...P.narrative.archive.character, on: false } } } };
+  assert.equal(characterAsks([{ key: 'p', posts: [post('x', unit(0.5))], since: -1 }], [narrative('n', [post('a', TIE_CAT)])], new Set(), free, never, off).length, 0);
+});
+
+test('★ a narrative with a second picture in the band: both are asked and both must say yes, so one odd post of it cannot pull posts in', () => {
+  const jensen = narrative('n-jensen', [post('hippo-poster', unit(0.3)), post('jensen', unit(0.6))]);
+  const asks = characterAsks([{ key: 'post:x', posts: [post('x', TIE_CAT)], since: -1 }], [jensen], new Set(), free, never, ON);
+  assert.deepEqual(asks.map((a) => a.entryId), ['hippo-poster', 'jensen']);
+  assert.equal(characterJoins(asks, new Set([characterAskId('x', 'n-jensen', 'hippo-poster')])).size, 0);
+  assert.equal(characterJoins(asks, new Set([characterAskId('x', 'n-jensen', 'hippo-poster'), characterAskId('x', 'n-jensen', 'jensen')])).get('post:x')?.into, 'n-jensen');
+  /* A no on either picture settles the narrative: nothing more is asked about it. */
+  assert.equal(characterAsks([{ key: 'post:x', posts: [post('x', TIE_CAT)], since: -1 }], [jensen], new Set(), free, (id) => id === characterAskId('x', 'n-jensen', 'jensen'), ON).length, 0);
 });

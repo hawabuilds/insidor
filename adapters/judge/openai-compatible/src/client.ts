@@ -214,11 +214,17 @@ export function routerFields(router: boolean | undefined, providers: readonly st
        `reasoning: { enabled: false }` it answered at once. Only for models that think, because the
        router's require_parameters would drop a provider that does not know the field. */
     ...(model !== undefined && THINKING_MODEL.test(model) ? { reasoning: { enabled: false } } : {}),
+    /* ★ A model that must think is told to think little (2026-11-28): the router refuses Gemini 3.x Flash with
+       thinking switched off ("Reasoning is mandatory for this endpoint"); at "low" it answered the same-character
+       question 94% right for about $0.0027, inside an answer budget of 1,500 tokens. */
+    ...(model !== undefined && MUST_THINK.test(model) ? { reasoning: { effort: 'low' } } : {}),
   };
 }
 
 /** Models that reason before answering unless told not to (measured 2026-10-16 and 2026-10-19). */
 const THINKING_MODEL = /nemotron|qwen3/i;
+/** Models the router will not run with thinking off (measured 2026-11-28). */
+const MUST_THINK = /gemini-3/i;
 
 /* ── the reply, as a pure function ────────────────────────────────────── */
 

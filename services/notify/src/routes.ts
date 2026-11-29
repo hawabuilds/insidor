@@ -45,6 +45,7 @@ import { bellCount, parseList, readPage } from './list.ts';
 const NARRATIVE_ROWS = ['starred_speed', 'blowing_up', 'narrative_promoted'];
 import { postWatchRoute } from './post-watch.ts';
 import { autoBuyRoute } from './auto-buy.ts';
+import { NO_POT, potRoute, type PotEnv } from './pot.ts';
 import { tapRows } from './tap-diag.ts';
 
 export interface NotifyDeps {
@@ -61,6 +62,8 @@ export interface NotifyDeps {
   readonly log?: (msg: string, fields: Record<string, unknown>) => void;
   /** Who the owner is (Policy.owner), for owner-only features (auto-buy.ts). Absent: nobody is. */
   readonly owner?: OwnerPolicy;
+  /** The pot's trade service, provider and signer (pot.ts). Absent: the pot answers "not set up". */
+  readonly pot?: PotEnv;
 }
 
 const hostOf = (endpoint: string): string => {
@@ -153,6 +156,8 @@ export async function handle(req: Request, deps: NotifyDeps): Promise<Reply> {
   if (watchedPost !== null) return watchedPost;
   const autoBuy = await autoBuyRoute(deps.db, m, seg, me, req.body, { policy: P.autoBuy, owner: deps.owner ?? { wallets: [], xHandles: [] }, now: deps.now });
   if (autoBuy !== null) return autoBuy;
+  const pot = await potRoute(deps.db, m, seg, me, req.body, { policy: P, owner: deps.owner ?? { wallets: [], xHandles: [] }, env: deps.pot ?? NO_POT, now: deps.now });
+  if (pot !== null) return pot;
   if (m === 'GET' && path === 'alerts/unread') return json(200, { unread: await bellCount(deps.db, me.userId) });
   if (m === 'POST' && path === 'alerts/seen') {
     await deps.db.query('insert into people.alert_seen (user_id, seen_at) values ($1, now()) on conflict (user_id) do update set seen_at = now()', [me.userId]);

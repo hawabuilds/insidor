@@ -35,3 +35,14 @@ test('nothing to fill: an empty list or no period', () => {
   const one = [k(0, 1)];
   assert.deepEqual(withQuietPeriodsFilled(one, 0), one);
 });
+
+test('★ candleStep reads the candles\' own size: one live trade folded in at a finer size does not change it', async () => {
+  const { candleStep } = await import('./chart-data.ts');
+  const H = 3_600_000;
+  const hours = Array.from({ length: 20 }, (_, i) => ({ t: i * H }));
+  assert.equal(candleStep(hours), H);
+  /* The newest trade folded in at All's 15m bucket after the last 1h candle. */
+  assert.equal(candleStep([...hours, { t: 19 * H + 15 * 60_000 }]), H);
+  assert.equal(candleStep([{ t: 0 }]), 0);
+  assert.equal(candleStep([]), 0);
+});

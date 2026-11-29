@@ -146,6 +146,27 @@ test("the posts a post's own links name are read from the expanded links; none s
   assert.equal(toItem(DEGRADED, AT).refersTo, undefined);
 });
 
+/* The @grok reply $JaoJiu's metadata named on 25 Nov, as the vendor returned it: two levels down
+   the zoo's thread, its conversationId the zoo's post. A thread's own first post carries its own id
+   there and is no reply; a post the vendor sent without the fields stays unknown. */
+test('a reply names the first post of its thread; a first post and an unsaid one name none', () => {
+  const reply = toItem(
+    {
+      id: '2125479916686675995',
+      text: '@bruceflips @KhaokheowZoo The zoo calls her เจ้าจิ๋ว (Jao Jiu / “little one”).',
+      author: { id: '1720665183188922368' },
+      isReply: true,
+      inReplyToId: '2125479743613292653',
+      conversationId: '2125478838293651888',
+    },
+    AT,
+  );
+  assert.equal(reply.threadOf, 'x:2125478838293651888');
+  const first = toItem({ id: '2125478838293651888', text: 'first steps', author: { id: '4886662988' }, isReply: false, conversationId: '2125478838293651888' }, AT);
+  assert.equal(first.threadOf, undefined);
+  assert.equal(toItem(PLAIN, AT).threadOf, undefined);
+});
+
 /* The vendor nests the quoted post whole inside a quote post. Shaped on the owner's example
    (2026-10-24): a quote with no picture of its own, whose quoted post carries the meme. */
 const QUOTE_WITH_POST: unknown = {

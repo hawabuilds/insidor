@@ -46,6 +46,23 @@ export const tapeBroken = (coins: number | null): boolean => coins === null || c
 export const judgingBroken = (judged: number): boolean => judged < JUDGED_MIN;
 
 /**
+ * ★ YES POSTS READ AGAIN (2026-11-24). A post the judge says yes to joins For You only on a later
+ * reading that shows it clearing the views bar, so it must be read again soon after it is found.
+ * From at least 20 Nov the runner's re-read queue left most of them on their first reading for
+ * hours (35–86% of the young yeses at each sample; the post behind $JIMMY, ~12x on 23 Nov, never
+ * reached For You) while every bar above stayed green. Counted over the yeses posted 30 to 90
+ * minutes ago that are not on For You (store 0192 internal.yes_unread).
+ */
+/** More than this share of them still on one reading is broken... */
+export const YES_UNREAD_PCT = 25;
+/** ...out of at least this many: a quiet hour's two or three say nothing either way. */
+export const YES_UNREAD_MIN = 10;
+
+export const yesUnreadPct = (oneReading: number, yeses: number): number => (yeses === 0 ? 0 : Math.round((100 * oneReading) / yeses));
+
+export const rereadsBroken = (oneReading: number, yeses: number): boolean => yeses >= YES_UNREAD_MIN && yesUnreadPct(oneReading, yeses) > YES_UNREAD_PCT;
+
+/**
  * ★ OUTPUT, NOT ONLY RUNNING (the owner, 2026-10-31: "this cant happen again with every change we
  * make or new upgrade"). On 30 Oct a picture change left the namer naming almost nothing; every bar
  * above stayed green because each watches whether a step runs. These watch what two steps PRODUCE —

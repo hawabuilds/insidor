@@ -35,6 +35,11 @@
  * asks this per pass; tools/narrative-archive.ts runs the same rule once over every narrative already
  * made, newer into older.
  *
+ * ★ THE SAME CHARACTER, ASKED (policy.v264 `archive.character`). Under the bar, a candidate whose picture
+ * is at least `character.floor` alike to a narrative's may still be the same made-up character in a new
+ * scene; `characterAsks` says which pairs to put to the open model, `characterJoins` turns its yeses into
+ * joins. The model, not the likeness, decides; real people never count (prompts same-character.txt).
+ *
  * What breaks if changed carelessly: the bar and the share. Lowered, an old narrative becomes a
  * magnet for every post that reuses a common picture, and nothing ever leaves it on its own.
  */
@@ -73,9 +78,9 @@ export interface ArchiveCandidate {
 
 export interface ArchiveJoin {
   readonly into: string;
-  /** The candidate's posts that carry the narrative's picture or video. */
+  /** The candidate's posts that carry the narrative's picture or video (or, for `character`, the post the model said yes for). */
   readonly matched: readonly string[];
-  readonly how: 'video' | 'picture';
+  readonly how: 'video' | 'picture' | 'character';
   /** The best picture likeness among them; 1 for a video. */
   readonly score: number;
 }
@@ -147,6 +152,110 @@ export function archiveJoins(
       .sort((x, y) => y[1].matched.size - x[1].matched.size || y[1].score - x[1].score || (sizeOf.get(y[0]) ?? 0) - (sizeOf.get(x[0]) ?? 0) || x[0].localeCompare(y[0]))[0];
     if (pick === undefined) continue;
     out.set(c.key, { into: pick[0], matched: c.posts.map((x) => x.itemId).filter((id) => pick[1].matched.has(id)), how: pick[1].how, score: pick[1].score });
+  }
+  return out;
+}
+
+/* ── the same character in a new scene (policy.v264 `archive.character`) ── */
+
+/**
+ * One question for the open model: is the post's picture the same made-up character as the narrative
+ * picture `entryId`'s? `score` is the two pictures' likeness (for a second picture, the first's: the
+ * narrative's rank); `key` the candidate's.
+ */
+export interface CharacterAsk {
+  readonly key: string;
+  readonly postId: string;
+  readonly narrativeId: string;
+  readonly entryId: string;
+  readonly score: number;
+}
+
+/** The asked pair's id: one post against one picture of one narrative is asked once. */
+export const characterAskId = (postId: string, narrativeId: string, entryId: string): string => `${postId}|${narrativeId}|${entryId}`;
+
+/**
+ * ★ WHICH CANDIDATES ASK THE MODEL, AND ABOUT WHICH NARRATIVES. A picture vector reads the whole scene,
+ * so the same made-up character in a new scene ($hello's CGI man in a watermelon suit, by a river, in a
+ * kitchen) is 0.63-0.90 alike to its narrative's pictures and never reaches `pictureBar`. A candidate
+ * that joined nothing by picture or video (`joined` holds those keys) asks about the
+ * `narrativesPerPost` narratives its pictures are most alike to, from `floor` up to `pictureBar` — the
+ * likeness of a narrative is its best entry against the candidate's best post — closest first. A
+ * candidate any of whose posts is at the bar with a narrative asks nothing: that is a picture join's
+ * call, and the archive rule already made it. Pairs `asked` before, the owner's blocks, a narrative the
+ * post is in and the candidate's own narrative are never asked. Pure: the runner asks and caps.
+ *
+ * ★ A SECOND PICTURE, WHEN THE NARRATIVE HAS ONE. When the narrative keeps another picture the same post
+ * is also in the band with, that one is asked too, and the join needs both yeses: one odd post of a
+ * narrative (a hippo poster kept in a Jensen narrative) must not pull posts in on its own.
+ */
+export function characterAsks(
+  candidates: readonly ArchiveCandidate[],
+  archive: readonly ArchiveNarrative[],
+  joined: ReadonlySet<string>,
+  blocked: (itemId: string, narrativeId: string) => boolean,
+  asked: (askId: string) => boolean,
+  p: Policy,
+): readonly CharacterAsk[] {
+  const a = p.narrative.archive;
+  const c = a.character;
+  if (!a.on || !c.on) return [];
+  const out: CharacterAsk[] = [];
+  for (const cand of candidates) {
+    if (joined.has(cand.key) || cand.posts.length === 0) continue;
+    const best = new Map<string, { postId: string; entryId: string; score: number; second: string | null }>();
+    let atBar = false;
+    for (const post of cand.posts) {
+      if (post.picture === null) continue;
+      for (const n of archive) {
+        if (n.id === cand.key || n.members.has(post.itemId)) continue;
+        const scored: { id: string; s: number }[] = [];
+        for (const e of n.entries) {
+          if (e.picture === null) continue;
+          const s = dot(post.picture, e.picture);
+          if (s >= a.pictureBar) atBar = true;
+          scored.push({ id: e.itemId, s });
+        }
+        scored.sort((x, y) => y.s - x.s || x.id.localeCompare(y.id));
+        const top = scored[0];
+        const held = best.get(n.id);
+        if (top === undefined || (held !== undefined && top.s <= held.score)) continue;
+        const next = scored[1];
+        best.set(n.id, { postId: post.itemId, entryId: top.id, score: top.s, second: next !== undefined && next.s >= c.floor ? next.id : null });
+      }
+    }
+    if (atBar) continue;
+    const ranked = [...best]
+      .filter(([id, b]) => b.score >= c.floor && b.score < a.pictureBar && !blocked(b.postId, id))
+      .sort((x, y) => y[1].score - x[1].score || x[0].localeCompare(y[0]))
+      .slice(0, c.narrativesPerPost);
+    for (const [id, b] of ranked) {
+      const entries = b.second === null ? [b.entryId] : [b.entryId, b.second];
+      /* A pair settled as no or unsure settles the narrative: its other picture is not asked. */
+      if (entries.some((e) => asked(characterAskId(b.postId, id, e)))) continue;
+      for (const e of entries) out.push({ key: cand.key, postId: b.postId, narrativeId: id, entryId: e, score: b.score });
+    }
+  }
+  return out;
+}
+
+/**
+ * The joins the model's answers make: each candidate joins the closest narrative whose every asked
+ * picture it was told "yes" about, its whole group with it (the group's posts already share one
+ * subject). Only "yes" joins: "no", "unsure" and no answer leave it where it was. `yes` holds
+ * `characterAskId`s, this pass's and earlier passes' alike, so a yes stands while the post is loose.
+ */
+export function characterJoins(asks: readonly CharacterAsk[], yes: ReadonlySet<string>): ReadonlyMap<string, ArchiveJoin> {
+  const byNarrative = new Map<string, CharacterAsk[]>();
+  for (const x of asks) {
+    const k = `${x.key}|${x.narrativeId}`;
+    byNarrative.set(k, [...(byNarrative.get(k) ?? []), x]);
+  }
+  const out = new Map<string, ArchiveJoin>();
+  for (const group of [...byNarrative.values()].sort((l, r) => r[0]!.score - l[0]!.score || l[0]!.narrativeId.localeCompare(r[0]!.narrativeId))) {
+    const x = group[0]!;
+    if (out.has(x.key) || !group.every((g) => yes.has(characterAskId(g.postId, g.narrativeId, g.entryId)))) continue;
+    out.set(x.key, { into: x.narrativeId, matched: [x.postId], how: 'character', score: x.score });
   }
   return out;
 }

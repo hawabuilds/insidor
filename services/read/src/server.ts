@@ -56,6 +56,7 @@ import type { PreparedAnswers } from './prepared.ts';
 import { handle, type Deps } from './routes.ts';
 import type { BoardStream } from './stream.ts';
 import type { LiveCoins } from './live-coins.ts';
+import { isOvernightPath, type OvernightReply } from './overnight.ts';
 
 export interface ServerDeps extends Deps {
   readonly allowedOrigins: readonly string[];
@@ -77,6 +78,11 @@ export interface ServerDeps extends Deps {
   readonly liveCoins?: LiveCoins;
   /** The replies kept ready in memory (prepared.ts). Absent: every request is built as it arrives. */
   readonly prepared?: PreparedAnswers;
+  /**
+   * The owner's briefing feed (overnight.ts), answered here because its key may come in a header and
+   * `handle` never sees headers. Null from it, or absent: the URL falls through to an ordinary 404.
+   */
+  readonly overnight?: (rawUrl: string, headers: IncomingMessage['headers']) => Promise<OvernightReply | null>;
 }
 
 /** What a browser is told about a reply it may keep: keep it for yourself, and ask before each use. */
@@ -193,6 +199,28 @@ export function createReadServer(deps: ServerDeps): Server {
         });
         return;
       }
+    }
+
+    /* ★ The briefing feed (overnight.ts): behind a key, never kept by any cache, so it is written here
+       with `no-store`, no ETag and no edge header — not through `send`, which would add them. */
+    const overnight = deps.overnight;
+    if (overnight !== undefined && req.method === 'GET' && isOvernightPath(req.url ?? '/')) {
+      const enc = encodingFor(header(req.headers['accept-encoding']));
+      overnight(req.url ?? '/', req.headers)
+        .then((reply) => (reply === null ? handle('GET', req.url ?? '/', deps, clientOf(req)) : reply))
+        .then((reply) => prepare(reply, enc === null ? [] : [enc]))
+        .then((p) => {
+          const coded = enc === 'br' ? p.br : enc === 'gzip' ? p.gzip : null;
+          const bytes = coded ?? p.body;
+          res.writeHead(p.status, { ...routed, ...(coded === null ? {} : { 'content-encoding': enc as string }), 'content-length': String(bytes.length) });
+          res.end(bytes);
+        })
+        .catch((e: unknown) => {
+          deps.log.error('overnight failed', { err: errorText(e) });
+          if (!res.headersSent) res.writeHead(500, base);
+          res.end('{"error":"server error"}');
+        });
+      return;
     }
 
     /* `handle` catches its own failures and answers 500 opaquely. This catch is for

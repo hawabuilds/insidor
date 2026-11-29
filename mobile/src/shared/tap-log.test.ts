@@ -1,4 +1,4 @@
-/** A tapped notification's trail is sent only when it holds a tap, merged in time order (tap-log.ts). */
+/** A tapped notification's trail is sent only when it holds a tap or something the phone could not say at the time, merged in time order (tap-log.ts). */
 
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
@@ -16,6 +16,13 @@ test('★ the worker\'s and the page\'s rows are sent as one trail, in time orde
 test('★ a start with no tap in its trail sends nothing', () => {
   assert.deepEqual(trailToSend([row(1, 'page', 'boot'), row(2, 'page', 'look'), row(3, 'page', 'gate')], []), []);
   assert.equal(trailToSend([row(1, 'page', 'boot')], [row(2, 'sw', 'click')]).length, 2, 'a tap the page never heard is exactly what must be sent');
+});
+
+test('★ a crash that could not be reported, a wrong page size and a list that gave up are sent with no tap', () => {
+  const boot = [row(1, 'page', 'boot'), row(2, 'page', 'look'), row(3, 'page', 'gate')];
+  assert.equal(trailToSend([...boot, row(4, 'page', 'crash'), row(4, 'page', 'crash')], []).length, 5, 'the crash of an open that never reached its sign-in');
+  assert.equal(trailToSend([...boot, row(4, 'page', 'page-size')], []).length, 4);
+  assert.equal(trailToSend([...boot, row(4, 'page', 'list-stopped')], []).length, 4);
 });
 
 test('the phone is named by kind and system version, nothing more', () => {

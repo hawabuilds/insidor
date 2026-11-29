@@ -369,6 +369,14 @@ export interface Item {
   readonly refersTo?: readonly ItemId[];
 
   /**
+   * For a reply: the first post of the thread it was posted in, as the source named it. Absent when
+   * the post is not a reply, or the source did not say. A coin's link to a reply is followed to this
+   * post (core match/coin-origin.ts): $JaoJiu named a @grok reply under the zoo post it was about.
+   * Never counted as a reproduction: a reply is talk under a post, not a re-showing of it.
+   */
+  readonly threadOf?: ItemId;
+
+  /**
    * The post `reproductionOf` names, as the source sent it INSIDE this post's own payload: its
    * words, its pictures and who posted it, at no extra read. Absent when the source sent only the
    * pointer (or none). Kept apart from the post itself, never stored as a post row: a post we only

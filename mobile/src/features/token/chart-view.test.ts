@@ -30,10 +30,11 @@ test('the source is asked only for a timeframe it serves; 1s is a second long', 
   assert.equal(periodMs('all', 6 * H), 5 * 60_000);
 });
 
-test('★ a coin on its curve or under a day old opens on All; an older one on 1h', () => {
+test('★ every coin opens on All, zoomed out to its whole life (the owner, 2026-11-24)', () => {
   assert.equal(defaultView({ onCurve: true, launchedAt: null, now: 0 }), 'all');
   assert.equal(defaultView({ onCurve: false, launchedAt: 0, now: 3 * H }), 'all');
-  assert.equal(defaultView({ onCurve: false, launchedAt: 0, now: 30 * H }), '1h');
+  assert.equal(defaultView({ onCurve: false, launchedAt: 0, now: 30 * H }), 'all');
+  assert.equal(defaultView({ onCurve: false, launchedAt: null, now: 0 }), 'all');
 });
 
 test('1s candles are built from trades alone, a bad print left out', () => {

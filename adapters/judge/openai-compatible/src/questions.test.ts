@@ -11,13 +11,13 @@ import assert from 'node:assert/strict';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { Budget } from '@insidor/contracts/ports/meter.ts';
 import { NAME_INSTRUCTIONS, NAME_PROMPT_SHA, NAME_SYSTEM } from '@insidor/judge-anthropic/name-guess.ts';
-import { COIN_POST_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
+import { COIN_POST_PROMPT, SAME_CHARACTER_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
 import { TRANSLATE_INSTRUCTIONS, TRANSLATE_PROMPT_SHA } from '@insidor/judge-anthropic/translate.ts';
 import { inMemoryMeter } from '@insidor/meter';
 import { VendorUnavailable } from '@insidor/vendor-kit';
 
 import { unchanged } from './questions.ts';
-import { chatBodyFromMessages, coinPostText, messagesReplyOf, openChatClient, openCoinPostCheck, openNamer, openSameSubject, openTranslator, type HostModel } from './index.ts';
+import { chatBodyFromMessages, coinPostText, messagesReplyOf, openChatClient, openCoinPostCheck, openNamer, openSameCharacter, openSameSubject, openTranslator, type HostModel } from './index.ts';
 
 const AT = 1_800_000_000_000;
 const P = DEFAULT_POLICY;
@@ -145,6 +145,24 @@ test('★ the same-subject question shows both pictures as data URLs with the pr
   /* An unreadable picture: null, and no call. */
   assert.equal((await q.sameSubject(img('https://pics.invalid/dead.jpg'), img('https://pics.invalid/b.jpg'), BUDGET)).value, null);
   assert.equal(host.calls.length, 1);
+});
+
+test('★ the same-character question sends its own words under its own prompt id and ledger line, and answers the word', async () => {
+  const host = fakeHost([() => json(200, reply({ answer: 'yes' }))]);
+  const { meter, base } = deps(host.fetch);
+  const q = openSameCharacter(base, DEFAULT_POLICY.narrative.archive.character.maxOutputTokens);
+  assert.equal(q.sameSubjectPromptId, `same-character@${SAME_CHARACTER_PROMPT.sha}:${MODEL.id}`);
+  assert.notEqual(SAME_CHARACTER_PROMPT.sha, SAME_SUBJECT_PROMPT.sha);
+  assert.ok(SAME_CHARACTER_PROMPT.text.includes('Real people are never characters here'));
+  assert.ok(SAME_CHARACTER_PROMPT.text.includes('First write, for each image, the one main character'));
+  const img = (u: string) => ({ kind: 'image' as const, uri: u, width: null, height: null, durationMs: null });
+  const r = await q.sameSubject(img('https://pics.invalid/a.jpg'), img('https://pics.invalid/b.jpg'), BUDGET);
+  assert.equal(r.value, 'yes');
+  assert.equal(r.spend.endpoint, 'same-character');
+  const parts = userParts(host.calls[0]!);
+  assert.deepEqual(parts.map((p) => p.type), ['image_url', 'image_url', 'text']);
+  assert.equal(parts[2]?.text, SAME_CHARACTER_PROMPT.text);
+  assert.ok(meter.spentUsd('router') >= 0);
 });
 
 test('a same-subject question the host refused THROWS (after booking $0), so the failover can tell it from "no answer"', async () => {

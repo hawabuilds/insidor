@@ -29,11 +29,18 @@ export function posterPicBase(posterBase: string | undefined, coinLogoBase: stri
   return /\/coin-logos$/.test(logos) ? logos.replace(/\/coin-logos$/, '/author-pics') : '';
 }
 
-/** The pictures to try, in order; empty when there is nothing to load (the letter shows). */
-export function posterPicSources(file: string | null, link: string | null, base: string): readonly string[] {
+/**
+ * The pictures to try, in order; empty when there is nothing to load (the letter shows).
+ *
+ * ★ A MISSING VALUE IS NO PICTURE, NOT A CRASH (2026-11-24). The types say string or null, but a
+ * read kept on the phone from an older build can lack the field altogether (shared/kept-reads.ts);
+ * the coin page's poster crashed the whole screen that way. Anything that is not a string draws
+ * the letter, as null does.
+ */
+export function posterPicSources(file: string | null | undefined, link: string | null | undefined, base: string): readonly string[] {
   const out: string[] = [];
-  if (base !== '' && file !== null && FILE.test(file)) out.push(`${base}/${file}`);
-  if (link !== null && link.startsWith('https://')) {
+  if (base !== '' && typeof file === 'string' && FILE.test(file)) out.push(`${base}/${file}`);
+  if (typeof link === 'string' && link.startsWith('https://')) {
     /* ★ X's profile pictures at their 400px size (the owner, 2026-10-25: "profiles made with X
        accounts have a blurry pfp"): a sign-in with X stores the 48px `_normal` rendition, and a
        profile page draws it many times larger. The same picture is served at `_400x400`; the link as

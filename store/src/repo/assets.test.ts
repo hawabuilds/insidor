@@ -273,12 +273,14 @@ test('★ the chain list is the chains we have OBSERVED, because the rail reads 
   await new PgAssetRepo(db).chains();
   const { sql, params } = last();
 
-  assert.match(sql, /where origin = any\(\$\d+::text\[\]\)/);
+  assert.match(sql, /a\.origin = any\(\$\d+::text\[\]\)/);
   const bound = params.find((p) => Array.isArray(p)) as string[] | undefined;
   assert.deepEqual([...(bound ?? [])].sort(), [...OBSERVED_ASSET_ORIGINS].sort());
   assert.equal((bound ?? []).includes('fixture'), false, '★ a seeded chain would reach the rail');
   /* Still ordered, so a caller looping over it does the same work in the same order twice. */
-  assert.match(sql, /order by chain/);
+  assert.match(sql, /order by c\.chain/);
+  /* Read as a skip through the (chain, minted_at) index, never a scan of every coin (2026-11-24). */
+  assert.doesNotMatch(sql, /select distinct chain/);
 });
 
 test("the creator's opening buy is written once, and a missing field stays missing", async () => {

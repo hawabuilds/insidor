@@ -45,6 +45,7 @@ import { BudgetRefused } from '@insidor/vendor-kit';
 
 import { errorText, type Logger } from '../log.ts';
 import type { CoinLinkHandOff } from './coin-link-hand-off.ts';
+import { isRateLimit } from './gateway-rest.ts';
 import { checkPair, type PairCheckDeps } from './image-pairs.ts';
 import { reuseCoinPicture } from './picture-reuse.ts';
 import { samePictureMemo, type SamePictureRead } from './same-picture-memo.ts';
@@ -150,8 +151,11 @@ export async function readCoinMetadata(
     await deps.coins.recordMetadata(coin.assetKey, { outcome: 'read', contentId: read.cid, name: m.name, ticker: m.ticker, description: m.description, imageUri: m.imageUri, socialLink: m.links.social, website: m.links.website, chatLink: m.links.chat }, now);
     return m;
   } catch (e) {
-    deps.log.warn('coin metadata unavailable; tried again later', { coin: coin.assetKey, err: errorText(e) });
-    await deps.coins.recordMetadata(coin.assetKey, { outcome: 'unavailable', contentId: null, name: null, ticker: null, description: null, imageUri: null, socialLink: null, website: null, chatLink: null }, now);
+    /* A gateway's limit is not the coin's failure (gateway-rest.ts): recorded unavailable, so it is read
+       again next pass, but not charged one of its `metadataAttempts`. */
+    const counted = !isRateLimit(e);
+    deps.log.warn('coin metadata unavailable; tried again later', { coin: coin.assetKey, err: errorText(e), counted });
+    await deps.coins.recordMetadata(coin.assetKey, { outcome: 'unavailable', contentId: null, name: null, ticker: null, description: null, imageUri: null, socialLink: null, website: null, chatLink: null }, now, counted);
     return null;
   }
 }

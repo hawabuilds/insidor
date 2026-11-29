@@ -394,6 +394,12 @@ test('a host of its own is sent the plain chat body: no provider pin, no usage r
   assert.ok(!('reasoning' in routed));
 });
 
+test('★ a model the router runs only thinking (Gemini 3) is asked to think little; a thinking model elsewhere is told not to; others get no field', () => {
+  assert.deepEqual(routerFields(true, [], 'google/gemini-3.8-flash')['reasoning'], { effort: 'low' });
+  assert.deepEqual(routerFields(true, [], 'nvidia/nemotron-3.5-super-vl')['reasoning'], { enabled: false });
+  assert.ok(!('reasoning' in routerFields(true, [], 'google/gemma-3-27b-it')));
+});
+
 /* ── the answer cap ───────────────────────────────────────────────────── */
 
 test('★ a body with no answer cap, or one above the client\'s budget, is refused before anything is sent', async () => {
@@ -447,4 +453,11 @@ test('★ with linkPictures a public X picture is checked by its first byte and 
   assert.notEqual(other?.base64, '');
   const plain = await openChatClient(base).frame('https://pbs.twimg.com/media/abc.jpg');
   assert.equal(plain?.url, undefined, 'off by default');
+});
+
+test('★ a policy model role names its router model; any other name is the router id itself', async () => {
+  const { routerModelFor, MODEL_ROLES } = await import('./index.ts');
+  assert.equal(routerModelFor('strong-vision'), MODEL_ROLES['strong-vision']);
+  assert.ok(/^[a-z0-9-]+\/[a-z0-9.-]+$/.test(MODEL_ROLES['strong-vision'] ?? ''));
+  assert.equal(routerModelFor('vendor/some-model'), 'vendor/some-model');
 });

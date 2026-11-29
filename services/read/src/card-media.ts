@@ -33,6 +33,12 @@
  * indexed read for the ids already in hand, and every card on every list has it at once, the
  * month-old ones on the scroll included. A missing table is never a 500.
  *
+ * ★ A POST DRAWN FROM ITS LISTING GETS THE SAME FACTS (`listedMedia`): a narrative's row on the
+ * Narratives tab, and a post on a narrative's page that no feed holds a card for. Both draw the
+ * post from the narrative's own listing, and both must lay its media out as a For You card would
+ * (the owner, 2026-11-22: "optimize narratives too"), so the one rule here says what such a post
+ * carries: the shown picture's size, the gallery, whether it is a video, and the file to play.
+ *
  * What breaks if changed carelessly: matching the shown picture by its place in the list rather
  * than by its link gives a card the shape of a picture it is not showing. The numbers must stay
  * the source's own pixels, positive and finite: the phone divides one by the other. And a gallery
@@ -125,6 +131,33 @@ export function galleryOf(media: unknown): Gallery | null {
     };
   });
   return { items, more: stills.length - items.length };
+}
+
+/** What a post drawn from its listing carries about its media, as a feed card would. */
+export interface ListedMedia {
+  /** The shown picture is a still of the post's video. */
+  readonly thumbIsVideo: boolean;
+  readonly thumbSize?: PictureSize;
+  readonly gallery?: Gallery;
+  /** The post's own playable file, by the post sheet's rule. */
+  readonly video?: { readonly playUrl: string; readonly loops: boolean };
+}
+
+/**
+ * A listed post's media facts from its stored media and the link of the picture its listing shows.
+ * Which entry plays, and whether it loops, is the post sheet's rule (sheet-media.ts), so a listed
+ * post never plays a file the sheet would refuse.
+ */
+export function listedMedia(media: unknown, link: unknown): ListedMedia {
+  const played = sheetMedia(media);
+  const size = pictureSize(media, link);
+  const gallery = galleryOf(media);
+  return {
+    thumbIsVideo: played !== null && (played.kind === 'video' || played.playUrl !== null),
+    ...(size === null ? {} : { thumbSize: size }),
+    ...(gallery === null ? {} : { gallery }),
+    ...(played !== null && played.playUrl !== null ? { video: { playUrl: played.playUrl, loops: played.loops } } : {}),
+  };
 }
 
 /** The first size any of these media lists holds for the picture. */

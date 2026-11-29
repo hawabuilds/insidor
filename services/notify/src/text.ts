@@ -334,6 +334,16 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       const mc = cap(f);
       /* The early pick widened to everyone (services/runner work/early-pick.ts): the same words as the owner's. */
       if (f['early'] === true) return earlyText(f);
+      /* ★ A key person's post about a running coin (services/runner work/key-people.ts): "@rajgokal just posted,
+         and $JENSEN is running" / '"if you're in high fashion…". $170K cap, $1.9M traded in the last hour.' Facts only: who
+         posted, the coin, and its market — never why we tied them. */
+      if (f['keyPerson'] === true) {
+        const v = n(f['mcUsd']);
+        const traded = n(f['volume1hUsd']);
+        const market = [v === null || v <= 0 ? null : `$${compact(v)} cap`, traded === null || traded <= 0 ? null : `$${compact(traded)} traded in the last hour`].filter((x): x is string => x !== null);
+        const said = words !== null ? `"${words}".` : 'A new post.';
+        return { title: `${who === '' ? 'A key account' : who} just posted, and ${ticker(f)} is running`, body: market.length === 0 ? said : `${said} ${market.join(', ')}.` };
+      }
       /* The runner hand-over (launch.ts): "A new coin from @X's post is running: $TICKER, $45K cap" / '"Falcon 9 lands…".' */
       if (f['runner'] === true) {
         const v = n(f['mcUsd']);
@@ -536,6 +546,16 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
           body: `${judged ?? 'Few'} ${judged === 1 ? 'post' : 'posts'} judged in the last ${n(f['windowMinutes']) ?? 30} minutes. New posts are not judged, so nothing new reaches For You.`,
         };
       }
+      if (f['what'] === 'rereads') {
+        /* health-alarm.ts: judged-yes posts left on their first view reading, so they cannot join For You. */
+        if (back) return { title: 'Yes posts are read again', body: long === null ? 'Posts the judge said yes to get their next view reading again.' : `Posts the judge said yes to get their next view reading again after ${long}.` };
+        const yeses = n(f['yeses']);
+        const one = n(f['oneReading']);
+        return {
+          title: 'Yes posts are not being read again',
+          body: `${one ?? 'Most'} of ${yeses ?? 'the'} posts the judge said yes to in the last hour still have only their first view count. They cannot reach For You until they are read again.`,
+        };
+      }
       if (f['what'] === 'names' || f['what'] === 'matching') {
         /* health-alarm.ts's output bars: a step that still runs but has stopped producing. */
         const names = f['what'] === 'names';
@@ -689,7 +709,21 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       const count = (v: unknown): string => (n(v) ?? 0).toLocaleString('en-US');
       return {
         title: `Launch data: ${count(f['launches'])} launches, ${count(f['smart'])} smart wallets, ${count(f['teams'])} teams`,
-        body: `Rug within an hour: ${pct(f['rugPct'])} of ${count(f['rugN'])}. Pushes about a coin that ran: ${pct(f['pushBefore'])}, ${pct(f['pushAfter'])} with a $13k early line (${count(f['pushN'])} pushes). Picks naming the biggest coin: ${pct(f['picksAsPicked'])} as picked, ${pct(f['picksWithRule'])} with the rug and smart-wallet rule (${count(f['picksN'])} posts). Nothing changed; yours to decide.`,
+        body: `${n(f['smartN']) === null ? '' : `Last week, launches with a smart wallet early ran ${pct(f['smartWinPct'])} of ${count(f['smartN'])}, against ${pct(f['baseWinPct'])} of all (list learned on the weeks before). `}Rug within an hour: ${pct(f['rugPct'])} of ${count(f['rugN'])}. Pushes about a coin that ran: ${pct(f['pushBefore'])}, ${pct(f['pushAfter'])} with a $13k early line (${count(f['pushN'])} pushes). Picks naming the biggest coin: ${pct(f['picksAsPicked'])} as picked, ${pct(f['picksWithRule'])} with the rug and smart-wallet rule (${count(f['picksN'])} posts). Nothing changed; yours to decide.`,
+      };
+    }
+    case 'judge_scoreboard': {
+      /* The nightly scoreboard (tools/judge-scoreboard.ts), the owner's only: our model held to the judge's
+         volume, on the week's real runners and his Not a meme. The model's junk rate rests on the passes he
+         saw, which are the judge's; the body says how many it stands on rather than letting the rate read whole. */
+      const count = (v: unknown): string => (n(v) ?? 0).toLocaleString('en-US');
+      const rate = (not: unknown, of: unknown): string => (n(of) === null || n(of) === 0 ? 'no word yet' : `${Math.round((100 * (n(not) ?? 0)) / (n(of) as number))}% of ${count(of)}`);
+      const names = (v: unknown): string => (Array.isArray(v) ? (v as unknown[]).filter((x): x is string => typeof x === 'string') : []).join(', ');
+      const judgeOnly = names(f['judgeOnly']);
+      const modelOnly = names(f['modelOnly']);
+      return {
+        title: `Our model vs the judge: runners ${count(f['modelRunners'])} vs ${count(f['judgeRunners'])} of ${count(f['runnersJudged'])}`,
+        body: `Last ${count(f['days'])} days, same volume (${count(f['judgePasses'])} passes). Runners only the judge caught: ${judgeOnly === '' ? 'none' : judgeOnly}. Only the model: ${modelOnly === '' ? 'none' : modelOnly}. Your Not a meme: judge ${rate(f['judgeNot'], f['judgeLabelled'])}, model ${rate(f['modelNot'], f['modelLabelled'])}. Your memes passed: judge ${count(f['judgeMemes'])}, model ${count(f['modelMemes'])} of ${count(f['memes'])}. Nothing changed.`,
       };
     }
     case 'retune_summary': {

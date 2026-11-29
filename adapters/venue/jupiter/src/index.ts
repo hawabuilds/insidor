@@ -117,7 +117,8 @@ export function jupiter(config: JupiterConfig) {
       return readQuote(await response.json());
     },
 
-    async build(quote: PoolQuote, user: string): Promise<{ readonly transactionBase64: string; readonly lastValidBlockHeight: number | null }> {
+    /** `keepWrapped`: pay with, and be paid in, the user's wrapped-SOL account, never wrapping or unwrapping (a pot: its signer may not wrap). */
+    async build(quote: PoolQuote, user: string, opts: { readonly keepWrapped?: boolean } = {}): Promise<{ readonly transactionBase64: string; readonly lastValidBlockHeight: number | null }> {
       let response: Response;
       try {
         response = await config.fetch(`${base}/swap/v1/swap`, {
@@ -127,8 +128,8 @@ export function jupiter(config: JupiterConfig) {
           body: JSON.stringify({
             quoteResponse: quote.raw,
             userPublicKey: user,
-            /* SOL is wrapped and unwrapped around the swap, so a person never holds wrapped SOL. */
-            wrapAndUnwrapSol: true,
+            /* SOL is wrapped and unwrapped around the swap, so a person never holds wrapped SOL; a pot keeps its wrapped SOL (`keepWrapped`). */
+            wrapAndUnwrapSol: opts.keepWrapped !== true,
             dynamicComputeUnitLimit: true,
             prioritizationFeeLamports: { priorityLevelWithMaxLamports: { priorityLevel: 'medium', maxLamports: 4_000_000 } },
           }),

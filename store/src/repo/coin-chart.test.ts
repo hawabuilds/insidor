@@ -75,3 +75,39 @@ test('★ a deploy before 0154 keeps writing the first second (0150) instead of 
   await repo.pruneOpens(T, T);
   assert.deepEqual(sent, ['new', 'old', 'old', 'old'], "tried once, then 0150's columns until a restart");
 });
+
+test('★ a launch\'s bundle (0194) is filled in once after its row, skipped before 0194, and a launch not watched stays NULL', async () => {
+  const sent: { sql: string; params: readonly unknown[] }[] = [];
+  let before0194 = false;
+  const db = {
+    query: async <R>(sql: string, params: readonly unknown[] = []): Promise<R[]> => {
+      sent.push({ sql, params });
+      if (sql.includes('block_buyers') && before0194) throw Object.assign(new Error('column "block_buyers" does not exist'), { code: '42703' });
+      return [] as R[];
+    },
+  } as unknown as Db;
+  const repo = new PgChartRepo(db);
+  const base = { launchedAtMs: T, buyers: 2, buys: 3, devBuyUsd: 10, devBuySol: 0.1, pool: 'pump', blockShare: 0.2, firstBuyers: ['a', 'b'], devSold: null };
+  await repo.writeOpens([{ ...base, address: 'C', blockBuyers: ['b1', 'b2'], bundleTokens: 5_000_000 }, { ...base, address: 'D', blockBuyers: null, bundleTokens: null }]);
+  const update = sent.find((s) => s.sql.includes('block_buyers'));
+  assert.ok(update !== undefined && update.sql.includes('block_buyers is null'), 'filled in once, never over an earlier reading');
+  assert.deepEqual(update.params, [['C'], ['b1 b2'], [5_000_000]], 'a launch not watched (D) is left NULL');
+  /* Before 0194: tried once, then skipped, and the launch rows still go in. */
+  before0194 = true;
+  sent.length = 0;
+  await repo.writeOpens([{ ...base, address: 'E', blockBuyers: [], bundleTokens: 0 }]);
+  await repo.writeOpens([{ ...base, address: 'F', blockBuyers: [], bundleTokens: 0 }]);
+  assert.equal(sent.filter((s) => s.sql.includes('block_buyers')).length, 1);
+  assert.equal(sent.filter((s) => s.sql.includes('insert into internal.launch_open')).length, 2);
+});
+
+test('★ a launch\'s creator wallet (0195) is filled in once, and a launch with no opening buy stays NULL', async () => {
+  const sent: { sql: string; params: readonly unknown[] }[] = [];
+  const db = { query: async <R>(sql: string, params: readonly unknown[] = []): Promise<R[]> => { sent.push({ sql, params }); return [] as R[]; } } as unknown as Db;
+  const repo = new PgChartRepo(db);
+  const base = { launchedAtMs: T, buyers: 2, buys: 3, devBuyUsd: 10, devBuySol: 0.1, pool: 'pump', blockShare: 0.2, firstBuyers: ['a'], devSold: null, blockBuyers: [], bundleTokens: 0 };
+  await repo.writeOpens([{ ...base, address: 'C', dev: 'DevWa11et1111111111111111111111111' }, { ...base, address: 'D', dev: null }]);
+  const update = sent.find((s) => s.sql.includes('set dev = '));
+  assert.ok(update !== undefined && update.sql.includes('o.dev is null'));
+  assert.deepEqual(update.params, [['C'], ['DevWa11et1111111111111111111111111']]);
+});

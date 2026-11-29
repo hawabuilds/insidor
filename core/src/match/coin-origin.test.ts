@@ -99,6 +99,23 @@ test('at the launch a promotion points at its quote before its links, and at its
   assert.equal(promoPointsAt(promo()), null);
 });
 
+/* $JaoJiu, 25 Nov: the coin named a @grok reply (text only) under @khaokheowzoo's baby-hippo post. */
+test("a reply with nothing of its own points at its thread's first post, last, and only when its own media is known", () => {
+  const grok = { itemId: 'x:2125479916686675995', authorKey: 'x:grok', threadOf: 'x:2125478838293651888' };
+  assert.deepEqual(promoPointsAt(promo({ ...grok, hasOwnMedia: false })), { itemId: 'x:2125478838293651888', hop: 'reply' });
+  // its own picture or video: the reply is the meme, followed nowhere
+  assert.equal(promoPointsAt(promo({ ...grok, hasOwnMedia: true })), null);
+  // media not told (every caller but the coin-link step): unchanged, followed nowhere
+  assert.equal(promoPointsAt(promo(grok)), null);
+  // a quote or a link still comes first
+  assert.deepEqual(promoPointsAt(promo({ ...grok, hasOwnMedia: false, reproductionOf: 'x:viral' })), { itemId: 'x:viral', hop: 'quote' });
+  assert.deepEqual(promoPointsAt(promo({ ...grok, hasOwnMedia: false, links: ['x:first'] })), { itemId: 'x:first', hop: 'link' });
+  // the same rules as any hop: the zoo's post is another account's and bigger; a self-reply or a reply bigger than its thread is not followed
+  assert.equal(promoFollows(promo({ ...grok, reach: 0 }), { authorKey: 'x:4886662988', reach: 2_739 }, 'reply'), true);
+  assert.equal(promoFollows(promo({ ...grok, reach: 0 }), { authorKey: 'x:grok', reach: 2_739 }, 'reply'), false);
+  assert.equal(promoFollows(promo({ ...grok, reach: 500_000 }), { authorKey: 'x:4886662988', reach: 2_739 }, 'reply'), false);
+});
+
 test("a promotion is followed to another account's post at least as widely seen, never to its own account's", () => {
   assert.equal(promoFollows(promo(), { authorKey: 'a:elonmusk', reach: 39_738_128 }, 'quote'), true);
   assert.equal(promoFollows(promo(), { authorKey: 'a:elonmusk', reach: null }, 'quote'), true);

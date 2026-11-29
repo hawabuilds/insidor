@@ -27,7 +27,7 @@ import { unclaimedCreatorFees } from '@insidor/venue-solana-pumpfun/curve-trade.
 import { geckoterminal } from '@insidor/market-geckoterminal';
 import { geckoterminalHolders, keyHeaders } from '@insidor/market-geckoterminal/holders.ts';
 import { geckoterminalTokenPrices } from '@insidor/market-geckoterminal/prices.ts';
-import { chainClient, curveAddress, curveProgressOf, INITIAL_REAL_TOKEN_UNITS } from '@insidor/venue-solana-pumpfun';
+import { chainClient, coinHolders as chainHolders, curveAddress, curveProgressOf, holderList as chainHolderList, INITIAL_REAL_TOKEN_UNITS } from '@insidor/venue-solana-pumpfun';
 import { curvePlaces } from '@insidor/venue-solana-pumpfun/curve-rpc.ts';
 
 import { loadReadConfig } from './config.ts';
@@ -45,9 +45,13 @@ import { createBadgeStill } from './badge-still.ts';
 import { createBadgeLive } from './badge-live.ts';
 import { createRunningCoins } from './running-coins.ts';
 import { createCalls } from './calls.ts';
+import { createOvernight } from './overnight.ts';
+import { createScamCheck } from './scam-check.ts';
 import { createLaunchOdds } from './launch-odds.ts';
 import { createMarketWarm } from './market-warm.ts';
 import { heldTradesFrom } from './own-market.ts';
+import { archiveFromEnv, createEarlyBuys } from './early-buys.ts';
+import { chainwatchVolume, LIST_PAGES } from './coin-holders.ts';
 import { dexPool } from './dex-pool.ts';
 import { coinHitFromQuote, createSearch } from './search.ts';
 import { createTradeCard } from './trade-card.ts';
@@ -400,7 +404,18 @@ async function main(): Promise<void> {
     }
     return new Map(addresses.flatMap((a) => { const cap = keptProfiles.get(a)?.profile?.marketCapUsd; return typeof cap === 'number' ? [[a, cap] as const] : []; }));
   };
-  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps };
+  /* The Info tab's holders (coin-holders.ts): three chain calls a coin, kept a minute there. */
+  const rpcForHolders = cfg.rpcUrl;
+  /* ★ Each coin's first-minute buys (early-buys.ts): chainwatch's book for the last hour, the launch archive since 8 Nov. */
+  const early = createEarlyBuys({ chainwatchUrl: cfg.liveUpstreamUrl, archive: archiveFromEnv(process.env), fetch: globalThis.fetch });
+  const holderList = {
+    read: rpcForHolders === null ? null : (mint: string, wallets: readonly string[], solOf: readonly string[]) => chainHolders({ rpcUrl: rpcForHolders, fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }, mint, wallets, solOf),
+    early,
+    ...(rpcForHolders === null ? {} : { list: (mint: string, decimals: number) => chainHolderList({ rpcUrl: rpcForHolders, fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS }, mint, decimals, LIST_PAGES) }),
+    price: async (mint: string) => (await lookupQuotes.quotes([mint])).get(mint)?.priceUsd ?? null,
+    ...(cfg.liveUpstreamUrl === null ? {} : { volume: chainwatchVolume(cfg.liveUpstreamUrl) }),
+  };
+  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, holders: holderList, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */
@@ -408,7 +423,13 @@ async function main(): Promise<void> {
   kept = prepared;
   /* ★ Every trade of the coins on the phones' screens, from the coin watcher (live-coins.ts). */
   const liveCoins = createLiveCoins(cfg.liveUpstreamUrl, log);
-  const server = createReadServer({ ...routeDeps, allowedOrigins: cfg.allowedOrigins, stream, prepared, liveCoins });
+  /* The briefing's scam check (scam-check.ts): the mint account read, and the Info tab's holder read with the phone's own settings. */
+  const scamCheck = createScamCheck({
+    mintAccount: chain === null ? null : (address: string) => chain.tokenAccountState(address),
+    holders: { ...holderList, db: deps.db, log: deps.log },
+  });
+  const overnight = createOvernight({ db: deps.db, key: cfg.overnightKey, calls, runningCoins: routeDeps.runningCoins, scamCheck });
+  const server = createReadServer({ ...routeDeps, allowedOrigins: cfg.allowedOrigins, stream, prepared, liveCoins, overnight });
   /* The badge's sockets: video (badge-video.ts) and full-resolution pictures (badge-still.ts), the only upgrades this service answers. */
   const badgeVideo = createBadgeVideo({ db: deps.db, log });
   /* The badge's full-resolution pictures (badge-still.ts), on the same kind of socket. */

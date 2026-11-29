@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import { execSync } from 'node:child_process';
 import { asDb, createPool, DB_ROLE } from '../store/src/index.ts';
 /* The same bars the alert service checks every five minutes (services/notify health-alarm.ts). */
-import { FLOW_WINDOW_HOURS, flowFallen, flowUsual, JUDGED_MIN, namesFallen, namesPerPost, judgingBroken, logoFailPct, LOGO_FAIL_PCT, picturesBroken, TAPE_MIN_COINS, tapeBroken } from '../services/notify/src/health-bars.ts';
+import { FLOW_WINDOW_HOURS, flowFallen, flowUsual, JUDGED_MIN, namesFallen, namesPerPost, judgingBroken, logoFailPct, LOGO_FAIL_PCT, picturesBroken, rereadsBroken, TAPE_MIN_COINS, tapeBroken, YES_UNREAD_PCT, yesUnreadPct } from '../services/notify/src/health-bars.ts';
 
 const READ = process.env.READ_URL ?? 'https://read-production-a6c0.up.railway.app';
 const DIR = new URL('../reports/health/', import.meta.url);
@@ -52,6 +52,11 @@ const fypWin = (fromH, toH) => one(`select count(*)::int n from public.feed_post
 }
 const shed = await one(`select count(*) filter (where reason = 'T2_budget_shed')::int shed, count(*) filter (where verdict = 'pass')::int pass from internal.decisions where stage = 'track' and decided_at > now() - interval '15 minutes'`);
 now.rereadShedPct = shed.shed + shed.pass ? Math.round((100 * shed.shed) / (shed.shed + shed.pass)) : 0;
+/* Young yes posts still on their first view reading (store 0192; health-bars.ts `rereadsBroken`, 24 Nov). */
+{
+  const y = await one(`select yeses, one_reading from internal.yes_unread(now())`);
+  now.yesUnread = { yeses: y.yeses, oneReading: y.one_reading, pct: yesUnreadPct(y.one_reading, y.yeses) };
+}
 const langs = (await db.query(`select i.lang, count(*) filter (where f.found_at > now() - interval '3 hours')::int now3, count(*) filter (where f.found_at between now() - interval '27 hours' and now() - interval '24 hours')::int yday3
   from internal.item_found_by f join public.item i on i.item_id = f.item_id where f.found_at > now() - interval '27 hours' and f.lane <> 'judged' group by 1 order by 3 desc limit 12`));
 now.findsByLang = Object.fromEntries(langs.map((r) => [r.lang ?? '-', `${r.now3}/${r.yday3}`]));
@@ -85,6 +90,7 @@ const floor = (k, min) => { if (now[k] < min) red.push(`${k} ${now[k]} under ${m
 floor('fypPosts', 40); floor('fypFreshPct', 80); floor('popularFreshPct', 50);
 if (tapeBroken(now.tapeCoins < 0 ? null : now.tapeCoins)) red.push(`tapeCoins ${now.tapeCoins} under ${TAPE_MIN_COINS}`);
 if (judgingBroken(now.judgedLast30m)) red.push(`judgedLast30m ${now.judgedLast30m} under ${JUDGED_MIN}`);
+if (rereadsBroken(now.yesUnread.oneReading, now.yesUnread.yeses)) red.push(`yes posts on one reading: ${now.yesUnread.oneReading} of ${now.yesUnread.yeses} (${now.yesUnread.pct}%, over ${YES_UNREAD_PCT}%) — they cannot reach For You`);
 for (const [step, c] of Object.entries(now.flow)) {
   if (step === 'names') {
     const f = now.flowForYou;

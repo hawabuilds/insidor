@@ -1,0 +1,47 @@
+/*
+ * The Wallet tab in design A (WalletA.tsx), the same frame as the Pot screen (features/pot pot.module.css):
+ * a top bar of your picture, the Wallet | Pot switch and the round buttons; the value with its cents quiet;
+ * its move with a tinted percent pill and the range pills; the line; the cash row; the lists. The page has
+ * no side padding of its own because the lists' rows run to the edge and pad themselves; each block here
+ * adds the gutter. Purple only on Deposit and the switch; green and red only on what moved.
+ */
+
+.page { min-width: 0; padding-bottom: var(--tabbar-space); }
+
+.top { width: 100%; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; }
+.me { justify-self: start; display: grid; border-radius: 50%; }
+.mid { justify-self: center; }
+.right { justify-self: end; display: flex; align-items: center; gap: 8px; }
+/* The bell and the gear were drawn for the banner's glass; on the plain top bar they take A's solid circle. */
+.round, .right > button, .right > a, .right > div > button:first-child { width: 36px; display: grid; place-items: center; border-radius: 50%; color: var(--text-1); height: 36px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+.hero { display: flex; flex-direction: column; padding: 6px var(--gutter) 0; }
+.label { color: var(--text-3); font-size: var(--type-secondary); font-weight: 500; }
+.value { margin-top: 6px; font-size: 42px; font-weight: 700; letter-spacing: -0.035em; line-height: 1; font-variant-numeric: tabular-nums; }
+.cents { color: var(--text-3); }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.move { display: inline-flex; align-items: center; gap: 8px; font-size: var(--type-secondary); font-variant-numeric: tabular-nums; }
+.move b { font-weight: 600; }
+.up { color: var(--up); }
+.down { color: var(--down); }
+.pill { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 7px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.pillUp { background: color-mix(in srgb, var(--up) 13%, transparent); color: var(--up); }
+.pillDown { background: color-mix(in srgb, var(--down) 13%, transparent); color: var(--down); }
+.quiet { margin-top: 4px; color: var(--text-3); font-size: var(--type-caption); }
+.ranges { display: inline-flex; gap: 2px; }
+.ranges button { height: 26px; padding: 0 8px; border-radius: 8px; background: none; color: var(--text-3); font: inherit; font-size: var(--type-caption); font-weight: 600; }
+.ranges .rangeOn { background: var(--tag-bg); color: var(--text-1); }
+
+.chart { margin-top: 12px; }
+.chartNote { margin: 12px var(--gutter) 0; padding: 22px 0; border-radius: var(--r-card); border: 1px dashed var(--hairline); color: var(--text-3); font-size: var(--type-caption); text-align: center; }
+
+.cash { display: flex; align-items: center; gap: 12px; margin: 10px var(--gutter) 0; padding: 12px 12px 12px 14px; border-radius: var(--r-card); background: var(--sheet-card); border: 1px solid var(--sheet-border); }
+.tile { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 11px; background: var(--tag-bg); color: var(--text-1); }
+.cashText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cashText span { color: var(--text-3); font-size: var(--type-caption); }
+.cashText b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deposit, .send { height: 36px; padding: 0 14px; flex: none; border-radius: var(--r-pill); font: inherit; font-size: var(--type-secondary); font-weight: 700; }
+.deposit { background: var(--brand); color: #fff; }
+.send { background: var(--tag-bg); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-1); }
+
+.lists { margin-top: 4px; }

@@ -81,10 +81,12 @@ function Banner({ file }: { file: string | null }) {
 
 /* ── the head ───────────────────────────────────────────────────────── */
 
-export function ProfileHead({ who, back = false, over, beside = null, besideHandle = null, actions, countsFor }: {
+export function ProfileHead({ who, back = false, leading = null, over, beside = null, besideHandle = null, actions, countsFor }: {
   who: Who;
   /** A back button at the top left (a profile reached from somewhere); none on the Portfolio tab. */
   back?: boolean;
+  /** At the top left of the banner, after Back: your own Wallet | Pot switch (features/pot PotCard.tsx). */
+  leading?: ReactNode;
   /** The round buttons at the top right of the banner. */
   over: ReactNode;
   /** A small button at the right, level with the picture (your own Edit profile, as X draws it). */
@@ -109,6 +111,7 @@ export function ProfileHead({ who, back = false, over, beside = null, besideHand
               <BackIcon size={20} />
             </button>
           ) : null}
+          {leading}
           <span className={styles['spacer']} />
           {over}
         </div>
@@ -250,7 +253,7 @@ export function StatsStrip({ catches, state }: { catches: Catches | null; state:
 
 type Read = Extract<Portfolio, { kind: 'read' }>;
 
-export function CoinLists({ data, catches, self, at, hidden = false, noWallet = false, now, asOf = null }: {
+export function CoinLists({ data, catches, self, at, hidden = false, noWallet = false, now, asOf = null, pills = false }: {
   /** The wallet read; null while it loads; 'unavailable' when it could not be read. */
   data: Portfolio | null;
   catches: Catches | null;
@@ -262,12 +265,27 @@ export function CoinLists({ data, catches, self, at, hidden = false, noWallet = 
   now: number;
   /** Rows whose worth is from the last price this phone saw, and when (wallet-view.ts steadyWallet). */
   asOf?: ReadonlyMap<string, number> | null;
+  /** The Wallet tab's design A (features/portfolio WalletA.tsx): a title with a Holdings | Created pill switch instead of the underlined tabs. */
+  pills?: boolean;
 }) {
   const [tab, setTab] = useState<'holdings' | 'created'>('holdings');
   const [all, setAll] = useState(false);
   const read: Read | null = data !== null && data.kind === 'read' ? data : null;
+  const pick = (t: 'holdings' | 'created') => {
+    setTab(t);
+    setAll(false);
+  };
   return (
     <>
+      {pills ? (
+        <div className={styles['pillHead']}>
+          <b>Coins</b>
+          <span className={styles['pillTabs']} role="tablist" aria-label="Coins">
+            <button type="button" role="tab" aria-selected={tab === 'holdings'} className={tab === 'holdings' ? styles['pillOn'] : ''} onClick={() => pick('holdings')}>Holdings</button>
+            <button type="button" role="tab" aria-selected={tab === 'created'} className={tab === 'created' ? styles['pillOn'] : ''} onClick={() => pick('created')}>Created</button>
+          </span>
+        </div>
+      ) : (
       <div className={styles['tabs']} role="tablist" aria-label="Coins">
         <button type="button" role="tab" aria-selected={tab === 'holdings'} className={`${styles['tab']} ${tab === 'holdings' ? styles['tabOn'] : ''}`} onClick={() => { setTab('holdings'); setAll(false); }}>
           Holdings
@@ -276,6 +294,7 @@ export function CoinLists({ data, catches, self, at, hidden = false, noWallet = 
           Created
         </button>
       </div>
+      )}
 
       {hidden ? (
         <div className={styles['empty']}><b>Hidden by {at}</b><p>{at} keeps their trades private.</p></div>

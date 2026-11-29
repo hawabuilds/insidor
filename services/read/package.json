@@ -17,6 +17,7 @@
     "@insidor/core": "workspace:*",
     "@insidor/market-dexscreener": "workspace:*",
     "@insidor/market-geckoterminal": "workspace:*",
+    "@insidor/storage-supabase": "workspace:*",
     "@insidor/venue-solana-pumpfun": "workspace:*",
     "pg": "^8.16.0",
     "sharp": "0.34.4"

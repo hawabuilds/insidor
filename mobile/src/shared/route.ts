@@ -52,7 +52,9 @@ export type Route =
   | { readonly screen: 'alert-settings' }
   /* The Portfolio menu's wallet screens: linked wallets, and importing one. */
   | { readonly screen: 'wallets' }
-  | { readonly screen: 'import' };
+  | { readonly screen: 'import' }
+  /* The pot (features/pot): a second wallet that buys every push, reached from the Portfolio's card. */
+  | { readonly screen: 'pot' };
 
 const FEED: Route = { screen: 'feed' };
 
@@ -111,6 +113,7 @@ export function parseRoute(hash: string): Route {
     case 'leaderboard':
     case 'wallets':
     case 'import':
+    case 'pot':
       return { screen: head };
     /* The tabs' old names: a link saved before a rename still opens the tab. */
     case 'wallet':
@@ -174,6 +177,7 @@ export function tabOf(route: Route): Tab {
     case 'leaderboard':
     case 'wallets':
     case 'import':
+    case 'pot':
       return 'portfolio';
     default:
       return route.screen;

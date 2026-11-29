@@ -131,9 +131,16 @@ import {
   type NarrativeStanding,
   type StoryPlan,
   archiveJoins,
+  characterAskId,
+  characterAsks,
+  characterJoins,
   ownerNameJoins,
   pairKey,
+  type ArchiveCandidate,
+  type ArchiveJoin,
+  type ArchiveNarrative,
 } from '@insidor/core';
+import type { SameSubjectAnswer } from '@insidor/contracts/ports/judge.ts';
 import { answerSide } from '@insidor/judge-openai-compatible/setup.ts';
 import { videoKeyOf } from '@insidor/platform-registry';
 import { gifThumbOf, sameThumbKeys } from './same-thumb.ts';
@@ -157,7 +164,18 @@ const outOfEither = (a: ReadonlyMap<string, ReadonlySet<string>>, b: ReadonlyMap
 };
 
 export interface NarrativeDeps {
-  readonly repo: Pick<PgNarrativeRepo, 'candidates' | 'vectors' | 'reach' | 'calls' | 'setTitle' | 'storedGood' | 'ofPosts' | 'states' | 'byIds'> & Partial<Pick<PgNarrativeRepo, 'live' | 'postNames' | 'standingRows' | 'references' | 'coinTied' | 'barReadings' | 'pastedPosts' | 'english' | 'fightUnasked' | 'setFight' | 'fights' | 'fightPending' | 'fightPosts' | 'showFight' | 'fightWarPosts' | 'fightQuotes' | 'fightRowsOf' | 'ownStarts' | 'openMembers' | 'media' | 'ownerNamed'>>;
+  readonly repo: Pick<PgNarrativeRepo, 'candidates' | 'vectors' | 'reach' | 'calls' | 'setTitle' | 'storedGood' | 'ofPosts' | 'states' | 'byIds'> & Partial<Pick<PgNarrativeRepo, 'live' | 'postNames' | 'standingRows' | 'references' | 'coinTied' | 'barReadings' | 'pastedPosts' | 'english' | 'fightUnasked' | 'setFight' | 'fights' | 'fightPending' | 'fightPosts' | 'showFight' | 'fightWarPosts' | 'fightQuotes' | 'fightRowsOf' | 'ownStarts' | 'openMembers' | 'media' | 'ownerNamed' | 'pictureUris'>>;
+  /**
+   * ★ THE SAME CHARACTER IN A NEW SCENE (policy.v264, Policy.narrative.archive.character): `ask` puts two
+   * pictures to the open model (prompts same-character.txt) through the stored answers and the day's cap,
+   * null when nothing was asked or answered; `inherit` gives each post that joined on a yes its narrative's
+   * link and picture coins as its own candidates, once the pass is written, and says how many it wrote.
+   * Absent: pictures at the bar alone, as before.
+   */
+  readonly character?: {
+    ask(postUri: string, entryUri: string): Promise<SameSubjectAnswer | null>;
+    inherit(joins: readonly CharacterJoined[], nowMs: number): Promise<number>;
+  };
   /** Writes a pass inside one transaction; false before 0093. */
   readonly save: (pass: NarrativePass) => Promise<boolean>;
   /** The applied learned block's own yes/no cutoff (0086) and the model it was chosen on (0094); nulls: none, not recorded. */
@@ -181,6 +199,12 @@ export interface NarrativeDeps {
   readonly now: () => Millis;
 }
 
+/** A post that joined a narrative because the open model said it shows the narrative's character. */
+export interface CharacterJoined {
+  readonly itemId: string;
+  readonly narrativeId: string;
+}
+
 export interface NarrativeResult {
   readonly skipped: string | null;
   readonly considered: number;
@@ -198,6 +222,9 @@ export interface NarrativeResult {
   readonly joinedArchive: number;
   /** New groups and loose good posts that joined the narrative whose title the owner typed, by saying it (policy.v256). */
   readonly joinedOwnerName: number;
+  /** Of `joinedArchive`, the posts the open model said show the narrative's character (policy.v264), and its new questions this pass. */
+  readonly joinedCharacter?: number;
+  readonly askedCharacter?: number;
   /** New narratives made, and narratives given new posts, this pass. */
   readonly created: number;
   readonly grown: number;
@@ -234,6 +261,8 @@ export interface GroupedPass {
   readonly embedUsd: number;
   /** The starting-post step's plan (core group/narrative-origin.ts), for the replay's report. */
   readonly origin?: StoryPlan;
+  /** The posts that joined on the same character this pass (policy.v264): given their narrative's coins once written. */
+  readonly characterJoined?: readonly CharacterJoined[];
 }
 
 const dot = (a: Float32Array, b: Float32Array): number => {
@@ -362,6 +391,11 @@ export function narrativeGrouper(deps: NarrativeDeps) {
   const archive = repo.openMembers !== undefined && repo.media !== undefined
     ? narrativeArchive({ repo: { openMembers: () => repo.openMembers?.() ?? Promise.resolve([]), media: (ids) => repo.media?.(ids) ?? Promise.resolve(new Map()), vectors: (ids, space, kind) => repo.vectors(ids, space, kind) }, policy: () => deps.policy, log: deps.log })
     : null;
+  /* ★ Each same-character question's answer, by post, narrative and picture (core `characterAskId`), held for the
+     process: a no is never asked again, and a yes still joins on a later pass if this one is not written.
+     The stored answers (internal.image_pair_check) make a restart free. */
+  const characterAnswered = new Map<string, SameSubjectAnswer>();
+  const CHARACTER_HELD_MAX = 50_000;
 
   async function vectorsFor(ids: readonly string[], space: string, kind: 'post' | 'picture', cache: Map<string, Float32Array>): Promise<void> {
     const missing = ids.filter((id) => !cache.has(id));
@@ -538,9 +572,9 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     readonly calls: NarrativeCalls;
     readonly gone: ReadonlySet<string>;
     readonly nowMs: number;
-  }): Promise<{ readonly kept: ReturnType<typeof keepNarratives>; readonly joined: number }> {
+  }): Promise<{ readonly kept: ReturnType<typeof keepNarratives>; readonly joined: number; readonly character: readonly CharacterJoined[]; readonly askedCharacter: number }> {
     const p = deps.policy;
-    const unchanged = { kept: input.kept, joined: 0 };
+    const unchanged = { kept: input.kept, joined: 0, character: [] as readonly CharacterJoined[], askedCharacter: 0 };
     if (!p.narrative.archive.on || archive === null) return unchanged;
     await archive.refresh(input.nowMs);
     const asPost = (r: NarrativePostRow) => ({ itemId: r.itemId, picture: pictureVectors.get(r.itemId) ?? null, video: videoKeyOf(r.media) });
@@ -555,9 +589,12 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     const membersOf = new Map(narratives.map((n) => [n.id, n.members] as const));
     const blocked = (itemId: string, narrativeId: string): boolean =>
       (input.removedFrom.get(itemId)?.has(narrativeId) ?? false) || [...(membersOf.get(narrativeId) ?? [])].some((m) => input.calls.apart.has(pairKey(itemId, m)));
-    const joins = archiveJoins(candidates, narratives, blocked, p);
+    const byPicture = archiveJoins(candidates, narratives, blocked, p);
     archive.asked(loose.map((r) => r.itemId));
-    if (joins.size === 0) return unchanged;
+    const byCharacter = await characterStep(candidates, narratives, byPicture, blocked);
+    const joins = new Map<string, ArchiveJoin>([...byPicture, ...byCharacter.joins]);
+    if (joins.size === 0) return { ...unchanged, askedCharacter: byCharacter.asked };
+    const character: CharacterJoined[] = [];
     const grown = new Map([...input.kept.grown].map(([k, v]) => [k, [...v]] as const));
     const add = (target: string, posts: readonly string[]) => {
       const free = posts.filter((m) => !(input.removedFrom.get(m)?.has(target) ?? false));
@@ -570,6 +607,7 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       if (j === undefined) created.push(c);
       else {
         add(j.into, c.members);
+        if (j.how === 'character') for (const m of c.members) character.push({ itemId: m, narrativeId: j.into });
         told.push(`${c.members.length} posts → ${j.into} (${j.how} ${j.score.toFixed(3)}, ${j.matched.length} carry it)`);
       }
     }
@@ -577,10 +615,60 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       const j = joins.get(`post:${r.itemId}`);
       if (j === undefined) continue;
       add(j.into, [r.itemId]);
+      if (j.how === 'character') character.push({ itemId: r.itemId, narrativeId: j.into });
       told.push(`${r.itemId} → ${j.into} (${j.how} ${j.score.toFixed(3)})`);
     }
-    deps.log.info('posts joined an older narrative of the same meme', { joined: told.length, held: archive.size(), joins: told.slice(0, 20) });
-    return { kept: { grown, created }, joined: told.length };
+    deps.log.info('posts joined an older narrative of the same meme', { joined: told.length, character: character.length, askedCharacter: byCharacter.asked, held: archive.size(), joins: told.slice(0, 20) });
+    /* A post the owner removed from the narrative was not added (`add`), so it takes none of its coins. */
+    const placed = character.filter((x) => grown.get(x.narrativeId)?.includes(x.itemId) === true);
+    return { kept: { grown, created }, joined: told.length, character: placed, askedCharacter: byCharacter.asked };
+  }
+
+  /**
+   * ★ THE SAME CHARACTER IN A NEW SCENE (policy.v264, core `characterAsks` / `characterJoins`). The
+   * candidates no picture or video joined ask the open model about the narratives their pictures are
+   * closest to under the bar, at most `perPass` new questions a pass, asked together; a question already
+   * answered is taken from what is held. Only a yes joins. In a dry run nothing is asked: the stored
+   * answers alone (the ask's own rule). A failed question is no answer, never a no.
+   */
+  async function characterStep(
+    candidates: readonly ArchiveCandidate[],
+    narratives: readonly ArchiveNarrative[],
+    joined: ReadonlyMap<string, ArchiveJoin>,
+    blocked: (itemId: string, narrativeId: string) => boolean,
+  ): Promise<{ readonly joins: ReadonlyMap<string, ArchiveJoin>; readonly asked: number }> {
+    const p = deps.policy;
+    const c = p.narrative.archive.character;
+    const none = { joins: new Map<string, ArchiveJoin>(), asked: 0 };
+    const character = deps.character;
+    const pictureUris = deps.repo.pictureUris;
+    if (!c.on || character === undefined || pictureUris === undefined) return none;
+    if (characterAnswered.size > CHARACTER_HELD_MAX) characterAnswered.clear();
+    /* A no or an unsure is settled; a yes is asked about again so it can still join (it is held, never paid twice). */
+    const settled = (id: string): boolean => {
+      const a = characterAnswered.get(id);
+      return a !== undefined && a !== 'yes';
+    };
+    const asks = characterAsks(candidates, narratives, new Set(joined.keys()), blocked, settled, p);
+    const fresh = asks.filter((x) => !characterAnswered.has(characterAskId(x.postId, x.narrativeId, x.entryId))).slice(0, c.perPass);
+    if (fresh.length > 0) {
+      try {
+        const uris = await pictureUris.call(deps.repo, [...new Set(fresh.flatMap((x) => [x.postId, x.entryId]))], p.group.image.space);
+        const answers = await Promise.all(fresh.map(async (x) => {
+          const a = uris.get(x.postId);
+          const b = uris.get(x.entryId);
+          return a === undefined || b === undefined ? null : character.ask(a, b);
+        }));
+        fresh.forEach((x, i) => {
+          const answer = answers[i];
+          if (answer !== null && answer !== undefined) characterAnswered.set(characterAskId(x.postId, x.narrativeId, x.entryId), answer);
+        });
+      } catch (e) {
+        deps.log.warn('same-character questions not asked this pass; the posts stay where they are', { err: errorText(e) });
+      }
+    }
+    const yes = new Set([...characterAnswered].filter(([, a]) => a === 'yes').map(([id]) => id));
+    return { joins: characterJoins(asks, yes), asked: fresh.length };
   }
 
   /**
@@ -1034,6 +1122,7 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       posts: allPosts,
       reach: readings.latest,
       stored: storedOf,
+      characterJoined: archived.character,
       result: {
         considered: rows.length,
         good: good.length,
@@ -1047,6 +1136,8 @@ export function narrativeGrouper(deps: NarrativeDeps) {
         joinedSame: same.joined,
         mergedSame: same.merges.length,
         joinedArchive: archived.joined,
+        joinedCharacter: archived.character.length,
+        askedCharacter: archived.askedCharacter,
         joinedOwnerName: named.joined,
         embedded,
         early: [...early.values()].reduce((sum, l) => sum + l.length, 0),
@@ -1144,6 +1235,17 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     if (deps.mode !== 'live') return { ...grouped.result, skipped: 'dry run: nothing written', titled: 0, usd: 0, ms: deps.now() - started };
     let usd = grouped.embedUsd;
     if (!(await deps.save(grouped.pass))) return none('0093 not applied: nothing written');
+    /* ★ The posts that joined on the same character take their narrative's link and picture coins (policy.v264),
+       only now the pass is written: a candidate for a post in no narrative would be a coin nobody can see why. */
+    const joinedOnCharacter = grouped.characterJoined ?? [];
+    if (joinedOnCharacter.length > 0 && deps.character !== undefined) {
+      try {
+        const wrote = await deps.character.inherit(joinedOnCharacter, deps.now());
+        deps.log.info('posts that joined on the same character took their narrative\'s coins', { posts: joinedOnCharacter.length, candidates: wrote, joins: joinedOnCharacter.slice(0, 20) });
+      } catch (e) {
+        deps.log.warn('same-character posts did not take their narrative\'s coins this pass', { err: errorText(e), posts: joinedOnCharacter.length });
+      }
+    }
     /* What this pass placed is in the archive at once, from the pictures it already holds (policy.v252). */
     archive?.add(grouped.pass.narratives.flatMap((x) => (x.added ?? x.members).map((itemId) => ({ narrativeId: x.id, itemId, picture: pictureVectors.get(itemId) ?? null, media: grouped.posts.get(itemId)?.media }))));
     let titled = 0;

@@ -35,3 +35,25 @@ export const KEY_ACCOUNTS: readonly string[] = [
   'jessepollak',
   'vitalikbuterin',
 ];
+
+/**
+ * THE KEY PEOPLE: the key accounts that are a person, whose OWN post counts whatever its views (the
+ * owner, 2026-11-24: @rajgokal's "white leather bomber", Jensen the White in a white jacket, 8k views,
+ * judged a yes and kept off For You by the views bar while $JENSEN went from ~$150k to $1.1M in the
+ * next twenty minutes — "we shouldve considered regardless because he is the cofounder of solana").
+ * The projector lets such a post the judge said yes to onto For You without the views bar
+ * (services/project key-author.ts).
+ *
+ * People only, never the brands: over the 14 days to 24 Nov the brand accounts' own yes posts were
+ * their promotions (Breakpoint mode, a trader's PnL ad, "Swag esentials"), and those are not the
+ * moment a memecoin starts. A subset of KEY_ACCOUNTS, so a person added here is a key share too.
+ */
+export const KEY_PEOPLE: readonly string[] = [
+  'a1lon9',
+  'aeyakovenko',
+  'rajgokal',
+  'cz_binance',
+  'brian_armstrong',
+  'jessepollak',
+  'vitalikbuterin',
+];

@@ -75,14 +75,14 @@ export interface TradeDeps {
   };
   readonly pool: {
     quote(r: { inputMint: string; outputMint: string; amount: bigint; slippageBps: number }): Promise<PoolQuote>;
-    build(q: PoolQuote, user: string): Promise<Built>;
+    build(q: PoolQuote, user: string, opts?: { readonly keepWrapped?: boolean }): Promise<Built>;
   };
   readonly chain: {
     simulate(b64: string): Promise<Simulation>;
     send(b64: string): Promise<string>;
     tokenBalance(owner: string, mint: string): Promise<{ readonly amount: string; readonly decimals: number | null }>;
   };
-  readonly transfer: { build(r: { from: string; to: string; mint: string | null; amount: bigint }): Promise<Built> };
+  readonly transfer: { build(r: { from: string; to: string; mint: string | null; amount: bigint; wrapLamports?: bigint; unwrapFirst?: boolean }): Promise<Built> };
   /** Creating a coin; null when metadata storage or the database is not configured. */
   readonly launch: LaunchPort | null;
   readonly payerOf: (signedBase64: string) => string;
@@ -168,7 +168,7 @@ function parse(body: string | null): Record<string, unknown> | null {
     itself is `routeAfter`, shared with the market reader, so a card's "tradable" and this answer
     can never disagree. `via` says what the aggregator trades against: a stock pair's curve is
     still a curve (only the router can fill it), so the sheet must not call it a bonded pool. */
-async function venueOf(mint: string, deps: TradeDeps): Promise<{ readonly route: TradeRoute; readonly via: 'curve' | 'pool' }> {
+export async function venueOf(mint: string, deps: TradeDeps): Promise<{ readonly route: TradeRoute; readonly via: 'curve' | 'pool' }> {
   let state: CurveState;
   try {
     state = await deps.curve.state(mint);
@@ -319,12 +319,18 @@ export async function handle(method: string, rawUrl: string, body: string | null
       const to = typeof b?.['to'] === 'string' ? b['to'].trim() : '';
       const mint = b?.['mint'] === null ? null : typeof b?.['mint'] === 'string' ? b['mint'] : undefined;
       const amount = typeof b?.['amount'] === 'string' ? b['amount'] : '';
-      if (!ADDRESS.test(to) || to === wallet || mint === undefined || (mint !== null && !ADDRESS.test(mint))) return json(400, { error: 'That is not an address this can send to.' });
+      /* ★ To yourself only as a pure wrap: SOL, all of it wrapped (b.wrap === amount). A pot wraps its own plain SOL this way,
+         under the person's own signature, so its trades can pay with it (the pot's signer may not wrap). */
+      const selfWrap = to === wallet && mint === null && typeof b?.['wrap'] === 'string' && b['wrap'] === amount;
+      if (!ADDRESS.test(to) || (to === wallet && !selfWrap) || mint === undefined || (mint !== null && !ADDRESS.test(mint))) return json(400, { error: 'That is not an address this can send to.' });
       if (!isAllowed(deps.cfg.allowlist, wallet)) return refuse(403, 'not_allowed');
       if (!/^\d+$/.test(amount) || BigInt(amount) === 0n) return refuse(400, 'bad_amount');
       const sendCap = capLamports(deps.policy);
       if (mint === null && sendCap !== null && BigInt(amount) > sendCap) return refuse(403, 'over_cap');
-      const built = await deps.transfer.build({ from: wallet, to, mint, amount: BigInt(amount) });
+      /* A pot's deposit wraps part of the SOL for it, and its withdrawal unwraps first (transfer.ts); both SOL only. */
+      const wrap = mint === null && typeof b?.['wrap'] === 'string' && /^\d{1,20}$/.test(b['wrap']) ? BigInt(b['wrap']) : 0n;
+      if (wrap > BigInt(amount)) return refuse(400, 'bad_amount');
+      const built = await deps.transfer.build({ from: wallet, to, mint, amount: BigInt(amount), ...(wrap > 0n ? { wrapLamports: wrap } : {}), ...(mint === null && b?.['unwrap'] === true ? { unwrapFirst: true } : {}) });
       const simulation = await deps.chain.simulate(built.transactionBase64);
       recordBuilt(deps, built.transactionBase64, {
         wallet, kind: 'transfer', venue: null, mint, to, inAmount: amount, outAmount: amount, bound: null,

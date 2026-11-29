@@ -163,7 +163,8 @@ test('★ a partner code works up to its cap and shows the partner on the door',
   assert.equal((await as(null)('GET', '/invites/code/SUPERTEAMUK')).body['state'], 'used_up');
 
   const stats = (await as(OWNER)('GET', '/owner/invites')).body;
-  assert.deepEqual(stats['partners'], [{ code: 'SUPERTEAMUK', label: 'Superteam UK', uses: 3, maxUses: 3, createdAt: (stats['partners'] as { createdAt: number }[])[0]!.createdAt }]);
+  const made1 = (stats['partners'] as { code: string }[]).filter((x) => x.code === 'SUPERTEAMUK');
+  assert.deepEqual(made1, [{ code: 'SUPERTEAMUK', label: 'Superteam UK', uses: 3, maxUses: 3, createdAt: (made1 as unknown as { createdAt: number }[])[0]!.createdAt, closed: false }]);
   assert.equal(stats['joinedWithCode'], 3);
 });
 
@@ -210,4 +211,70 @@ test('the owner is always in; signed out, only the code check answers', async ()
   assert.equal((await as(null)('POST', '/waitlist')).status, 401);
   assert.equal((await as(null)('GET', '/invites/mine')).status, 401);
   assert.equal((await as(person(5))('GET', '/invites/mine')).status, 403, 'codes are for members');
+});
+
+test('★ MERCURY and QAALII (0189) work in any case, on the route and in the database itself (0187)', async () => {
+  const { as, db } = await setup();
+  let n = 300;
+  for (const code of ['MERCURY', 'QAALII']) {
+    const lower = code.toLowerCase();
+    const title = code[0] + lower.slice(1);
+    for (const typed of [code, title, lower]) {
+      assert.equal((await as(null)('GET', `/invites/code/${typed}`)).body['state'], 'valid', typed);
+      const p = person(n++);
+      await as(p)('POST', '/me');
+      assert.deepEqual((await as(p)('POST', '/invites/redeem', { code: typed })).body, { access: true, result: 'joined' }, typed);
+      assert.equal((await as(p)('GET', '/access')).body['access'], true, typed);
+    }
+    /* Straight through the function, past the service's cleaning: the database matches any case too. */
+    const p = person(n++);
+    await as(p)('POST', '/me');
+    const [r] = await db.query<{ result: string }>(`select people.redeem_invite($1, $2) as result`, [` ${lower.slice(0, 3)}-${lower.slice(3)} `, p.userId]);
+    assert.equal(r?.result, 'joined');
+    const [c] = await db.query<{ uses: number; label: string; maxUses: number }>(`select uses, partner_label as label, max_uses as "maxUses" from people.invite_code where code = $1`, [code]);
+    assert.deepEqual(c, { uses: 4, label: title, maxUses: 1000 });
+    const rec = await db.query<{ code: string }>(`select distinct code from people.invite_redemption where code ilike $1`, [code]);
+    assert.deepEqual(rec.map((x) => x.code), [code], 'recorded against the stored code');
+  }
+});
+
+test('★ QAALE and BREAKPOINT are closed by 0188: no one new gets in, everyone who joined keeps access', async () => {
+  /* The migrations up to 0187, the two codes with someone already in through each, then 0188. */
+  const all = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'store', 'migrations');
+  const before = await mkdtemp(join(tmpdir(), 'insidor-0187-'));
+  for (const f of await readdir(all)) if (/^\d{4}_.*\.sql$/.test(f) && f < '0188') await copyFile(join(all, f), join(before, f));
+  const pg = await PGlite.create({ extensions: { vector, pg_trgm } });
+  await pg.exec('create schema if not exists extensions');
+  const raw = dbOf(pg);
+  await migrate(raw, (fn) => pg.transaction((tx) => fn(dbOf(tx))), before);
+  for (const code of ['QAALE', 'BREAKPOINT', 'ATHOS']) {
+    await raw.query(`insert into people.invite_code (code, kind, partner_label, max_uses) values ($1, 'partner', $1, 1000)`, [code]);
+  }
+  await raw.query(`insert into people.profile (user_id, handle) values ('did:privy:early', 'early')`);
+  assert.equal((await raw.query<{ r: string }>(`select people.redeem_invite('qaale', 'did:privy:early') as r`))[0]?.r, 'joined');
+  await migrate(raw, (fn) => pg.transaction((tx) => fn(dbOf(tx))), all);
+
+  const { as } = routesOver(raw as unknown as Db);
+  assert.equal((await as(person('early', 'early'))('GET', '/access')).body['access'], true, 'joined before the close: still in');
+  for (const typed of ['qaale', 'QAALE', 'Qaale', 'breakpoint', 'BREAKPOINT', 'BreakPoint']) {
+    assert.equal((await as(null)('GET', `/invites/code/${typed}`)).body['state'], 'closed', typed);
+    const p = person(`late-${typed}`);
+    await as(p)('POST', '/me');
+    const refused = await as(p)('POST', '/invites/redeem', { code: typed });
+    assert.equal(refused.status, 409, typed);
+    assert.equal(refused.body['state'], 'closed', typed);
+    assert.equal((await as(p)('GET', '/access')).body['access'], false, typed);
+  }
+  const kept = await raw.query<{ code: string; uses: number; closed: boolean }>(
+    `select code, uses, closed_at is not null as closed from people.invite_code where code in ('ATHOS', 'BREAKPOINT', 'QAALE') order by code`,
+  );
+  assert.deepEqual(kept, [
+    { code: 'ATHOS', uses: 0, closed: false },
+    { code: 'BREAKPOINT', uses: 0, closed: true },
+    { code: 'QAALE', uses: 1, closed: true },
+  ], 'kept, with their counts; another partner code is untouched');
+  assert.equal((await raw.query(`select 1 from people.invite_redemption where code = 'QAALE'`)).length, 1, 'who joined with it is kept');
+  const athos = person('athos');
+  await as(athos)('POST', '/me');
+  assert.equal((await as(athos)('POST', '/invites/redeem', { code: 'athos' })).body['result'], 'joined');
 });

@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CARD_BOX, SLIDE_BOX, SQUARE, UPRIGHT, carriesLabel, mediaBox, sameShape, settledSize, shapeOf, stripHeightCss, stripLayout, tileWidthCss } from './media-box.ts';
+import { CARD_BOX, SQUARE, UPRIGHT, carriesLabel, mediaBox, sameShape, settledSize, shapeOf, stripHeightCss, stripLayout, tileWidthCss } from './media-box.ts';
 
 const near = (a: number, b: number, within = 1e-9) => assert.ok(Math.abs(a - b) <= within, `${a} is not ${b}`);
 /** X's column in a 390px phone window. */
@@ -57,10 +57,15 @@ test('a square picture is the whole width and as tall; no box is wider than X\'s
   near(drawn(mediaBox({ width: 1080, height: 1920 }, CARD_BOX), 1150).height, 510);
 });
 
-test('a narrative row\'s slide follows the same rule with its own lower limits', () => {
-  near(drawn(mediaBox({ width: 1080, height: 1920 }, SLIDE_BOX), 286).height, 300);
-  assert.deepEqual(drawn(mediaBox({ width: 1280, height: 720 }, SLIDE_BOX), 286), { width: 286, height: 286 / (1280 / 720) });
-  assert.equal(drawn(mediaBox({ width: 1080, height: 1080 }, SLIDE_BOX), 966).width, 420);
+test('★ a narrative row\'s slide is only a narrower column: the same boxes, by the same limits', () => {
+  /* A slide is 286px on a 390px phone. An upright video fills its width, under the 510px limit by a hair. */
+  const upright = drawn(mediaBox({ width: 1080, height: 1920 }, CARD_BOX), 286);
+  assert.equal(upright.width, 286);
+  near(upright.height, 286 / (1080 / 1920));
+  assert.ok(upright.height <= 510);
+  assert.deepEqual(drawn(mediaBox({ width: 1280, height: 720 }, CARD_BOX), 286), { width: 286, height: 286 / (1280 / 720) });
+  /* A phone screenshot is past the limit even there: 510px tall, and narrower than the slide. */
+  near(drawn(mediaBox({ width: 694, height: 1512 }, CARD_BOX), 286).width, 234.1, 0.1);
 });
 
 test('★ an unknown size holds the stand-in shape and is never said to be exact', () => {
@@ -100,8 +105,6 @@ test('a label lies on a box with room for it, and goes under a strip too thin or
   /* A long strip 122 by 1920 is 32px wide at X's limit; a 10:1 banner is 28px tall on a small phone. */
   assert.equal(carriesLabel(mediaBox({ width: 122, height: 1920 }, CARD_BOX)), false);
   assert.equal(carriesLabel(mediaBox({ width: 949, height: 95 }, CARD_BOX)), false);
-  /* A row's slide is lower, so an upright video's box there is still wide enough. */
-  assert.equal(carriesLabel(mediaBox({ width: 1080, height: 1920 }, SLIDE_BOX)), true);
 });
 
 /* ── several pictures: the strip ──────────────────────────────────────── */

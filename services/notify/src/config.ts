@@ -21,6 +21,8 @@ export interface NotifyConfig {
   /** Picture storage's public address and the read service, for the health alarm (health-alarm.ts). */
   readonly pictureBase: string;
   readonly readUrl: string;
+  /** The pot (pot.ts): the trade service and the secret it takes, the provider's app secret, our signer and its policy. Any null: no pot trades. */
+  readonly pot: { readonly tradeUrl: string | null; readonly secret: string | null; readonly appSecret: string | null; readonly signerId: string | null; readonly policyId: string | null };
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -58,5 +60,12 @@ export function loadNotifyConfig(env: Env): NotifyConfig {
     allowedOrigins: origins.length > 0 ? origins : DEV_ORIGINS,
     pictureBase: (trimmed(env, 'R2_PUBLIC_BASE') ?? DEFAULT_PICTURE_BASE).replace(/\/+$/, ''),
     readUrl: (trimmed(env, 'READ_URL') ?? DEFAULT_READ_URL).replace(/\/+$/, ''),
+    pot: {
+      tradeUrl: trimmed(env, 'TRADE_URL')?.replace(/\/+$/, '') ?? null,
+      secret: trimmed(env, 'POT_SECRET'),
+      appSecret: trimmed(env, 'PRIVY_APP_SECRET'),
+      signerId: trimmed(env, 'POT_SIGNER_ID'),
+      policyId: trimmed(env, 'POT_POLICY_ID'),
+    },
   };
 }

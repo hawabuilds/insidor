@@ -23,7 +23,7 @@
 import { PublicKey } from '@solana/web3.js';
 import { arr, rec, str, VendorUnavailable } from '@insidor/vendor-kit';
 
-import { PROGRAM_ID, readCurveAccount } from './curve-account.ts';
+import { PROGRAM_ID, curveStandingOf, readCurveAccount, type CurveStanding } from './curve-account.ts';
 import { openingBuy } from './events.ts';
 import { ACCOUNTS_PER_CALL } from './token-metadata.ts';
 
@@ -43,7 +43,8 @@ export function curveAddress(mint: string): string {
   return PublicKey.findProgramAddressSync([CURVE_SEED, new PublicKey(mint).toBuffer()], new PublicKey(PROGRAM_ID))[0].toBase58();
 }
 
-async function call(config: CurveRpcConfig, method: string, params: unknown): Promise<unknown> {
+/** One JSON-RPC call; a refusal or a failed request is `VendorUnavailable`. Shared with holders-rpc.ts. */
+export async function call(config: CurveRpcConfig, method: string, params: unknown): Promise<unknown> {
   let response: Response;
   try {
     response = await config.fetch(config.rpcUrl, {
@@ -100,6 +101,22 @@ export async function topHolders(config: CurveRpcConfig, mint: string): Promise<
     const s = str(rec(v).uiAmountString);
     return s === null ? [] : [s.split('.')[0] ?? '0'];
   });
+}
+
+/**
+ * Where a coin's curve price stands against where it opened (curve-account.ts `curveStandingOf`).
+ * One call. Null when there is nothing to say: no curve account, a complete curve, or one that is
+ * not laid out as a curve starts — the caller must read that as "no claim", never as "it rose".
+ */
+export async function curveStanding(config: CurveRpcConfig, mint: string): Promise<CurveStanding | null> {
+  const result = rec(await call(config, 'getMultipleAccounts', [[curveAddress(mint)], { encoding: 'base64' }]));
+  const value = arr(result.value)[0];
+  if (value === null || value === undefined) return null;
+  const v = rec(value);
+  const data = arr(v.data)[0];
+  const owner = str(v.owner);
+  const curve = typeof data === 'string' && owner !== null ? readCurveAccount(Buffer.from(data, 'base64'), owner) : null;
+  return curve === null ? null : curveStandingOf(curve);
 }
 
 /**

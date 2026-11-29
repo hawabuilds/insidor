@@ -65,8 +65,8 @@ export { climbPerMinute, coinCallFor, detailOf, foldNarrativeCalls, gainedSeries
 export { earlyMatches, earlyShortlist } from './group/narrative-early.ts';
 export type { EarlyInput, EarlyNarrative } from './group/narrative-early.ts';
 /* Every narrative, any age: a new group or a loose post joins the open narrative carrying its video or picture (group/narrative-archive.ts). */
-export { archiveJoins, archiveKeeps, archiveSweep } from './group/narrative-archive.ts';
-export type { ArchiveCandidate, ArchiveEntry, ArchiveJoin, ArchiveNarrative, ArchivePost, SweepNarrative } from './group/narrative-archive.ts';
+export { archiveJoins, archiveKeeps, archiveSweep, characterAskId, characterAsks, characterJoins } from './group/narrative-archive.ts';
+export type { ArchiveCandidate, ArchiveEntry, ArchiveJoin, ArchiveNarrative, ArchivePost, CharacterAsk, SweepNarrative } from './group/narrative-archive.ts';
 /* The owner's name for a narrative, any age: a post that says the title he typed joins it (group/narrative-owner-name.ts). */
 export { ownerNameJoins, ownerNamePattern } from './group/narrative-owner-name.ts';
 export type { NameCandidate, NameJoin, OwnerNamed } from './group/narrative-owner-name.ts';
@@ -210,8 +210,10 @@ export { rankRunnerPosts, runnerTies, type RunnerBars, type RunnerCoin, type Run
 export { runnerHandover, runsAt, type CoinHour, type HandoverBars, type HandoverCoin, type HandoverHeld, type HandoverOutcome } from './match/runner-handover.ts';
 /* A coin whose largest holders hold one same amount is one holder (match/bundle.ts, Policy.oneCoin.bundle). */
 export { bundledHolders } from './match/bundle.ts';
+/* A cap nobody bought: fewer accounts hold the coin than its cap could rest on, or its curve was made to open high and never rose (match/unbought.ts, Policy.oneCoin.unbought). */
+export { holdersOf, neverRose, thinlyHeld, topHeavy, type CurveStand, type UnboughtBars } from './match/unbought.ts';
 /* A coin traded by a volume bot: the same wallets and the same buy count minute after minute (match/volume-bot.ts, Policy.oneCoin.volumeBot). */
-export { dripRun, volumeBot, type BotMinute, type DripBars, type VolumeBotBars } from './match/volume-bot.ts';
+export { dripRun, volumeBot, washRun, type BotMinute, type DripBars, type VolumeBotBars, type WashBars } from './match/volume-bot.ts';
 /* The early pick under $20K, on the launch wave's market readings (match/early-pick.ts, Policy.oneCoin.early). */
 export { earlyPick, riseOf, type EarlyBars, type EarlyCoin, type EarlyPick } from './match/early-pick.ts';
 export { baselineOf, leaderOf, rivalsOf, storyKey, storyOf, surges, type StoryCap, type StorySurgeBars, type SurgeCoin, type SurgeHour, type SurgeMinute } from './match/story-surge.ts';

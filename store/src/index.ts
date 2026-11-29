@@ -63,6 +63,7 @@ export type { RefillDue } from './repo/post-refill.ts';
 export type { BackfilledPost, BackfillRun, BackfillVia } from './repo/backfill.ts';
 export { PgFeedFloorRepo } from './repo/feed-floor.ts';
 export { PgLaneSpendRepo } from './repo/lane-spend.ts';
+export { LINKED_DUE_SQL, PgLinkedRereadRepo, type LinkedRereadDue } from './repo/linked-reread.ts';
 export { PgLanguageFindsRepo, type LanguageBucket } from './repo/language-finds.ts';
 export { PgDiskSampleRepo, type DiskSample } from './repo/disk-samples.ts';
 /* The quote search's posts (Policy.feed.reproductions): big accounts' held posts past a like floor. */
@@ -74,6 +75,7 @@ export { PgViralMomentRepo, type StoredViral, type ViralDue, type ViralRecord } 
 export { PgResurfacingRepo, type ResurfaceAsk, type StoredShare } from './repo/resurfacing.ts';
 export type { ShadowPair } from './repo/judge-shadow.ts';
 export { PgOwnerAlertRepo } from './repo/owner-alerts.ts';
+export { PgKeyPeopleRepo, type KeyPostAnswer } from './repo/key-people.ts';
 export type { OwnerAlert } from './repo/owner-alerts.ts';
 export { PgRecallRepo } from './repo/recall.ts';
 export { PgFinderRepo } from './repo/finders.ts';
@@ -86,7 +88,11 @@ export { PgLearningRepo } from './repo/learning.ts';
 export type { AppliedExamples, CoinedPostRow, ExamplesVersion, GoldAddition, MissedPost, OwnerNameCall, OwnerPostCall, RecallOrigin, RetuneOutcome } from './repo/learning.ts';
 export type { GrowthPair, LaneMeasured, RecallDay, RecallRow, RecallRun } from './repo/recall.ts';
 export { PgImageEmbeddingRepo } from './repo/image-embeddings.ts';
+export { PgPictureCharacterRepo } from './repo/picture-characters.ts';
+export type { PictureCharacterRow } from './repo/picture-characters.ts';
 export { PgImagePairRepo } from './repo/image-pairs.ts';
+export { PgJudgeStageRepo, SHADOW as JUDGE_STAGE_SHADOW } from './repo/judge-stage.ts';
+export type { JudgeStage, JudgeStageName } from './repo/judge-stage.ts';
 export { PgCoinPostCheckRepo } from './repo/coin-post-check.ts';
 export type { CoinPostDue } from './repo/coin-post-check.ts';
 export type { ImageMatch, UnembeddedImage } from './repo/image-embeddings.ts';

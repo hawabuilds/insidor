@@ -58,12 +58,13 @@ import { billingAlerts, SUPPLIER_NAMES } from './billing-alerts.ts';
 import { languageAlarm } from './language-alarm.ts';
 import { diskAlarm } from './disk-alarm.ts';
 import { judgeCostAlarm } from './judge-cost-alarm.ts';
-import { onOutOfCredit, VendorUnavailable } from '@insidor/vendor-kit';
+import { onOutOfCredit } from '@insidor/vendor-kit';
 import { EXAMPLES_RECHECK_MS, learnedJudge } from './learned-examples.ts';
 import type { CoinPostCheckPort, JudgePort } from '@insidor/contracts/ports/judge.ts';
 import { LEARN_ENDPOINT_PREFIX, type Meter } from '@insidor/contracts/ports/meter.ts';
+import { charactersClient } from '@insidor/embed-selfhost';
 import { JudgeNotConfigured, SHARED_PROMPT, anthropicJudge, type JudgeQuestion, httpClient, priceFor, type JudgeClient } from '@insidor/judge-anthropic';
-import { KNOWN_MODELS, OPEN_JUDGE_ENDPOINT, accountCredits, isOpenJudgeId, openChatClient, openCoinPostCheck, openJudge, openNamer, openSameSubject, openTitler, openTranslator, type HostModel, type OpenJudgeSetup, type OpenQuestion } from '@insidor/judge-openai-compatible';
+import { KNOWN_MODELS, OPEN_JUDGE_ENDPOINT, accountCredits, isOpenJudgeId, openChatClient, openCoinPostCheck, openJudge, openNamer, openSameCharacter, routerModelFor, openSameSubject, openTitler, openTranslator, type HostModel, type OpenJudgeSetup, type OpenQuestion } from '@insidor/judge-openai-compatible';
 import { describeRoles, openHostModel, postJudgeOrder, postsPerCall, rolesFor, sideName, type JudgeRole, type OpenSide } from './feed-judges.ts';
 import { failoverJudge, failoverState } from './judge-failover.ts';
 import { failoverNamer, failoverSameSubject, failoverTranslator, type SameSubjectPart } from './open-questions.ts';
@@ -73,7 +74,7 @@ import { anthropicNamer } from '@insidor/judge-anthropic/name-guess.ts';
 import { anthropicTranslator } from '@insidor/judge-anthropic/translate.ts';
 import type { NamePort } from '@insidor/contracts/ports/names.ts';
 import type { TranslatePort } from '@insidor/contracts/ports/translate.ts';
-import { followLink, KEY_ACCOUNTS, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
+import { followLink, KEY_ACCOUNTS, KEY_PEOPLE, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
 import {
   DB_ROLE,
   PgAssetRepo,
@@ -88,6 +89,7 @@ import {
   PgCryptoAttentionRepo,
   PgPostRefillRepo,
   PgReadingsRepo,
+  PgLinkedRereadRepo,
   PgGonePostRepo,
   PgFeedFloorRepo,
   PgJudgeShadowRepo,
@@ -95,6 +97,7 @@ import {
   PgViralMomentRepo,
   PgResurfacingRepo,
   PgImageEmbeddingRepo,
+  PgPictureCharacterRepo,
   PgCoinFirstRepo,
   PgCandleCapRepo,
   PgOneCoinRepo,
@@ -102,6 +105,7 @@ import {
   PgMissedRunnerRepo,
   PgStorySurgeRepo,
   PgImagePairRepo,
+  PgJudgeStageRepo,
   PgCoinPostCheckRepo,
   PgJudgementRepo,
   PgLabelEmbeddingRepo,
@@ -119,6 +123,7 @@ import {
   PgLanguageFindsRepo,
   PgDiskSampleRepo,
   PgOwnerAlertRepo,
+  PgKeyPeopleRepo,
   PgSourceHealthRepo,
   PgSpendRepo,
   PgRecallRepo,
@@ -137,7 +142,7 @@ import {
 
 import type { RunnerConfig } from './config.ts';
 import { storeArrivals } from './work/arrivals.ts';
-import { gatewayRest, isRateLimit } from './work/gateway-rest.ts';
+import { gatewayRest, pictureGateway, throughGateways } from './work/gateway-rest.ts';
 import { laneLedger, type LaneLedger } from './work/lane-ledger.ts';
 import { scorePosts, type ScoringResult } from './work/score-posts.ts';
 import { itemIdOfSubject, withAdultScreen } from './work/adult-screen.ts';
@@ -149,11 +154,14 @@ import { precedentSource } from './work/precedents.ts';
 import { nameGuesser, type NameGuessResult } from './work/name-guesses.ts';
 import { readCryptoAttention, type AttentionResult } from './work/crypto-attention.ts';
 import { refillMemory, refillPosts, type RefillResult } from './work/post-refill.ts';
-import { narrativeGrouper, type NarrativeResult } from './work/narratives.ts';
+import { narrativeGrouper, type CharacterJoined, type NarrativeResult } from './work/narratives.ts';
+import { inheritCharacterCoins } from './work/character-coins.ts';
+import { checkPair } from './work/image-pairs.ts';
 import { launchClockPass } from './work/launch-clock.ts';
 import { narrativeBackPass } from './work/narrative-back.ts';
 import { scoreCoinModel, type CoinModelResult } from './work/coin-model.ts';
 import { readingsMemory, readingsPass, type ReadingsResult } from './work/readings.ts';
+import { linkedRereadMemory, linkedRereadPass, type LinkedRereadResult } from './work/linked-reread.ts';
 import { sortTop } from './work/sort-top.ts';
 import { narrativeNameClock, narrativeNamesPass, type NarrativeNamesResult } from './work/narrative-names.ts';
 import { fightWordsPass } from './work/fight-words.ts';
@@ -174,7 +182,7 @@ import { searchWordClock, searchWordsPass, type SearchWordResult } from './work/
 import { trendingFeedClock, trendingFeedPass, type TrendingFeedResult } from './work/trending-feed.ts';
 import { CREDIT_CHECK_MS, CREDIT_RATE_WINDOW_MS, creditWatch } from './open-credit.ts';
 import { secondVendorWatch } from './second-vendor.ts';
-import { chainClient, fetchDeclaredMetadata, fetchMetadata, topHolders } from '@insidor/venue-solana-pumpfun';
+import { chainClient, curveStanding, fetchDeclaredMetadata, fetchMetadata, topHolders } from '@insidor/venue-solana-pumpfun';
 import { dexscreenerSearch, dexscreenerStandings } from '@insidor/market-dexscreener';
 import { geckoterminal } from '@insidor/market-geckoterminal';
 import { keepCoins } from './work/coin-keep.ts';
@@ -189,13 +197,14 @@ import { readOutages, SPEND_WINDOW_MS, workMissedPosts, type MissedResult } from
 import { embedCoinPictures, pictureCoinMatches } from './work/coin-match.ts';
 import { newOneCoinState, oneCoinPass, type OneCoinResult } from './work/one-coin.ts';
 import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
+import { keyPeoplePass, keyPeopleState, type KeyPeopleResult } from './work/key-people.ts';
 import { missedRunnerPass, newMissedRunnerState } from './work/missed-runners.ts';
 import { newStorySurgeState, storySurgePass } from './work/story-surge.ts';
 import { gifThumbHashes, hashPictures } from './work/picture-hashes.ts';
 
 /** A coin search is abandoned after this long; the next pass asks again. */
 const SEARCH_TIMEOUT_MS = 8_000;
-/** One holder read for the bundle screen: a slow answer leaves the coin unread for this pass, never clean. */
+/** One holder read for the bundle screen, or one curve read for the unbought screen: a slow answer leaves the coin unread for this pass, never clean. */
 const HOLDERS_TIMEOUT_MS = 8_000;
 /**
  * The posts supplier's endpoints on the X day's bill (`feed.searchDay`), as its adapter records them.
@@ -249,12 +258,16 @@ export interface Runtime {
   readonly refillPosts: () => Promise<RefillResult>;
   /** For You's view readings and opened sheets, on their own cadence and ledger. See work/readings.ts. */
   readonly readings: () => Promise<ReadingsResult>;
+  /** The post each looked-at coin links, read again so the token page's count is current. See work/linked-reread.ts. */
+  readonly linkedReread: () => Promise<LinkedRereadResult>;
   /** Each board narrative searched by its name, forward, on its own cadence and ledger. See work/narrative-names.ts. */
   readonly nameSearch: () => Promise<NarrativeNamesResult>;
   /** Big accounts' held posts' quotes searched at about 1 and 3 hours old, own ledger. See work/quote-search.ts. */
   readonly quoteSearch: () => Promise<QuoteSearchResult>;
   /** The accounts whose posts get coined again and again, asked by name every few minutes, own ledger. See work/account-watch.ts. */
   readonly accountWatch: () => Promise<AccountWatchResult>;
+  /** The key people's own posts every minute: judged, tied to a running coin, pushed. See work/key-people.ts. */
+  readonly keyPeople: () => Promise<KeyPeopleResult>;
   /** Embed the first image of each new post once, for GROUP's image evidence. */
   readonly embedImages: () => Promise<unknown>;
   /** Follow promoted stories' quotes back to where they started. See work/backfill.ts. */
@@ -477,6 +490,12 @@ function buildOpenQuestions(side: OpenSide, meter: Meter, policy: Policy) {
     translator: (): TranslatePort => openTranslator({ ...common, client: client(policy.translate.maxOutputTokens), translate: policy.translate }),
     sameSubject: (): SameSubjectPart => {
       const pair = openSameSubject({ ...common, client: client(policy.judge.pairMaxOutputTokens) });
+      return { id: pair.id, sameSubjectPromptId: pair.sameSubjectPromptId, estimateSameSubject: pair.estimateSameSubject, sameSubject: pair.sameSubject };
+    },
+    /* The same-character question (Policy.narrative.archive.character): small pictures, as copy-tested on 26 Nov. */
+    sameCharacter: (): SameSubjectPart => {
+      const tokens = policy.narrative.archive.character.maxOutputTokens;
+      const pair = openSameCharacter({ ...common, client: client(tokens) }, tokens);
       return { id: pair.id, sameSubjectPromptId: pair.sameSubjectPromptId, estimateSameSubject: pair.estimateSameSubject, sameSubject: pair.sameSubject };
     },
     /* ★ Full-size pictures: at the small size the model took a Shiba Inu coin for the Akita post's dog (29 Oct, every time); full size, "no" every time. */
@@ -1007,6 +1026,7 @@ export async function withRuntime<T>(
       /* The video and author fill-in's tries and day count, kept across passes for this process (work/post-refill.ts). */
       const refills = refillMemory();
       const readingNotes = readingsMemory();
+      const linkedUnreturned = linkedRereadMemory();
       /* The sorts' top text-source posts, ranked every few minutes and kept between passes (work/sort-top.ts). */
       const sortTopPosts = sortTop({
         members: () => new PgReadingsRepo(db).forYouMembers(),
@@ -1198,6 +1218,21 @@ export async function withRuntime<T>(
         () => ((p) => (p === null ? null : failoverSameSubject(p)))(openPair((q) => q.sameSubject(), 'same-subject')),
         () => (mainStoryJudge?.sameSubject === undefined ? null : (mainStoryJudge as SameSubjectPart)),
       );
+      /* ★ The same-character question (policy.v264, work/narratives.ts `characterStep`): always the open model with
+         its backup behind it, never the main judge — it was copy-tested on Nemotron, and a yes moves posts and coins. */
+      /* ★ From policy.v269 its own model (`character.model`, the role `strong-vision`: Gemini 3.8 Flash, adapter MODEL_ROLES) on the same router, with no provider pin
+         (the open judge's providers do not serve it) and no backup: a missing or unpriced model leaves the join off. */
+      const characterModelId = policy.narrative.archive.character.model;
+      const characterSetup = characterModelId === null || cfg.openJudge.state !== 'configured' ? null : { ...cfg.openJudge, model: routerModelFor(characterModelId), providers: [] };
+      const characterModel = characterSetup === null ? null : await openHostModel(characterSetup, policy.judge.timeoutMs, log.child({ step: 'same-character' }));
+      const characterJudge = !policy.narrative.archive.character.on
+        ? null
+        : characterModelId === null
+          ? ((p) => (p === null ? null : failoverSameSubject(p)))(openPair((q) => q.sameCharacter(), 'same-character'))
+          : characterSetup === null || characterModel === null
+            ? null
+            : buildOpenQuestions({ setup: characterSetup, model: characterModel }, meter, policy).sameCharacter();
+      if (policy.narrative.archive.character.on && characterJudge === null) log.warn('same-character question: its model is not available; the join stays off', { model: characterModelId });
       const translator = pick<TranslatePort>(askWith.translate, () => ((p) => (p === null ? null : failoverTranslator(p)))(openPair((q) => q.translator(), 'translate')), () => buildTranslator(cfg, meter, policy));
       /* ★ THE ECHO'S SECOND OPINION (Policy.translate.echoModel, work/translate-posts.ts): a post the
          translator gives back in its own words is put to this model on the same router, the router
@@ -1219,6 +1254,7 @@ export async function withRuntime<T>(
         viral: viralJudge?.id ?? null,
         stories: judge?.id ?? null,
         sameSubject: pairsJudge?.id ?? null,
+        sameCharacter: characterJudge?.id ?? null,
       });
       /* The labels and vectors behind the precedents and the not-a-meme hold, kept for the process. */
       const precedents =
@@ -1366,22 +1402,14 @@ export async function withRuntime<T>(
 
       /* Each coin's metadata document, through each gateway in turn; the last one's failure is the
          coin's, retried later. Shared by the universe loop and the coin-link finder. A gateway that
-         answers 429 rests a minute (work/gateway-rest.ts), and while all rest nothing is asked. */
+         answers 429 rests a minute (work/gateway-rest.ts), and a read that met a resting gateway fails
+         as a 429, which the coin is not charged a try for. */
       const gatewaysRest = gatewayRest(60_000, () => Date.now());
       const metadataReader: MetadataReader = {
-        read: async (uri) => {
-          let failure: unknown = null;
-          for (const gateway of cfg.metadataGateways) {
-            if (!gatewaysRest.usable(gateway)) continue;
-            try {
-              return await fetchMetadata(uri, { gateway, fetch: globalThis.fetch, timeoutMs: policy.universe.metadataTimeoutMs, maxBytes: policy.universe.metadataMaxBytes });
-            } catch (e) {
-              if (isRateLimit(e)) gatewaysRest.rest(gateway);
-              failure = e;
-            }
-          }
-          throw failure ?? new VendorUnavailable('ipfs-gateway', 'GET /ipfs/{cid}', 'every gateway is resting after a 429', 429);
-        },
+        read: (uri) =>
+          throughGateways(cfg.metadataGateways, gatewaysRest, (gateway) =>
+            fetchMetadata(uri, { gateway, pictureGateway: pictureGateway(cfg.metadataGateways, gateway), fetch: globalThis.fetch, timeoutMs: policy.universe.metadataTimeoutMs, maxBytes: policy.universe.metadataMaxBytes }),
+          ),
       };
       /* The documents the universe loop reads first, handed to the coin-link finder for their links
          (work/coin-link-hand-off.ts): one, shared by both loops, so it lives here. */
@@ -1539,6 +1567,21 @@ export async function withRuntime<T>(
               },
               readingNotes,
             ),
+          linkedReread: () => {
+            const linked = new PgLinkedRereadRepo(db);
+            return linkedRereadPass({
+              due: (wantedSince, postedAfter, readBefore, limit) => linked.due(wantedSince, postedAfter, readBefore, limit),
+              platforms,
+              items: repos.items,
+              store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
+              meter,
+              mode: cfg.spend.kind,
+              ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'linked-reread-lane' })),
+              policy,
+              log: log.child({ step: 'linked-reread' }),
+              now: () => Date.now() as Millis,
+            }, linkedUnreturned);
+          },
           nameSearch: async () => {
             /* ★ The meme-war word search (`feed.fightWords`, work/fight-words.ts) every turn of this loop,
                inside the X search day's pace as the discover pass reads it. */
@@ -1621,6 +1664,38 @@ export async function withRuntime<T>(
               },
               watchState,
             ),
+          keyPeople: (() => {
+            const state = keyPeopleState();
+            const coinCheck = policy.oneCoin.postCheck.on && firstAsk !== null ? firstAsk.coinPost() : null;
+            return () =>
+              keyPeoplePass(
+                {
+                  sources: () => platforms.all(),
+                  people: KEY_PEOPLE,
+                  repo: new PgKeyPeopleRepo(db),
+                  scoring: {
+                    judge: postJudge,
+                    quotedOf: (ids) => repos.items.quotedOf(ids),
+                    kindJudge,
+                    precedents: earlyPrecedents,
+                    scores: new PgPostJudgementRepo(db),
+                  },
+                  search: freeSearch,
+                  coinCheck,
+                  checks: new PgCoinPostCheckRepo(db),
+                  push: new PgOwnerAlertRepo(db),
+                  store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
+                  uncredited: (ids) => repos.items.uncredited(ids),
+                  ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'key-people-lane' })),
+                  meter,
+                  mode: cfg.spend.kind,
+                  policy,
+                  log: log.child({ step: 'key-people' }),
+                  now: () => Date.now() as Millis,
+                },
+                state,
+              );
+          })(),
           embedImages: () =>
             embedImages({
               embed:
@@ -1629,6 +1704,9 @@ export async function withRuntime<T>(
               mode: cfg.spend.kind,
               policy,
               log: log.child({ step: 'embed-images' }),
+              ...(cfg.selfEmbed.state === 'configured'
+                ? { characters: { client: charactersClient({ baseUrl: cfg.selfEmbed.baseUrl, secret: cfg.selfEmbed.secret, fetch: globalThis.fetch }), repo: new PgPictureCharacterRepo(db) } }
+                : {}),
               now: () => Date.now() as Millis,
             }),
           universe: {
@@ -1764,6 +1842,7 @@ export async function withRuntime<T>(
                   judge: postJudge,
                   quotedOf: (ids) => repos.items.quotedOf(ids),
                   kindJudge,
+                  judgeStage: () => new PgJudgeStageRepo(db).current(),
                   precedents,
                   items: instantItems(queue, repos.items),
                   scores: new PgPostJudgementRepo(db),
@@ -1815,6 +1894,8 @@ export async function withRuntime<T>(
                   ...(embed === null ? {} : { embed: (coins: readonly { readonly assetKey: string; readonly uri: string }[]) => embedCoinPictures(pictures, coins, 'one coin') }),
                   /* The bundle screen's holder reads (Policy.oneCoin.bundle): one chain call a coin, on the runner's own endpoint. */
                   ...(cfg.chainRpcUrl === null ? {} : { holders: (mint: string) => topHolders({ rpcUrl: cfg.chainRpcUrl as string, fetch: globalThis.fetch, timeoutMs: HOLDERS_TIMEOUT_MS }, mint) }),
+                  /* The unbought screen's curve read (Policy.oneCoin.unbought): one more call on the same endpoint, only for a coin whose supply is still in a few hands. */
+                  ...(cfg.chainRpcUrl === null ? {} : { curve: (mint: string) => curveStanding({ rpcUrl: cfg.chainRpcUrl as string, fetch: globalThis.fetch, timeoutMs: HOLDERS_TIMEOUT_MS }, mint) }),
                   /* The judge's "no" on a name-only coin (work/coin-post-check.ts): read only while the check is on, so off undoes it whole. */
                   ...(policy.oneCoin.postCheck.on ? { refused: (pairs: readonly { readonly itemId: string; readonly address: string }[]) => new PgCoinPostCheckRepo(db).refused(pairs) } : {}),
                   policy,
@@ -1852,6 +1933,7 @@ export async function withRuntime<T>(
                   judge: postJudge,
                   quotedOf: (ids) => repos.items.quotedOf(ids),
                   kindJudge,
+                  judgeStage: () => new PgJudgeStageRepo(db).current(),
                   precedents,
                   items: instantItems(queue, repos.items),
                   scores: new PgPostJudgementRepo(db),
@@ -1880,6 +1962,7 @@ export async function withRuntime<T>(
                         judge: postJudge,
                         quotedOf: (ids) => repos.items.quotedOf(ids),
                         kindJudge,
+                        judgeStage: () => new PgJudgeStageRepo(db).current(),
                         precedents,
                         items: instantItems(queue, repos.items),
                         scores: new PgPostJudgementRepo(db),
@@ -1973,6 +2056,7 @@ export async function withRuntime<T>(
               judge: postJudge,
               quotedOf: (ids) => repos.items.quotedOf(ids),
               kindJudge,
+              judgeStage: () => new PgJudgeStageRepo(db).current(),
               precedents,
               shadow,
               /* Read only while Policy.judge.junkFilter.on; before 0091 it reads no fit and every post is judged. */
@@ -2053,6 +2137,38 @@ export async function withRuntime<T>(
               mode: cfg.spend.kind,
               policy,
               postSpace: space,
+              ...(characterJudge === null
+                ? {}
+                : {
+                    character: {
+                      ask: (a: string, b: string) =>
+                        checkPair(
+                          { judge: characterJudge, pairs: new PgImagePairRepo(db), mode: cfg.spend.kind, policy, log: log.child({ step: 'same-character' }), now: () => Date.now() as Millis },
+                          a,
+                          b,
+                          { perDay: policy.narrative.archive.character.perDay, promptPrefix: 'same-character@' },
+                        ),
+                      inherit: (joins: readonly CharacterJoined[], nowMs: number) =>
+                        inheritCharacterCoins(
+                          {
+                            coins: new PgOneCoinRepo(db),
+                            members: async (ids) => new Map((await new PgNarrativeRepo(db).byIds(ids)).map((n) => [n.id, n.members] as const)),
+                            postPictures: (ids) => new PgNarrativeRepo(db).pictureUris(ids, policy.group.image.space),
+                            coinPictures: (addresses) => new PgNarrativeRepo(db).coinPictureUris(addresses, policy.group.image.space),
+                            ask: (a, b) =>
+                              checkPair(
+                                { judge: characterJudge, pairs: new PgImagePairRepo(db), mode: cfg.spend.kind, policy, log: log.child({ step: 'same-character' }), now: () => Date.now() as Millis },
+                                a,
+                                b,
+                                { perDay: policy.narrative.archive.character.perDay, promptPrefix: 'same-character@' },
+                              ),
+                            watchMs: policy.oneCoin.watchMs,
+                          },
+                          joins,
+                          nowMs,
+                        ),
+                    },
+                  }),
               log: log.child({ step: 'narratives' }),
               now: () => Date.now() as Millis,
             });

@@ -133,9 +133,7 @@ const num = (v: unknown): number | null => (v === null || v === undefined ? null
  * post time), stated in the fit's notes.
  */
 const FACTS_SQL = `
-with d as (select * from unnest($1::text[], $2::timestamptz[]) as d(item_id, decided_at)),
-     /* One scan for the posts that rebroadcast these: rebroadcast_of has no index of its own. */
-     e as materialized (select q.rebroadcast_of as item_id, q.first_seen_at from public.item q where q.rebroadcast_of is not null)
+with d as (select * from unnest($1::text[], $2::timestamptz[]) as d(item_id, decided_at))
 select d.item_id, d.decided_at, i.source, i.lang, coalesce(i.body, '') as body,
        coalesce((select array_agg(x->>'kind') from jsonb_array_elements(case when jsonb_typeof(i.media) = 'array' then i.media else '[]'::jsonb end) x), '{}') as kinds,
        i.posted_at, i.first_seen_at, a.follower_count,
@@ -143,7 +141,9 @@ select d.item_id, d.decided_at, i.source, i.lang, coalesce(i.body, '') as body,
        (select o.value from public.observation o where o.item_id = d.item_id and o.kind = 'approval' and o.captured_at <= d.decided_at order by o.captured_at desc limit 1) as approval,
        (select o.value from public.observation o where o.item_id = d.item_id and o.kind = 'conversation' and o.captured_at <= d.decided_at order by o.captured_at desc limit 1) as conversation,
        (select o.value from public.observation o where o.item_id = d.item_id and o.kind = 'rebroadcast' and o.captured_at <= d.decided_at order by o.captured_at desc limit 1) as rebroadcast,
-       (select count(*) from e where e.item_id = d.item_id and e.first_seen_at <= d.decided_at) as echoes,
+       /* The posts that rebroadcast this one, from 0190's partial index. Until 2026-11-24 this was one
+          scan of every post per call (~500 MB, every two minutes), the database's largest reader. */
+       (select count(*) from public.item q where q.rebroadcast_of = d.item_id and q.first_seen_at <= d.decided_at) as echoes,
        (select count(distinct l.address) from internal.coin_post_link l
          where l.source = i.source and l.source_item_id = i.source_item_id and l.minted_at <= d.decided_at and l.found_at <= d.decided_at) as coins
   from d

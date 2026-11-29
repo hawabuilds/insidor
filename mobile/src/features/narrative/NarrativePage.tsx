@@ -19,6 +19,12 @@
  * newest count (core narrativeReach), the gain the last hour's, and a narrative with no reading says
  * "— views", never 0.
  *
+ * ★ A POST NO FEED HOLDS LOOKS LIKE THE ONES THAT DO (the owner, 2026-11-22: "optimize narratives
+ * too"). It has no card, so it is drawn from the narrative's own listing; the sheet says what a card
+ * would of its media (`StoryMember.media`), and its picture is laid out by the card's own component
+ * (shared/ui/PostRow.tsx `CardPictures`): whole, in a box of its own shape from the first frame, its
+ * several pictures as a row, its video playing. Until the sheet arrives it holds a stand-in shape.
+ *
  * What breaks if changed carelessly: the screen reads two replies, the story and its sheet, and the
  * cards of each further screenful of a long story by id (`fetchStoryPosts`). The story alone draws
  * the screen and lists every post; a post no feed holds is drawn from its listing (picture, words,
@@ -28,6 +34,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { Evidence, RisingPost, SheetCoin, Story, StorySheet } from '../../shared/api/index.ts';
+import type { ListedMedia, StoryMember } from '../../shared/api/story-sheet.ts';
 import type { PostTranslation } from '../../shared/api/wire/rising.ts';
 import { fetchStoryPosts, fetchStorySheet } from '../../shared/api/index.ts';
 import { fresh } from '../../shared/kept-reads.ts';
@@ -46,7 +53,7 @@ import { CoinLogo } from '../../shared/ui/CoinLogo.tsx';
 import { HeadLine } from '../../shared/ui/HeadLine.tsx';
 import { BackIcon, ShareIcon, StarIcon } from '../../shared/ui/icons.tsx';
 import { Notice } from '../../shared/ui/Notice.tsx';
-import { CardMedia, PostRow } from '../../shared/ui/PostRow.tsx';
+import { CardPictures, PostRow } from '../../shared/ui/PostRow.tsx';
 import { Sheet } from '../../shared/ui/Sheet.tsx';
 import { Thumb } from '../../shared/ui/Thumb.tsx';
 import { TranslatedLine, useShownWords } from '../../shared/ui/Translated.tsx';
@@ -262,7 +269,17 @@ function ListedPost({ e, views, face, translation, now, label, rowRef }: { e: Ev
       />
       <p className={styles['listedText']}>{words.text}</p>
       <TranslatedLine line={words.line} compact />
-      {e.thumbUrl !== null || e.thumbFile !== null ? <CardMedia post={{ id: e.evidenceId, sourceLabel: e.sourceLabel, thumbUrl: e.thumbUrl, thumbFile: e.thumbFile, thumbIsVideo: false }} /> : null}
+      {e.thumbUrl !== null || e.thumbFile !== null ? (
+        /* What a card would say of its media, from the sheet (`face.media`); before the sheet is read, a picture of unknown size. */
+        <CardPictures
+          post={{
+            id: e.evidenceId, sourceLabel: e.sourceLabel, thumbUrl: e.thumbUrl, thumbFile: e.thumbFile, thumbIsVideo: face?.media?.thumbIsVideo ?? false,
+            ...(face?.media?.video !== undefined ? { video: face.media.video } : {}),
+            ...(face?.media?.thumbSize !== undefined ? { thumbSize: face.media.thumbSize } : {}),
+            ...(face?.media?.gallery !== undefined ? { gallery: face.media.gallery } : {}),
+          }}
+        />
+      ) : null}
       {label !== null ? <span className={styles['listedLabel']}>{label}</span> : null}
     </article>
   );
@@ -314,14 +331,24 @@ export interface Face {
   readonly file: string | null;
   /** Its English when it was written in another language (the sheet's, card or not). */
   readonly translation?: PostTranslation;
+  /** With no card: what a card would say of the post's media (the sheet's `StoryMember.media`). */
+  readonly media?: ListedMedia;
 }
+
+/** What the page keeps of a sheet's member beside its card. */
+const faceOf = (m: StoryMember): Face => ({
+  url: m.authorPictureUrl,
+  file: m.authorPictureFile,
+  ...(m.translation === undefined ? {} : { translation: m.translation }),
+  ...(m.media === undefined ? {} : { media: m.media }),
+});
 
 function useCards(storyId: string, sheet: StorySheet | null, rows: readonly Evidence[]): { readonly cards: ReadonlyMap<string, RisingPost>; readonly faces: ReadonlyMap<string, Face> } {
   const [more, setMore] = useState<ReadonlyMap<string, RisingPost>>(new Map());
   const [moreFaces, setMoreFaces] = useState<ReadonlyMap<string, Face>>(new Map());
   const asked = useRef(new Set<string>());
   const fromSheet = useMemo(() => new Map((sheet?.members ?? []).flatMap((m) => (m.post === null ? [] : [[m.id, m.post] as const]))), [sheet]);
-  const facesFromSheet = useMemo(() => new Map((sheet?.members ?? []).map((m) => [m.id, { url: m.authorPictureUrl, file: m.authorPictureFile, ...(m.translation === undefined ? {} : { translation: m.translation }) }] as const)), [sheet]);
+  const facesFromSheet = useMemo(() => new Map((sheet?.members ?? []).map((m) => [m.id, faceOf(m)] as const)), [sheet]);
   const carried = useMemo(() => new Set((sheet?.members ?? []).map((m) => m.id)), [sheet]);
   const want = sheet === null ? [] : rows.map((e) => e.evidenceId).filter((id) => !carried.has(id) && !asked.current.has(id));
   const key = want.join(',');
@@ -333,7 +360,7 @@ function useCards(storyId: string, sheet: StorySheet | null, rows: readonly Evid
     fetchStoryPosts(storyId, ask)
       .then((ms) => {
         setMore((m) => new Map([...m, ...ms.flatMap((x) => (x.post === null ? [] : [[x.id, x.post] as const]))]));
-        setMoreFaces((f) => new Map([...f, ...ms.map((x) => [x.id, { url: x.authorPictureUrl, file: x.authorPictureFile, ...(x.translation === undefined ? {} : { translation: x.translation }) }] as const)]));
+        setMoreFaces((f) => new Map([...f, ...ms.map((x) => [x.id, faceOf(x)] as const)]));
       })
       .catch(() => undefined);
     /* Keyed on the ids asked for, not the array: a new array of the same ids asks nothing new. */

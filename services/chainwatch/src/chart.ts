@@ -31,6 +31,7 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
 import { ChartBook, type ChartTake } from './chart-book.ts';
 import { LaunchOpens, type LaunchOpenRow } from './launch-open.ts';
+import { WashMeter } from './wash-meter.ts';
 import type { QuotePrices } from './quote-prices.ts';
 
 /** How often candles are written. */
@@ -108,6 +109,9 @@ export function createCharts(deps: ChartDeps): Charts {
   const book = new ChartBook();
   /* ★ Each launch's first second, from the same trades the candles take (launch-open.ts, 0150). */
   const opens = new LaunchOpens();
+  /* Each coin's last hour of volume, round trips and repeat-size trades counted apart (wash-meter.ts), for the Info tab. */
+  const meter = new WashMeter(deps.now());
+  let meterPrunedAt = deps.now();
   let opensFailed = 0;
   /* Nothing is folded until the table has answered once: deployed before 0144 is applied, this
      stays idle instead of holding a day of candles it can never write. */
@@ -148,12 +152,21 @@ export function createCharts(deps: ChartDeps): Charts {
           const usd = q === null ? null : t.quoteAmount * q;
           book.apply({ coin: t.coin, tx: t.signature, side: t.side, tokens: t.tokens, usd, priceUsd, maker: t.trader, atMs: t.atMs, pool: t.pool, poolAddress: t.poolAddress, quoteMint: t.quoteMint }, launch, now);
           opens.trade({ coin: t.coin, side: t.side, maker: t.trader, usd, sol: t.quoteMint === WRAPPED_SOL ? t.quoteAmount : null, tokens: t.tokens, pool: t.pool, atMs: t.atMs }, now);
+          meter.trade(t.coin, t.trader, t.side === 'buy', t.tokens, usd, t.atMs);
         }
       },
     },
 
     serve(req, res) {
       const url = new URL(req.url ?? '/', 'http://local');
+      /* GET /volume?coin=: the coin's last hour split by what its trades were (wash-meter.ts); a memory read. */
+      if (url.pathname === '/volume') {
+        const coin = url.searchParams.get('coin') ?? '';
+        const v = ADDRESS.test(coin) ? meter.read(coin, deps.now()) : null;
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(v === null ? { held: false } : { held: true, ...v }));
+        return true;
+      }
       if (url.pathname !== '/trades') return false;
       const coin = url.searchParams.get('coin') ?? '';
       const held = ADDRESS.test(coin) ? book.recent(coin) : null;
@@ -190,6 +203,10 @@ export function createCharts(deps: ChartDeps): Charts {
           book.sweep(now);
           /* A launch's first second is a fact worth a row but not a retry: a write that fails (0150 not
              applied, say) drops those rows, noted, and the candles carry on. */
+          if (now - meterPrunedAt >= 60_000) {
+            meterPrunedAt = now;
+            meter.prune(now);
+          }
           const opened = opens.take(now);
           if (opened.length > 0 && deps.store.writeOpens !== undefined) {
             try {

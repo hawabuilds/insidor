@@ -20,17 +20,22 @@
  * and passes nothing on. The address is read from the user's linked accounts (the embedded wallet
  * is the one the vendor itself created).
  *
+ * ★ THE POT IS A SECOND WALLET, NEVER THE FIRST. `createPot` makes the person's second provider
+ * wallet and adds our server signer to it; the address written into the store is still the first
+ * wallet (store.ts `providerWallets`), so Buy, Sell and Send never sign from the pot. The pot signs
+ * on the phone only through `signTransactionWith`, by name, for a withdrawal.
+ *
  * What breaks if changed carelessly: the error codes. A vendor error becomes one of the port's
  * closed words (store.ts `emailErrorOf`, `signInEnded`); passing the vendor's text through would
  * put a vendor string where the port promises none can go. And `showWalletUIs`: turned back on, a
  * second confirmation appears over our own pop-ups, and the earlier crash note below applies again.
  */
 
-import { getIdentityToken, PrivyProvider, useIdentityToken, useLinkAccount, useLoginWithEmail, useLoginWithOAuth, usePrivy } from '@privy-io/react-auth';
+import { getIdentityToken, PrivyProvider, useIdentityToken, useLinkAccount, useLoginWithEmail, useLoginWithOAuth, usePrivy, useSigners } from '@privy-io/react-auth';
 import { defaultSolanaRpcsPlugin, toSolanaWalletConnectors, useCreateWallet, useExportWallet, useSignTransaction, useWallets } from '@privy-io/react-auth/solana';
 import { useEffect, useRef, type ReactNode } from 'react';
 
-import type { Bridge } from './store.ts';
+import { NotOwnWallet, providerWallets, type Bridge, type LinkedWalletFacts } from './store.ts';
 
 /** The vendor's code for a person closing the sign-in themselves. */
 const CLOSED_BY_PERSON = 'exited_auth_flow';
@@ -116,12 +121,13 @@ function VendorBridge({ bridge }: { bridge: Bridge }) {
     }
   }, [oauth, bridge]);
 
-  /* The embedded wallet: the Solana wallet the vendor created for this user. */
-  const embedded = (user?.linkedAccounts ?? []).find(
-    (a) => a.type === 'wallet' && 'chainType' in a && a.chainType === 'solana' && 'walletClientType' in a && a.walletClientType === 'privy',
-  );
+  /* The embedded wallet: the Solana wallet the vendor created for this user. ★ Never the pot: a
+     second wallet from the same seed is taken out first (store.ts `providerWallets`), and the
+     fallback to the first connected wallet skips it too. */
+  const own = providerWallets((user?.linkedAccounts ?? []) as readonly LinkedWalletFacts[]);
+  const potsKey = own.pots.join(',');
   const { wallets, ready: walletsReady } = useWallets();
-  const address = embedded !== undefined && 'address' in embedded && typeof embedded.address === 'string' ? embedded.address : (wallets[0]?.address ?? null);
+  const address = own.primary ?? (wallets.find((w) => !own.pots.includes(w.address))?.address ?? null);
 
   /*
    * ★ SIGNED IN WITH NO WALLET IS NOT A STATE TO WAIT IN. The vendor makes the wallet on sign-in,
@@ -159,6 +165,9 @@ function VendorBridge({ bridge }: { bridge: Bridge }) {
   );
   const linkedKey = linked.join(',');
   const signer = wallets.find((w) => w.address === address) ?? null;
+  const { addSigners } = useSigners();
+  /* One pot made at a time: a second tap while the first is under way waits for the same wallet. */
+  const makingPot = useRef<Promise<string> | null>(null);
 
   useEffect(() => {
     bridge.actions({
@@ -177,12 +186,42 @@ function VendorBridge({ bridge }: { bridge: Bridge }) {
         const { signedTransaction } = await signTransaction({ transaction: payload, wallet: signer, chain: 'solana:mainnet' });
         return signedTransaction;
       },
+      /*
+       * ★ THE POT: the person's second wallet, made with no screen, and our server signer added to
+       * it under the limits named by `limitsId`. Made once: a person who already has a second
+       * wallet gets that one back (its signer added again only if adding it now works; the server
+       * checks the signer is there before it takes the address). The vendor's answer is read for
+       * the address and nothing else.
+       */
+      createPot: (grant) => {
+        makingPot.current ??= (async () => {
+          const held = potsKey === '' ? null : (potsKey.split(',')[0] ?? null);
+          const pot = held ?? (await createWallet({ createAdditional: true })).wallet.address;
+          if (pot === address) throw new Error('the new wallet is the first one');
+          const adding = addSigners({ address: pot, signers: [{ signerId: grant.signerId, policyIds: [grant.limitsId] }] });
+          /* A wallet made before may carry the signer already, and the vendor refuses a second copy. */
+          if (held === null) await adding;
+          else await adding.catch(() => undefined);
+          return pot;
+        })().finally(() => {
+          makingPot.current = null;
+        });
+        return makingPot.current;
+      },
+      /* Only one of this person's own provider wallets signs here: an outside wallet never does. */
+      signTransactionWith: async (from, payload) => {
+        const mine = from === address || potsKey.split(',').includes(from);
+        const wallet = mine ? wallets.find((w) => w.address === from) : undefined;
+        if (wallet === undefined) throw new NotOwnWallet();
+        const { signedTransaction } = await signTransaction({ transaction: payload, wallet, chain: 'solana:mainnet' });
+        return signedTransaction;
+      },
       /* Asking for the access token is what makes the vendor renew the session; the identity
          token is renewed with it and read after. Null from either means the session is gone. */
       renewToken: async () => ((await getAccessToken()) === null ? null : getIdentityToken()),
     });
     return () => bridge.actions(null);
-  }, [bridge, initOAuth, sendCode, loginWithCode, logout, signer, signTransaction, exportWallet, linkWallet, address, getAccessToken]);
+  }, [bridge, initOAuth, sendCode, loginWithCode, logout, signer, signTransaction, exportWallet, linkWallet, address, getAccessToken, potsKey, wallets, createWallet, addSigners]);
 
   /* Who signed in, as the vendor reports it: the X account, or the Google account's name. An
      email address is never passed on — it is not a name, and nothing here needs it. */

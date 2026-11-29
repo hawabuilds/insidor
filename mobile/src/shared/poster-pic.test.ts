@@ -39,3 +39,9 @@ test('★ an X profile picture is asked at its 400px size first, its stored smal
   assert.equal(sharpXPicture('https://pbs.twimg.com/profile_images/1/a_400x400.jpg'), null, 'already large');
   assert.equal(sharpXPicture('https://pbs.twimg.com/media/abc_normal.jpg'), null, 'only profile pictures');
 });
+
+test('★ a field missing altogether (a read kept by an older build) draws the letter, never throws', () => {
+  /* 2026-11-24: coin pages kept on the phone before the poster was added crashed on `link.startsWith`. */
+  assert.deepEqual(posterPicSources(undefined, undefined, 'https://pics.example/author-pics'), []);
+  assert.deepEqual(posterPicSources(undefined, 'https://pbs.twimg.com/profile_images/1/a_normal.jpg', ''), ['https://pbs.twimg.com/profile_images/1/a_400x400.jpg', 'https://pbs.twimg.com/profile_images/1/a_normal.jpg']);
+});

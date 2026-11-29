@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { OutOfCredit, VendorShapeError, VendorUnavailable, onOutOfCredit } from '@insidor/vendor-kit';
+import { NotCharged, OutOfCredit, VendorShapeError, VendorUnavailable, costNothing, onOutOfCredit } from '@insidor/vendor-kit';
 
 import {
   billingReason,
@@ -25,6 +25,7 @@ import {
   httpClient,
   MAX_IDS_PER_CALL,
   QUERY_TYPE,
+  saysNotCharged,
   XNotConfigured,
 } from './client.ts';
 import type { XClientConfig } from './client.ts';
@@ -304,6 +305,45 @@ test('a 5xx is unavailability carrying its status', async () => {
     assert.equal(error.status, 503);
     return true;
   });
+});
+
+const UNCHARGED = { detail: "This search couldn't be completed right now. Please retry in a few seconds. You were not charged." };
+
+test('★ a 5xx that says the call was not charged is said as that: still an outage, asked once, none of the body in it', async () => {
+  const h = harness(() => json(UNCHARGED, 503));
+  await assert.rejects(httpClient(h.config).search('q', null), (error: unknown) => {
+    assert.ok(error instanceof NotCharged);
+    assert.ok(error instanceof VendorUnavailable);
+    assert.equal(error.status, 503);
+    assert.match(error.message, /responded 503, not charged$/);
+    assert.equal(error.message.includes('Please retry'), false);
+    assert.equal(costNothing(error), true);
+    return true;
+  });
+  // This file retries nothing: whether to ask again is the caller's, who can see its deadline.
+  assert.equal(h.calls.length, 1);
+});
+
+test('the words are read off a 5xx alone: a silent 503 was billed for all we know, and a 400 that says them is no free failure', async () => {
+  for (const [body, status] of [[{}, 503], [{ detail: 'Bad gateway' }, 502], [UNCHARGED, 400]] as const) {
+    const h = harness(() => json(body, status));
+    await assert.rejects(httpClient(h.config).search('q', null), (error: unknown) => {
+      assert.ok(error instanceof VendorUnavailable);
+      assert.equal(error instanceof NotCharged, false);
+      assert.equal(costNothing(error), false);
+      return true;
+    });
+  }
+  assert.equal(saysNotCharged('You were not charged.'), true);
+  assert.equal(saysNotCharged('you have NOT BEEN CHARGED for this request'), true);
+  assert.equal(saysNotCharged('charged 15 credits'), false);
+  assert.equal(saysNotCharged(''), false);
+});
+
+test('★ a page of posts that says "not charged" is a page of posts', async () => {
+  const h = harness(() => json(page([{ id: '1', text: 'refund came through, I was not charged', likeCount: 3 }])));
+  const result = await httpClient(h.config).search('q', null);
+  assert.equal(result.items.length, 1);
 });
 
 test('a transport failure is unavailability with NO status', async () => {

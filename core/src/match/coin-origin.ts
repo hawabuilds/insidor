@@ -42,6 +42,16 @@
  * quoting its own earlier promotion). One hop only, never this walk: a launch has no running coin to
  * pay for more reads, and the coin-first route walks further once one does.
  *
+ * ★ A REPLY WITH NOTHING OF ITS OWN IS ABOUT THE THREAD IT IS IN (`reply`, last; 2026-11-25, $JaoJiu).
+ * When the coin's named post re-shares, quotes and links nothing, but is a reply (`threadOf`, the
+ * thread's first post as the source names it) carrying no picture or video of its own, the thread's
+ * first post is taken instead, under the same bigger-post and other-account rules. $JaoJiu named a
+ * @grok reply ("The zoo calls her เจ้าจิ๋ว (Jao Jiu …)") two levels under @khaokheowzoo's baby-hippo
+ * post; tied to the reply, a post For You never shows, it ran from $9k to $300k unpushed, while the
+ * zoo's post had been ours and judged a meme before the coin launched. A reply with its own picture
+ * or video stays its own post: a meme posted as a reply is the meme. Only a caller that passes
+ * `threadOf` and `hasOwnMedia` gets the hop (the coin-link step); every other caller is unchanged.
+ *
  * What breaks if changed carelessly: the order and the stop. Following a post that is not followed
  * would put a big account's coined words behind the small post they quoted; stopping early would
  * show the launcher's pointer again.
@@ -66,7 +76,7 @@ export interface OriginFacts {
 /** One post as the walk can see it: held, not read yet (`unread`), or read once and not returned (`gone`). */
 export type OriginLookup = (itemId: string) => OriginFacts | 'unread' | 'gone';
 
-export type OriginHop = 'repost' | 'quote' | 'link' | 'media';
+export type OriginHop = 'repost' | 'quote' | 'link' | 'reply' | 'media';
 
 export type OriginOutcome =
   /** The linked post is the viral post: the route goes on with it as before. */
@@ -111,14 +121,23 @@ export interface PromoFacts {
   readonly reproductionOf: string | null;
   /** The posts its own links name, in order; empty when none or never told. */
   readonly links: readonly string[];
+  /** For a reply, the first post of its thread (`Item.threadOf`); absent or null when not a reply or never told. */
+  readonly threadOf?: string | null;
+  /** Whether it carries a picture or video of its own; absent when not told, and then no reply hop is taken. */
+  readonly hasOwnMedia?: boolean;
 }
 
-/** The post a coin's named post points at, one hop: its re-share, else its quote, else its first link; null when none. */
+/**
+ * The post a coin's named post points at, one hop: its re-share, else its quote, else its first link,
+ * else — for a reply with no picture or video of its own — its thread's first post; null when none.
+ */
 export function promoPointsAt(p: PromoFacts): { readonly itemId: string; readonly hop: Exclude<OriginHop, 'media'> } | null {
   if (p.rebroadcastOf !== null && p.rebroadcastOf !== p.itemId) return { itemId: p.rebroadcastOf, hop: 'repost' };
   if (p.reproductionOf !== null && p.reproductionOf !== p.itemId) return { itemId: p.reproductionOf, hop: 'quote' };
   const link = p.links.find((id) => id !== p.itemId);
-  return link === undefined ? null : { itemId: link, hop: 'link' };
+  if (link !== undefined) return { itemId: link, hop: 'link' };
+  const thread = p.threadOf ?? null;
+  return thread !== null && thread !== p.itemId && p.hasOwnMedia === false ? { itemId: thread, hop: 'reply' } : null;
 }
 
 /**

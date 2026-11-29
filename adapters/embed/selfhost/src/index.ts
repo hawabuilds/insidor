@@ -43,6 +43,8 @@ import { ENDPOINT_LABEL, VENDOR, type EmbedInput, type SelfEmbedClient } from '.
 
 export { VENDOR };
 export { httpClient, readReply } from './client.ts';
+export { charactersClient, readCharacters } from './characters.ts';
+export type { CharacterName, CharactersClient, CharactersReply } from './characters.ts';
 export type { SelfEmbedClient, SelfEmbedClientConfig } from './client.ts';
 
 /** The representation's identity, as the service names it and policy reads it. */

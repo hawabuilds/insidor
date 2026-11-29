@@ -77,9 +77,11 @@ with named as (
 )
 select distinct on (n.item_id) n.item_id, n.payload, n.own, n.links_post, n.same_picture, n.launched_after_ms,
        s.payload ->> 'title' as story_title,
-       (extract(epoch from i.first_seen_at) * 1000)::float8 as found_ms
+       (extract(epoch from i.first_seen_at) * 1000)::float8 as found_ms,
+       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
   from named n
   left join public.item i on i.item_id = n.item_id
+  left join public.author a on a.author_key = i.author_key
   left join public.story_view s on s.story_id = n.payload ->> 'storyId'
  where ${notAdult('n.item_id')}
  order by n.item_id, n.own desc
@@ -101,7 +103,8 @@ with l as (
   select substring(coalesce(social_link, '') || ' ' || coalesce(website, '') from '/status(?:es)?/([0-9]{15,20})') as sid
     from public.coin_link where asset_key = $1
 )
-select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at, (i.counters #>> '{reach,value}')::float8 as reach, a.handle
+select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at, (i.counters #>> '{reach,value}')::float8 as reach, (i.counters #>> '{reach,observedAt}')::float8 as reach_at, a.handle,
+       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
   from l
   join public.item q on q.item_id = 'x:' || l.sid
   join public.item i on i.item_id = coalesce((select o.item_id from public.item o where o.item_id = coalesce(q.reproduction_of, q.rebroadcast_of)), q.item_id)
@@ -129,12 +132,14 @@ export function linkedPostOf(r: Row | undefined): Record<string, unknown> | null
     own: true,
     sourceLabel: 'X',
     authorLabel: handle === null ? '' : `@${handle}`,
+    ...faceOf(r),
     permalink: handle === null ? `https://x.com/i/status/${sid}` : `https://x.com/${handle}/status/${sid}`,
     excerpt: body.length > LINKED_EXCERPT_CHARS ? `${body.slice(0, LINKED_EXCERPT_CHARS - 1).trimEnd()}…` : body,
     thumbUrl: text(media[0]?.['uri']),
     postedAt: posted !== null && Number.isFinite(posted) ? { at: posted } : { at: null, why: 'not_reported' },
     foundAt: found !== null && Number.isFinite(found) ? { at: found } : null,
     views: reach === null ? { v: null, why: 'not_reported' } : { v: reach },
+    viewsReadAt: reach === null ? null : readAtOf(r['reach_at']),
     story: null,
     evidence: { linksPost: true, samePicture: null, launchedAfterMs: null },
   };
@@ -273,6 +278,22 @@ const views = (v: unknown) => {
   return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? { v: n } : { v: null, why: 'not_reported' };
 };
 
+/** A reading's time, as `{ at }` in milliseconds; null when it is not a time. */
+function readAtOf(v: unknown): { readonly at: number } | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+  return Number.isFinite(n) && n > 0 ? { at: n } : null;
+}
+
+/**
+ * The poster's picture beside the @handle on the token page's post card (every handle shows its face,
+ * the owner 2026-10-21): the same two fields a feed card carries — our stored copy's name and the
+ * source's https link — each null when we hold none, so the app falls back to the handle's letter.
+ */
+function faceOf(r: Row): { readonly authorPictureUrl: string | null; readonly authorPictureFile: string | null } {
+  const url = text(r['picture_url']);
+  return { authorPictureUrl: url !== null && url.startsWith('https://') ? url : null, authorPictureFile: text(r['picture_copy']) };
+}
+
 /** The card's race (`coins.evidence.racingCoins`), passed on as it is when it is a list of two or more. */
 function racingCoinsOf(payload: Record<string, unknown>): { readonly racingCoins?: readonly unknown[] } {
   const coins = payload['coins'];
@@ -294,6 +315,7 @@ function postOf(r: Row): Record<string, unknown> | null {
     own: r['own'] === true,
     sourceLabel: text(p['sourceLabel']) ?? '',
     authorLabel: text(p['authorLabel']) ?? '',
+    ...faceOf(r),
     permalink: text(p['permalink']),
     excerpt: text(p['excerpt']) ?? '',
     thumbUrl: text(p['thumbUrl']),
@@ -303,6 +325,9 @@ function postOf(r: Row): Record<string, unknown> | null {
     /* The post's views as its feed card last read them ({ v } or { v: null, why }): the token
        page leads with the most-viewed post, so a missing count must stay missing, not zero. */
     views: views(p['reach']),
+    /* When that count was read (the card's `readAt`): a count read in a post's first minutes and never
+       again is not shown as its views (the app's viral-post.ts `viewsShown`). */
+    viewsReadAt: readAtOf((p['readAt'] as Record<string, unknown> | null | undefined)?.['at']),
     story: storyId !== null && title !== null ? { storyId, title } : null,
     evidence: {
       linksPost: fact(r['links_post']),
@@ -323,11 +348,36 @@ function postOf(r: Row): Record<string, unknown> | null {
  */
 export const NOTIFIED_SQL = `select (extract(epoch from notified_at) * 1000)::float8 as at, mc_usd from public.coin_notified where address = $1`;
 
+/**
+ * ★ A PAGE OPEN IS WRITTEN DOWN, AT MOST ONCE PER COIN EVERY `OPEN_NOTE_GAP_MS` IN THIS PROCESS
+ * (0193 internal.coin_opened, through public.note_coin_opened): the runner re-reads the post a coin
+ * links while people look at it (work/linked-reread.ts). The page asks for this read on every open
+ * and refresh; the re-read only asks "opened in the last day?", so one write per coin per few minutes
+ * says all it needs. Never awaited and never fatal: before 0193, or with the database slow, the page
+ * answers as before and the post is just not re-read.
+ */
+export const OPEN_NOTE_SQL = 'select public.note_coin_opened($1)';
+const OPEN_NOTE_GAP_MS = 300_000;
+/** Past this many coins the memory is cleared: a burst of searches must not grow it without end. */
+const OPEN_NOTE_MAX = 5_000;
+const openNoted = new Map<string, number>();
+
+function noteOpened(address: string, deps: Pick<AboutDeps, 'db' | 'log'>, now: number): void {
+  const last = openNoted.get(address);
+  if (last !== undefined && now - last < OPEN_NOTE_GAP_MS) return;
+  if (openNoted.size >= OPEN_NOTE_MAX) openNoted.clear();
+  openNoted.set(address, now);
+  deps.db.query(OPEN_NOTE_SQL, [address]).catch((e: unknown) => {
+    deps.log.info('coin page open not recorded', { address, err: e instanceof Error ? e.message : String(e) });
+  });
+}
+
 export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ readonly status: number; readonly body: string } | null> {
   const held = (await deps.db.query(ASSET_SQL, [assetKey]))[0];
   const searched = assetKey.startsWith('solana:') && deps.recent?.(assetKey.slice('solana:'.length)) === true;
   if ((held === undefined || held['chain'] !== 'solana' || typeof held['address'] !== 'string') && !searched) return null;
   const address = typeof held?.['address'] === 'string' ? held['address'] : assetKey.slice('solana:'.length);
+  noteOpened(address, deps, Date.now());
 
   const [rows, posts, story, profile, holders, notified, linked] = await Promise.all([
     deps.db.query(ABOUT_SQL, [assetKey]),

@@ -41,3 +41,24 @@ export function chartNote(state: 'loading' | 'ready' | 'failed', market: CoinMar
   if (state === 'failed' || market?.kind === 'unavailable' || (market?.kind === 'read' && market.candles === null)) return 'Price history could not be read just now.';
   return `Not enough history for ${tf}`;
 }
+
+/**
+ * ★ A MARKET-CAP AXIS LABEL, TO THREE SIGNIFICANT DIGITS (2026-11-24). The axis used the app's one
+ * compact money format, which keeps one decimal under 10K and none above, so a coin moving inside a
+ * narrow band labelled every line the same (TRENCHER: "2.5K, 2.5K, 2.5K, 2.4K, 2.4K" for 2.44K–2.50K).
+ * Three digits tell those lines apart and still read "38.7K", "152K" and "1.5M" on an ordinary chart.
+ * The axis only: caps printed elsewhere keep their own format. Pure.
+ */
+export function axisCap(n: number): string {
+  if (!Number.isFinite(n)) return '';
+  const sign = n < 0 ? '-' : '';
+  const a = Math.abs(n);
+  for (const [size, suffix] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']] as const) {
+    if (a < size) continue;
+    const text = String(Number((a / size).toPrecision(3)));
+    /* 999.6K rounds to "1000K": the next unit says it plainly. */
+    if (text === '1000' && suffix !== 'B') return `${sign}1${suffix === 'K' ? 'M' : 'B'}`;
+    return `${sign}${text}${suffix}`;
+  }
+  return `${sign}${Number(a.toPrecision(3))}`;
+}

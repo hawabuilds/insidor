@@ -20,7 +20,7 @@
 
 import type { Millis } from '@insidor/contracts';
 import type { BillingUnit, Meter, Metered, Spend } from '@insidor/contracts/ports/meter.ts';
-import { BudgetRefused } from '@insidor/vendor-kit';
+import { BudgetRefused, costNothing } from '@insidor/vendor-kit';
 
 import type { PriceBook } from './units.ts';
 import { BillingMismatch, priceOf, usdFor } from './units.ts';
@@ -84,7 +84,10 @@ export async function metered<T>(
   try {
     billed = await run();
   } catch (error) {
-    settle(spec.estUnits, null);
+    /* ★ UNLESS THE VENDOR SAID IT CHARGED NOTHING (vendor-kit not-charged.ts): its own answer said so,
+       or it refused the call for billing. Booking those at the estimate filled a day's line with money
+       nobody was billed, and the caps then stood down the very calls an outage needs made again. */
+    if (!costNothing(error)) settle(spec.estUnits, null);
     throw error;
   }
 

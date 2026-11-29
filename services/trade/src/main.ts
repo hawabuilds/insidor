@@ -10,6 +10,8 @@ import { chainClient } from '@insidor/venue-solana-pumpfun';
 import { buildCurve, curveState, payerOf, quoteCurve } from '@insidor/venue-solana-pumpfun/curve-trade.ts';
 import { buildTransfer } from '@insidor/venue-solana-pumpfun/transfer.ts';
 import { LaunchRefused, buildLaunch, launchRules } from '@insidor/venue-solana-pumpfun/launch.ts';
+import { walletApi } from '@insidor/identity-privy/wallets.ts';
+import { POT_PROGRAM_ID, buildOpenOrUpdate, buildRecordBuy, buildRecordSell, potOfOwner } from '@insidor/venue-solana-pumpfun/pot-program.ts';
 import { MetadataRejected, supabaseStorage } from '@insidor/storage-supabase';
 import { readR2Config } from '@insidor/storage-supabase/r2.ts';
 import pg from 'pg';
@@ -82,6 +84,21 @@ const records = (() => {
 })();
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/* ★ The pot (pot.ts): the alert service's shared secret, and the wallet provider's app secret and our
+   authorization key for signing. Any one missing and the pot route answers "not set up"; a person's
+   own trades are untouched either way. The key is read here and handed to the provider client only. */
+const env = (k: string): string | null => process.env[k]?.trim() || null;
+const potSecret = env('POT_SECRET');
+const privyAppId = env('PRIVY_APP_ID') ?? env('VITE_PRIVY_APP_ID');
+const privySecret = env('PRIVY_APP_SECRET');
+const potKey = env('POT_AUTHORIZATION_KEY');
+const potSigner = privyAppId !== null && privySecret !== null && potKey !== null
+  ? (() => {
+      const api = walletApi({ appId: privyAppId, appSecret: privySecret, authorizationKey: potKey, fetch: globalThis.fetch });
+      return { sign: (walletId: string, b64: string) => api.signTransaction(walletId, b64) };
+    })()
+  : null;
+
 const server = createTradeServer({
   cfg,
   policy: DEFAULT_POLICY.trade,
@@ -99,9 +116,28 @@ const server = createTradeServer({
   settle: (id, signature) => void watchSettlement(id, signature, { landed: (sig) => chain.landed(sig), records, sleep }),
   log,
   allowedOrigins: cfg.allowedOrigins,
+  pot: {
+    secret: potSecret,
+    signer: potSigner,
+    maxBuyLamports: BigInt(Math.round(DEFAULT_POLICY.notify.pot.maxBuySol * 1e9)),
+    maxSlippageBps: DEFAULT_POLICY.trade.maxSlippageBps,
+    sleep,
+    landed: (sig) => chain.landed(sig),
+    /* ★ The Pot's on-chain rulebook (pot-program.ts): off unless POT_PROGRAM=on, so a deploy never starts
+       recording before the program is live on the cluster this RPC reads. */
+    program: env('POT_PROGRAM') === 'on' && cfg.rpcUrl !== null
+      ? ((rpcUrl: string) => ({
+          programId: POT_PROGRAM_ID.toBase58(),
+          status: (owner) => potOfOwner(rpcUrl, owner).then((p) => (p === null ? null : { ...p, rules: { ...p.rules, buyLamports: p.rules.buyLamports.toString() } })),
+          open: (owner, executor, rules) => buildOpenOrUpdate(rpcUrl, owner, executor, rules),
+          recordBuy: (executor, mint, lamportsIn, tokensIn, entryCapUsd) => buildRecordBuy(rpcUrl, executor, mint, lamportsIn, tokensIn, entryCapUsd),
+          recordSell: (executor, mint, rung, tokensOut, lamportsOut, capUsd) => buildRecordSell(rpcUrl, executor, mint, rung, tokensOut, lamportsOut, capUsd),
+        }))(cfg.rpcUrl)
+      : null,
+  },
 });
 
 server.listen(cfg.port, () => {
   /* Never the allowlist itself or the RPC address: the count and whether it is open. */
-  log.info('listening', { port: cfg.port, trading: tradingOpen(cfg), allowlisted: cfg.allowlist === 'everyone' ? 'everyone' : cfg.allowlist.size });
+  log.info('listening', { port: cfg.port, trading: tradingOpen(cfg), allowlisted: cfg.allowlist === 'everyone' ? 'everyone' : cfg.allowlist.size, pot: potSecret === null ? 'no secret' : potSigner === null ? 'no signer' : 'on' });
 });

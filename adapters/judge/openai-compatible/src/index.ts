@@ -50,9 +50,9 @@ import type { HostModel } from './models.ts';
 
 export { CHAT_ENDPOINT, DEFAULT_BASE_URL, DEFAULT_VENDOR, OpenJudgeNotConfigured, answerCapProblem, billingReason, buildChatBody, decodeChatReply, openChatClient, rotated, routerFields, unfenced } from './client.ts';
 export type { OpenChatConfig, OpenJudgeResponse } from './client.ts';
-export { accountCredits, closestModel, keyAllowance, listModels, parseModels } from './models.ts';
+export { MODEL_ROLES, accountCredits, closestModel, keyAllowance, listModels, parseModels, routerModelFor } from './models.ts';
 export type { HostModel } from './models.ts';
-export { OPEN_COIN_POST_ENDPOINT, OPEN_NAMES_ENDPOINT, OPEN_PAIR_ENDPOINT, OPEN_TRANSLATE_ENDPOINT, chatBodyFromMessages, coinPostText, messagesReplyOf, openCoinPostCheck, openNamer, openSameSubject, openTranslator } from './questions.ts';
+export { OPEN_CHARACTER_ENDPOINT, OPEN_COIN_POST_ENDPOINT, OPEN_NAMES_ENDPOINT, OPEN_PAIR_ENDPOINT, OPEN_TRANSLATE_ENDPOINT, chatBodyFromMessages, coinPostText, messagesReplyOf, openCoinPostCheck, openNamer, openSameCharacter, openSameSubject, openTranslator } from './questions.ts';
 export type { OpenAsk, OpenQuestionDeps, OpenSameSubject } from './questions.ts';
 export { OPEN_TITLE_ENDPOINT, TITLE_PROMPT_SHA, cleanCountries, cleanTitle, openTitler, titleRequestText } from './titles.ts';
 export type { OpenTitlerDeps } from './titles.ts';

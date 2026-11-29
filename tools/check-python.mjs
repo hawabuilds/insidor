@@ -26,6 +26,18 @@ const SHELL_OUT = [
   { re: /\bpython3?\b/g, name: 'python' },
 ];
 
+/**
+ * THE ONE PROGRAM A PRODUCTION PACKAGE MAY START, BY NAME (the owner, 2026-11-29): the read service's badge
+ * video decodes with ffmpeg (services/read/src/badge-video.ts, since 15 Nov). ffmpeg is not Python and carries
+ * no model, so it does not threaten what this gate protects; it was failing CI on every commit instead. The
+ * allowance is for that file, and only for starting a process: the words `python` and `uv run` stay banned
+ * there as everywhere. A second file starting a process is a new decision, made here, by name.
+ */
+const MAY_START_A_PROCESS = new Map([
+  ['services/read/src/badge-video.ts', 'ffmpeg for the badge video'],
+]);
+const PROCESS_ONLY = new Set(['child_process', 'spawn(', 'execFile(']);
+
 const report = new Report(
   'check-python',
   `Python lives in ${PYTHON_HOME} and nowhere else, and no production package may invoke it`,
@@ -61,6 +73,7 @@ for (const root of PRODUCTION) {
     const raw = read(file);
     const code = blankNonCode(raw);
     for (const { re, name } of SHELL_OUT) {
+      if (PROCESS_ONLY.has(name) && MAY_START_A_PROCESS.has(file)) continue;
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(code)) !== null) {

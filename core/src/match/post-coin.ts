@@ -68,6 +68,7 @@ import type { PostCoinWeights } from '@insidor/contracts/policy.ts';
 
 import { nameKey } from '../group/picture.ts';
 import { MS_PER_MINUTE } from '../math.ts';
+import { isGenericTicker } from '../qualify/generic-tickers.ts';
 
 /** The bars and weights the rule is applied with. The service passes them; every one is policy. */
 export interface MatchBars {
@@ -238,6 +239,12 @@ function oneEditApart(a: string, b: string): boolean {
   return rest(a, 1) === rest(b, 1) || rest(a, 1) === rest(b, 0) || rest(a, 0) === rest(b, 1);
 }
 
+/** Generic-list words a meme can be about: these still name a coin (see `nameMatch`). */
+const SUBJECT_WORDS: ReadonlySet<string> = new Set(['APE', 'MOON', 'DEGEN', 'HODL', 'FOMO', 'GM', 'WAGMI', 'NGMI', 'SAFE']);
+
+/** A coin name or ticker that names nothing: a generic word that is not a subject. */
+const noName = (compact: string): boolean => isGenericTicker(compact) && !SUBJECT_WORDS.has(compact.toUpperCase());
+
 /** The post's words run together one, two and three at a time: "Six Flags" is "sixflags". */
 function wordRuns(text: string): readonly string[] {
   const ws = nameKey(text).split(' ').filter((w) => w !== '');
@@ -251,11 +258,17 @@ function wordRuns(text: string): readonly string[] {
  *            the other (RIPGOLIATH, GOLIATH); a short form at the start (GOLI, GOLIATH); one letter
  *            apart (a misspelling); or the coin's name is words the post itself says (SIXFLAGS
  *            under a post about Six Flags)
+ *
+ * ★ A COIN'S NAME OR TICKER THAT IS A GENERIC WORD IS NO NAME (qualify/generic-tickers.ts). A coin
+ * called "coin" ($COIN, 27 Nov) was picked for eight unrelated posts: the judge's MACCOIN and OXCOIN
+ * spell "coin" inside them, and every crypto post says "coin". Only that side is dropped: UpSideDownCat
+ * (ticker USDC) still meets posts by its name, and a coin's own link still ties it. The list's words a
+ * meme can be ABOUT (`SUBJECT_WORDS`: an ape video's $APE, a moon post's $MOON) still name a coin.
  */
 export function nameMatch(names: readonly string[], coin: Pick<CoinSide, 'name' | 'ticker'>, bars: Pick<MatchBars, 'minVariantLength'>, postText: string | null = null): NameMatch {
   const strip = (s: string) => compactName(s.replace(/^\s*the\s+/i, ''));
   const mine = names.map(strip).filter((n) => n !== '');
-  const theirs = [coin.name, coin.ticker].flatMap((n) => (n === null ? [] : [strip(n)])).filter((n) => n !== '');
+  const theirs = [coin.name, coin.ticker].flatMap((n) => (n === null ? [] : [strip(n)])).filter((n) => n !== '' && !noName(n));
   if (mine.some((m) => theirs.includes(m))) return 'exact';
   const long = (s: string) => s.length >= bars.minVariantLength;
   const mineSk = new Set(mine.filter(long).map(skeleton));

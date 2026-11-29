@@ -304,3 +304,112 @@ test('★ a listed pool the source has nothing for, and we hold nothing for, is 
   assert.equal(body.candles, null);
   assert.equal(body.trades, null);
 });
+
+test('joinStaleSource: the source up to our first candle then ours, only when ours runs later', async () => {
+  const { joinStaleSource } = await import('./market.ts');
+  const c = (t: number, p = 1) => ({ t, o: p, h: p, l: p, c: p });
+  /* The source stopped at 1; ours runs 3..5: its history before 3, then ours. */
+  assert.deepEqual(joinStaleSource([c(1, 40)], [c(3, 2), c(4, 2), c(5, 2)])?.map((x) => x.t), [1, 3, 4, 5]);
+  /* Overlap: the source's candles from our first one on give way to ours. */
+  assert.deepEqual(joinStaleSource([c(1), c(3), c(4)], [c(3), c(6)])?.map((x) => x.t), [1, 3, 6]);
+  /* The source as current as we are, or newer: it stands. */
+  assert.equal(joinStaleSource([c(1), c(5)], [c(3), c(5)]), null);
+  assert.equal(joinStaleSource([c(1), c(9)], [c(3), c(5)]), null);
+  /* No candles of ours: the source stands. */
+  assert.equal(joinStaleSource([c(1)], []), null);
+});
+
+test('★ a coin whose source stopped charting it (TRENCHER, 24 Nov): 1h ends at our newest candle, on the pool that trades', async () => {
+  const NOW = Date.now();
+  const H = 3_600_000;
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL, CANDLES_SQL } = await import('./own-market.ts');
+  const from = NOW - 48 * H;
+  const db = {
+    query: async (sql: string) => {
+      if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
+      if (sql === CHART_SQL) return [{ recorded_from: from, from_launch: false, pool: 'pump-amm', pool_address: 'livePool', quote_mint: SOL.address, symbol: 'TRENCHER', name: 'Trencher', image_uri: null }];
+      if (sql === CANDLES_SQL) return [{ t: NOW - 3 * H, o: 2.4e-6, h: 2.4e-6, l: 2.4e-6, c: 2.4e-6 }, { t: NOW - H, o: 2.4e-6, h: 2.5e-6, l: 2.4e-6, c: 2.44e-6 }];
+      if (sql.includes('coin_hour_history')) return [];
+      throw new Error('unexpected');
+    },
+  };
+  /* The source answers fast, with the launch curve's one candle five days back. */
+  const curvePool = { address: 'curvePool', dex: 'pump-fun', dexName: 'Pump.fun', reserveUsd: 0, base: { address: LAURA, symbol: 'TRENCHER', name: 'Trencher', imageUrl: null }, quote: { address: SOL.address, symbol: 'SOL', name: 'Solana', imageUrl: null } };
+  const r = await coinMarket(`solana:${LAURA}`, '1h', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool: curvePool, candles: [{ t: NOW - 120 * H, o: 3.8e-6, h: 4.16e-5, l: 3.3e-6, c: 4.16e-5 }], trades: [] }) as never, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: true, whole: false, trades: [] }),
+  });
+  const body = JSON.parse(r!.body);
+  assert.equal(body.candles.length, 3, 'the curve candle, then our two');
+  assert.equal(body.candles[0].c, 4.16e-5);
+  assert.equal(body.candles.at(-1).c, 2.44e-6, 'ends at the price the coin trades at now');
+  assert.equal(body.poolAddress, 'livePool', 'the pool that trades, not the curve it left');
+});
+
+test('staleCandles: older than two of the view\'s candles, and an hour at least', async () => {
+  const { staleCandles } = await import('./market.ts');
+  const H = 3_600_000;
+  assert.equal(staleCandles([{ t: 0 }], '1h', 2 * H), false);
+  assert.equal(staleCandles([{ t: 0 }], '1h', 2 * H + 1), true);
+  assert.equal(staleCandles([{ t: 0 }], '1m', 59 * 60_000), false, 'never under an hour');
+  assert.equal(staleCandles([{ t: 0 }], '1D', 47 * H), false);
+  assert.equal(staleCandles([], '1h', 10 * H), false);
+});
+
+test('★ a coin quoted in a token (TRENCHER in TTWO): a stale source candle is joined to our recording, a current one stands', async () => {
+  const NOW = Date.now();
+  const H = 3_600_000;
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL, CANDLES_SQL } = await import('./own-market.ts');
+  const db = {
+    query: async (sql: string) => {
+      if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
+      /* Quoted in a token the market source does not price: our chart answers only with anyQuote. */
+      if (sql === CHART_SQL) return [{ recorded_from: NOW - 48 * H, from_launch: false, pool: 'pump-amm', pool_address: 'livePool', quote_mint: 'TTWOstock', symbol: 'TRENCHER', name: 'Trencher', image_uri: null }];
+      if (sql === CANDLES_SQL) return [{ t: NOW - 3 * H, o: 2.4e-6, h: 2.4e-6, l: 2.4e-6, c: 2.4e-6 }, { t: NOW - H, o: 2.4e-6, h: 2.5e-6, l: 2.4e-6, c: 2.44e-6 }];
+      if (sql.includes('coin_hour_history')) return [];
+      return [];
+    },
+  };
+  const ask = (candles: unknown[]) => coinMarket(`solana:${LAURA}`, '1h', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool: null, candles, trades: [] }) as never, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: true, whole: false, trades: [] }),
+  });
+  const stale = JSON.parse((await ask([{ t: NOW - 120 * H, o: 3.8e-6, h: 4.16e-5, l: 3.3e-6, c: 4.16e-5 }]))!.body);
+  assert.equal(stale.candles.length, 3);
+  assert.equal(stale.candles.at(-1).c, 2.44e-6);
+  const current = JSON.parse((await ask([{ t: NOW - H, o: 1, h: 1, l: 1, c: 1 }]))!.body);
+  assert.equal(current.candles.length, 1, 'a source charting the coin up to now stands as it is');
+});
+
+test('★ the source refusing a coin we recorded in a token quote: our recording answers, never "unavailable"', async () => {
+  const NOW = Date.now();
+  const H = 3_600_000;
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL, CANDLES_SQL } = await import('./own-market.ts');
+  const db = {
+    query: async (sql: string) => {
+      if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
+      if (sql === CHART_SQL) return [{ recorded_from: NOW - 48 * H, from_launch: false, pool: 'pump-amm', pool_address: 'livePool', quote_mint: 'TTWOstock', symbol: 'TRENCHER', name: 'Trencher', image_uri: null }];
+      if (sql === CANDLES_SQL) return [{ t: NOW - H, o: 2.4e-6, h: 2.5e-6, l: 2.4e-6, c: 2.44e-6 }];
+      return [];
+    },
+  };
+  const r = await coinMarket(`solana:${LAURA}`, '1h', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => { throw new Error('geckoterminal unavailable: responded 429'); }, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: true, whole: false, trades: [] }),
+  });
+  const body = JSON.parse(r!.body);
+  assert.equal(body.kind, 'read');
+  assert.equal(body.candles.at(-1).c, 2.44e-6);
+});

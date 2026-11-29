@@ -313,10 +313,11 @@ export function createWallet(deps: WalletDeps) {
   }
 
   /** One reply per key, kept `keepMs`; a stale one is read again. */
-  async function cached(key: string, make: () => Promise<{ status: number; body: string }>): Promise<{ status: number; body: string }> {
+  /** `fresh`: read anew whatever is kept (the reply is kept for the next caller), after money moved in or out. */
+  async function cached(key: string, make: () => Promise<{ status: number; body: string }>, fresh = false): Promise<{ status: number; body: string }> {
     const now = deps.now();
     const held = kept.get(key);
-    if (held !== undefined && now - held.at < deps.policy.keepMs) return held.reply;
+    if (!fresh && held !== undefined && now - held.at < deps.policy.keepMs) return held.reply;
     const reply = await make();
     kept.set(key, { at: now, reply });
     for (const [k, v] of kept) if (now - v.at >= deps.policy.keepMs) kept.delete(k);
@@ -349,12 +350,17 @@ export function createWallet(deps: WalletDeps) {
       });
     },
 
-    async wallet(address: string, rawRange: string | null, client: string) {
+    /**
+     * `fresh` (the owner, 2026-11-28: after a withdrawal the value "doesn't auto-update … I need it updating instantly"):
+     * the phone asks for it in the half minute after it moved SOL in or out of this wallet, so the kept answer from before
+     * the move is not shown again. Still counted against the client's own pace, so it cannot be used to read on every tick.
+     */
+    async wallet(address: string, rawRange: string | null, client: string, fresh = false) {
       if (!ADDRESS.test(address)) return json(400, { error: 'bad request' });
       const range: Range = (RANGES as readonly string[]).includes(rawRange ?? '') ? (rawRange as Range) : '24h';
       const now = deps.now();
       if (!allow(client, now)) return json(429, { error: 'slow down' });
-      return cached(`${address}:${range}`, () => read(address, range));
+      return cached(`${address}:${range}`, () => read(address, range), fresh);
     },
 
     /**

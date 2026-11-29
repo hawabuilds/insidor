@@ -1,0 +1,20 @@
+# THE PNPM RAILWAY'S BUILDER INSTALLS (2026-11-24).
+#
+# Railway builds every service with Railpack, which installs pnpm through mise from pnpm's GitHub
+# release, at the version package.json's `packageManager` names (11.0.0) unless a mise config pins
+# one. From mise 2026.11.12 (in Railpack's images from 2026-11-24) an install whose archive holds a
+# symlink pointing outside its own folder is refused, and pnpm 11.0.0's linux archive holds four
+# (`dist/node_modules/.bin/nopt` -> /home/runner/work/...). Every deploy of every service failed in
+# the builder at `mise install`, before any of our code ran.
+#
+# 11.28.11 is the newest pnpm 11 whose linux archive has no such link that is also older than
+# Railpack's 14-day minimum release age. Same lockfile format (9.0). The install itself still runs
+# under `packageManager`'s version, which pnpm and corepack fetch from the npm registry, not from
+# this archive; this file only decides which pnpm the builder starts with.
+#
+# What breaks if changed carelessly: removing this, or pinning a pnpm whose archive carries an
+# absolute symlink, fails every Railway build at `mise install`; check a candidate with
+# `tar -tvzf pnpm-linux-x64.tar.gz | grep '^l' | grep -- '-> /'` (no output is good).
+
+[tools]
+pnpm = "11.28.11"

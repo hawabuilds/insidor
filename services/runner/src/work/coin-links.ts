@@ -39,7 +39,8 @@
  * the coin rather than the promotion post"). The post a coin names is often its launcher's promotion
  * ("$X is live…") quoting the viral post, re-sharing it or linking it by URL: 8,087 of the 21,740
  * posts coins named over 21-24 Oct. Once the named post is held, the post it points at (core
- * match/coin-origin.ts `promoPointsAt`, one hop: re-share, quote, then its first link) is read by id
+ * match/coin-origin.ts `promoPointsAt`, one hop: re-share, quote, then its first link, then — for a
+ * reply with no picture or video of its own — its thread's first post, 0197) is read by id
  * if we do not hold it — the same priced read, at most `readsPerPass` more, and only while its id's
  * own time says it is young enough to be credited or tied — and, when it is another account's and at
  * least as widely seen (`promoFollows`), the link is recorded coin → original with the promotion as
@@ -360,12 +361,18 @@ export async function followPromotions(
   const told = await deps.finders.promoFacts(keys);
 
   /* 1. What each points at, and through which hop. */
-  const pointed = new Map<string, { key: string; adapter: PlatformAdapter; sourceItemId: string; hop: 'repost' | 'quote' | 'link'; url: string | null }>();
+  const pointed = new Map<string, { key: string; adapter: PlatformAdapter; sourceItemId: string; hop: 'repost' | 'quote' | 'link' | 'reply'; url: string | null }>();
   for (const key of keys) {
     const item = held.get(key) as Item;
     const refs = item.refersTo ?? told.get(key)?.refersTo ?? null;
     const inWords = refs !== null ? [] : await postsNamed(urlsIn({ description: item.text, links: { social: null, website: null, chat: null } }), sources, AS_WRITTEN);
-    const next = promoPointsAt({ ...factsOf(key, item), links: refs ?? inWords.map((p) => `${p.adapter.id}:${p.sourceItemId}`) });
+    const next = promoPointsAt({
+      ...factsOf(key, item),
+      links: refs ?? inWords.map((p) => `${p.adapter.id}:${p.sourceItemId}`),
+      /* A reply's thread (0197): from the read just made, else as stored; the hop wants its own media known. */
+      threadOf: item.threadOf ?? told.get(key)?.threadOf ?? null,
+      ...(Array.isArray(item.media) ? { hasOwnMedia: item.media.length > 0 } : {}),
+    });
     if (next === null) continue;
     const at = next.itemId.indexOf(':');
     const adapter = sources.find((a) => String(a.id) === next.itemId.slice(0, at));
@@ -384,7 +391,21 @@ export async function followPromotions(
     const postedAt = o.adapter.postTimeFromId?.(o.sourceItemId) ?? null;
     if (launchedAt === null || postedAt === null || launchedAt - postedAt <= maxAgeMs) wanted.set(o.key, { adapter: o.adapter, sourceItemId: o.sourceItemId });
   }
-  const read = await readMissing(deps, wanted, c.readsPerPass, 'posts that coin-named posts point at');
+  /* A reply's thread that reads smaller than the reply is read once more first: its reading may be its
+     first sighting's, seconds after it went up ($JaoJiu: the zoo's post read 0 views at 21 s old, the
+     @grok reply 1 view four minutes later), and a stale zero must not decide which post the coin is. */
+  const replies = [...pointed.entries()].filter(([, o]) => o.hop === 'reply' && wanted.has(o.key));
+  const had = replies.length === 0 ? new Map<ItemId, Item>() : await deps.items.byIds(replies.map(([, o]) => o.key as ItemId));
+  const stale = new Set(
+    replies
+      .filter(([promo, o]) => {
+        const mine = held.get(promo)?.counters.reach?.value ?? null;
+        const theirs = had.get(o.key as ItemId)?.counters.reach?.value ?? null;
+        return mine !== null && theirs !== null && theirs < mine;
+      })
+      .map(([, o]) => o.key),
+  );
+  const read = await readMissing(deps, wanted, c.readsPerPass, 'posts that coin-named posts point at', stale);
   const items = new Map<string, Item>(read.items);
   const rest = [...new Set([...pointed.values()].map((o) => o.key))].filter((k) => !items.has(k));
   for (const [k, v] of await deps.items.byIds(rest as ItemId[])) items.set(String(k), v);

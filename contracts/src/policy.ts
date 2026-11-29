@@ -2399,6 +2399,72 @@ export interface FeedPolicy {
     readonly passDeadlineMs: number;
     readonly cap: LaneCapPolicy;
   };
+  /**
+   * ★ THE KEY PEOPLE, WATCHED EVERY MINUTE (policy.v260; the owner, 2026-11-24, after @rajgokal's Jensen
+   * the White post: found in 38 s by luck, judged 4 minutes later as WHITEJACKET, never tied to $JENSEN,
+   * never pushed, while $JENSEN went from ~$150K to $1.1M in the next twenty minutes — "do all 4, take
+   * the $0.25 a day"). The founders crypto traders watch (adapters/platform/x key-accounts.ts
+   * `KEY_PEOPLE`) are on no list the account watch reads, and their own posts were found a median of
+   * hours late (Raj's 7 h on average over 14 days, toly's not at all). Every `everyMs` (services/runner
+   * work/key-people.ts):
+   *
+   *   find    one grouped ask of the key people's posts since the last answered one (at most
+   *           `maxWindowMs` back), credited to the 'account' lane, charged to lane 'key_people'
+   *   judge   their own posts (no reply, no repost) never judged, at once, by the post question
+   *   coin    a post the judge passed is searched under the `hotNames.max` names the judge gave most
+   *           in the last `hotNames.withinMs` (each on at least `hotNames.minPosts` posts) and its own
+   *           `ownNames` names; of the launchpad coins found, those whose last hour clears the
+   *           saved-post running bars (Policy.notify.savedPost), most traded first, at most
+   *           `candidates`, are put to the coin-and-post question (Policy.oneCoin.postCheck's judge)
+   *   push    the most traded coin it says "yes" to, to everyone, as the launch push (`coin_launched`,
+   *           the deliverer's claim keyed by the coin, its daily allowance) — once per post: a post
+   *           with a stored coin-and-post answer is not searched again
+   *
+   * Measured on 23 Nov: at 14:40 the judge's names of the hour before were JENSEN (17 posts),
+   * JENSENHUANG (5), LEATHERJACKET (4); the coin-and-post question says "yes" to Raj's post and $JENSEN
+   * (golden coin case). Cost: 1,440 billed asks a day at one post each, about $0.22, its few posts and
+   * their questions about $0.01; held by `cap` (lane 'key_people', failing closed). Off: nothing here
+   * is asked.
+   */
+  readonly keyPeople: {
+    readonly on: boolean;
+    readonly everyMs: number;
+    readonly maxWindowMs: number;
+    readonly maxPagesPerAsk: number;
+    readonly passDeadlineMs: number;
+    readonly hotNames: { readonly withinMs: number; readonly minPosts: number; readonly max: number };
+    readonly ownNames: number;
+    readonly candidates: number;
+    readonly push: boolean;
+    readonly cap: LaneCapPolicy;
+  };
+  /**
+   * ★ THE POST A COIN LINKS, READ AGAIN WHILE PEOPLE LOOK AT THE COIN (the owner, 2026-11-24: the token
+   * page showed "0 views" on posts that went viral). The coin's link step fetches the post a launch
+   * links once, usually seconds after it was posted, and nothing fetched it again, so the token page's
+   * post card read that first count forever. This lane fetches it again whole (the runner's
+   * work/linked-reread.ts), which rewrites the stored count the page reads.
+   *
+   * WHICH POSTS: those linked by coins whose page was opened (0193 internal.coin_opened) or that the
+   * app first showed (0145 internal.coin_shown) within `wantedWithinMs`, posted within
+   * `maxPostAgeMs`, whose count was last read more than `minGapMs` ago; the most lately wanted first,
+   * `perPass` a pass, every `everyMs`.
+   *
+   * WHAT IT COSTS: one post read each ($0.00015). `dailyUsd` bounds the day on its own ledger lane
+   * ('linked_reread', internal.lane_spend, failing closed): $0.30 is 2,000 reads. Measured on 24 Nov:
+   * 20-49 coins first shown a day; page opens were not recorded before 0193.
+   *
+   * Off: nothing is read; the page hides a count read in a post's first minutes either way.
+   */
+  readonly linkedReread: {
+    readonly on: boolean;
+    readonly everyMs: number;
+    readonly perPass: number;
+    readonly wantedWithinMs: number;
+    readonly maxPostAgeMs: number;
+    readonly minGapMs: number;
+    readonly dailyUsd: number;
+  };
 }
 
 /**
@@ -2789,6 +2855,45 @@ export interface OneCoinPolicy {
    */
   readonly thinBuyers: { readonly on: boolean; readonly recordFromLaunchMs: number };
   /**
+   * ★ A CAP NOBODY BOUGHT (policy.v257; the owner, 2026-11-22, $mog 4rtPE…: "we received notification for this
+   * token but theres only 4 holders"). A launchpad curve can be made to open at any price: $mog's opened at 27
+   * times the usual one, so it read $53K from its first second with 81 cents of real money in it, and every
+   * bar that reads a cap was passed at birth. Where the bundle screen reads a coin's largest accounts
+   * (`bundle`, the same one chain read), two more answers are taken from the chain (core match/unbought.ts),
+   * and a coin either says is held back from every pick — and so from every push — until a later read says
+   * otherwise:
+   *   thinly held  fewer than `listSize` accounts hold it (the chain lists that many at most, so fewer is every
+   *                holder there is) at a cap over `maxCapPerBuyer` for each of them, the trade rule's own bar
+   *   never rose   its curve opened above `maxOpening` times the usual price and the money paid into it has
+   *                moved its price less than `minRise` times since (counted on real money: tokens leave such a
+   *                curve without SOL coming in); the curve is read (one more chain
+   *                call) only for a coin whose `topAccounts` largest accounts hold `topShare` of everything listed
+   * Held back for `recheckMs`, doubling each time it is read the same up to `recheckMaxMs`: such a coin is not
+   * a scam for good, only not bought YET, so it is never written to the scam list. A coin leading a post
+   * without a clear lead is read as a new pick is, so a cap nobody bought cannot stand in a real coin's way.
+   * ★ `thinOn` false: the thinly-held answer is logged and holds nothing back. It is the owner's to switch on:
+   * his rule is that nothing ships that would miss a coin on the real-runner list, and this half cannot be
+   * shown not to (below).
+   * Replayed 22-23 Nov: 23 of the 468 coins pushed in three weeks were such curves (each 5 to 64 times the
+   * usual opening with under 1 SOL of real money, $CHUD among them), and 14 stood on 28 posts' picks that day.
+   * None of the 95 real runners is on one: 93 completed their curve — which takes paid-in money this rule
+   * reads as a rise long before — and 2 have none. The thinly-held half cannot be replayed at the moment of
+   * a pick (no holder count was ever stored). Read on the list as it stands on 23 Nov it answers for one of
+   * the 95, $TRUTH BJkYH…: fifteen accounts hold it, one of them 99.9%, and its $12.8M was read on about $8K
+   * an hour of trading. Whether that is a runner is the owner's call, and until it is made this half is off.
+   */
+  readonly unbought: {
+    readonly on: boolean;
+    readonly thinOn: boolean;
+    readonly listSize: number;
+    readonly topAccounts: number;
+    readonly topShare: number;
+    readonly maxOpening: number;
+    readonly minRise: number;
+    readonly recheckMs: number;
+    readonly recheckMaxMs: number;
+  };
+  /**
    * ★ BUNDLED HOLDERS (policy.v233; the owner, 2026-11-09, $GTA6). Before a coin can be any post's or
    * narrative's pick, the chain's twenty largest holders are read once (runner work/one-coin.ts
    * `screenBundles`); `sameAmountMin` or more holding one whole-token amount is one holder in many
@@ -2810,8 +2915,17 @@ export interface OneCoinPolicy {
    * `maxSells` sells and under `newShareBelow` new buyers (core `dripRun`). Read over its own `lookbackMs`, two days, so
    * a coin whose drip ended hours ago is still caught after a restart. Replayed on every minute we hold (19 Oct-18
    * Nov): two coins, both $GTA6 the owner called a scam, and none of the 56 verified runners with minutes.
+   *
+   * `wash` (policy.v262; the owner, 2026-11-25, $GTA 6 Coin pushed to everyone: "it is clearly a scam") is the same
+   * screen for a script that buys and sells its own coin from about a hundred wallets: `minutes` closed minutes in a
+   * row inside the coin's first `withinMs` after launch, each with `minBuys` or more buys, under `newShareBelow` of
+   * its buyers new, and sells within `sidesWithin` of its buys (core `washRun`). A minute counts once it closed
+   * `settleMs` ago, two of the trade feed's writes, so a late trade is in it; the launch is the stored row's, and a coin
+   * with none is not judged. Read over `lookbackMs`, two days, the held-coin sweep's own reach. Replayed on every
+   * minute we hold (19 Oct-25 Nov): 626 coins, a median 13 minutes after launch, none of the 137 real runners with
+   * minutes (the nearest held three such minutes in a row), and 41 of the coins we pushed marked before their push.
    */
-  readonly volumeBot: { readonly on: boolean; readonly minutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly steadyMinBuys: number; readonly steadyWithin: number; readonly lookbackMs: number; readonly drip: { readonly on: boolean; readonly minutes: number; readonly minBuys: number; readonly maxSells: number; readonly newShareBelow: number; readonly steadyWithin: number; readonly lookbackMs: number } };
+  readonly volumeBot: { readonly on: boolean; readonly minutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly steadyMinBuys: number; readonly steadyWithin: number; readonly lookbackMs: number; readonly drip: { readonly on: boolean; readonly minutes: number; readonly minBuys: number; readonly maxSells: number; readonly newShareBelow: number; readonly steadyWithin: number; readonly lookbackMs: number }; readonly wash: { readonly on: boolean; readonly minutes: number; readonly minBuys: number; readonly newShareBelow: number; readonly sidesWithin: number; readonly withinMs: number; readonly settleMs: number; readonly lookbackMs: number } };
   /**
    * ★ OUR OWN CANDLES OVER THE READINGS (policy.v209; the owner, 2026-10-29: "i approve 3"). For a
    * launchpad candidate we chart (0144), the newest one-minute close and the highest close stand in for
@@ -4240,7 +4354,72 @@ export interface NotifyPolicy {
      * is off for everyone until they choose it. Off here: nothing is queued.
      */
     readonly everyPick: { readonly on: boolean };
+    /**
+     * ★ THREE SCREENS AT SEND TIME (policy.v263; the owner, 2026-11-25: "build them", "without delaying push").
+     * Read when a coin push is about to be queued (services/notify push-screens.ts), never as a wait. A coin a
+     * screen refuses is spent as the coin gate spends one: never pushed.
+     *
+     *   bundle   a team-bundled launch: the launch block's buyers other than the creator bought from
+     *            `othersShareFrom` to under `othersShareBelow` of the supply, the creator's own opening buy was
+     *            `devBuySolFrom` to under `devBuySolBelow` SOL, and the creator sold in the first minute
+     *            (internal.launch_open). Launches 9-23 Nov that reached $30k: 551 such with a day's record,
+     *            none worth $50k a day later; the three bundled real runners ($HOLD, $Singularity, $snowball)
+     *            had creators that held. Pushes 10-25 Nov: 31 such, 28 crashed within the hour, no runner.
+     *   bot      buying by recycled wallets in tiny amounts: over the coin's minutes since `lifeMs` ago, under
+     *            `lifeNewShareBelow` of buyers new and under `lifeAvgBuySolBelow` SOL a buy; and over the last
+     *            `recentMs` of closed minutes, `recentMinBuys`+ buys, under `recentNewShareBelow` new and under
+     *            `recentAvgBuySolBelow` SOL a buy (internal.coin_trade_minute). Matched none of 3,473 minutes of
+     *            44 real runners; the recent half alone matched 14 of them, which is why both.
+     *   price    the cap on our own trades (the newest minute candle no older than `freshMs`, on
+     *            launchSignals.supplyTokens): the push says it, the $8k floor reads it, and a coin under
+     *            `staleBelow` of the card's cap is refused. 12 pushes 10-25 Nov named 2x+ the real cap; all
+     *            had crashed already. No candle that fresh: the card's cap, as before.
+     *
+     * A fact not recorded (no launch row, no trade minutes, no candle) is not judged: the push goes as before.
+     */
+    readonly screens: {
+      readonly on: boolean;
+      readonly bundle: { readonly othersShareFrom: number; readonly othersShareBelow: number; readonly devBuySolFrom: number; readonly devBuySolBelow: number };
+      readonly bot: { readonly lifeMs: number; readonly lifeNewShareBelow: number; readonly lifeAvgBuySolBelow: number; readonly recentMs: number; readonly recentMinBuys: number; readonly recentNewShareBelow: number; readonly recentAvgBuySolBelow: number };
+      readonly price: { readonly freshMs: number; readonly staleBelow: number };
+      /**
+       * policy.v269/v270: refused when the newest market reading inside `freshMs` puts the cap at more than
+       * `maxCapPerPool` times the money in its pool AND its last hour had under `minBuys1h` buys ($VIDA, 27 Nov:
+       * $336M on a $1.31M pool, 14 buys; $CATE, 23 Nov: 27x, 14 buys). Both halves: the ratio alone refuses $NIHAO
+       * at hour 14 (52x, 5,900 buys). On the 502 runner-list coins' first days it matches only two owner-called
+       * scams. No reading or no buys count: not judged.
+       */
+      readonly pool: { readonly freshMs: number; readonly maxCapPerPool: number; readonly minBuys1h: number };
+      /**
+       * policy.v272: refused when the creator's opening buy was `devBuySolFrom` SOL or more (the whole launch curve)
+       * and the creator sold in the first minute (internal.launch_open). $Bedlington, 28 Nov. The owner called all six
+       * runner-list coins with this launch scams; a curve-buying creator who held ($FOOD) is not refused.
+       */
+      readonly wholeCurve: { readonly devBuySolFrom: number };
+      /**
+       * policy.v274: refused when the creator's opening buy was `devBuySolFrom` to just under `devBuySolBelow` SOL, sold
+       * or held ($Epstein and $WOLF21 on 29 Nov: 68 SOL, held, bot-painted chart). Week to 28 Nov: 1,909 such launches,
+       * none trading over 500 SOL a day later; no runner-list coin in the band; the six past pushes in it all died.
+       */
+      readonly heavyCreator: { readonly devBuySolFrom: number; readonly devBuySolBelow: number };
+      /**
+       * policy.v273: refused when, over the last `recentMinutes` closed trade minutes, `minBuyers`+ buyers came of whom
+       * under `newShareBelow` were new, more SOL was sold than bought, and the cap is under `belowPeakShare` of its high
+       * in the last `peakMinutes` ($Bedlington at 15:36 on 28 Nov: 311 buyers, 7% new, 118 SOL out, 0.27 of its high).
+       * At each push 10-28 Nov: $Bedlington alone. Before the peak of every runner-list coin: four, all owner-called scams.
+       */
+      readonly dump: { readonly recentMinutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly peakMinutes: number; readonly belowPeakShare: number };
+    };
     readonly postsWithinMs: number;
+    /**
+     * policy.v275 (2026-11-29, the owner, of $Joe: "i want to receive the push faster for coins like this"): a For You
+     * post whose card does not show its pick yet is pushed off the runner's pick itself (internal.post_coin_pick), by
+     * every rule the card-read push keeps. The quick frame redraws only cards in the frame on screen; an older post of
+     * the two-day window kept its old card until a full frame rewrote it — $Joe picked 12:50, pushed 13:16 at $112k
+     * against ~$40k. Of 36 picks on For You posts in the two days to 29 Nov, every card later showed exactly the pick.
+     * Replayed on the Pot 22-29 Nov (29 buys at 0.1 SOL): +0.68 SOL against +0.36, no real runner lost.
+     */
+    readonly pickBeforeCard: boolean;
     readonly ownerAlarmsPush: boolean;
   };
   /**
@@ -4266,6 +4445,48 @@ export interface NotifyPolicy {
   readonly languageDrop: LanguageDropPolicy;
   readonly judgeCost: JudgeCostPolicy;
   readonly autoBuy: AutoBuyPolicy;
+  readonly pot: PotPolicy;
+}
+
+/**
+ * ★ THE POT (the owner, 2026-11-28, the hackathon feature; services/notify pot.ts, services/trade
+ * pot.ts, store 0199). A person funds a second wallet of their own; every coin we push them is bought
+ * from it at once with the amount they preset, and sold by their take-profit rungs.
+ *
+ *   on          false: no pot can be set up and nothing is bought or sold.
+ *   ownerOnly   true: only Policy.owner may set one up (the owner tests it with real money first)…
+ *   alsoWallets …and these accounts too, by their sign-in wallet: the pot only, never Policy.owner's
+ *               other powers (alarms, owner tools), which widening Policy.owner would hand over.
+ *   mode        'dry': each buy and sell is claimed and recorded `dry`, never sent. 'live': sent.
+ *   maxBuySol   the most one pot buy may be, whatever the sheet sent; the trade service holds it again.
+ *   amountChoicesSol / capChoicesUsd / slippageChoicesBps   the pot sheet's choices; amounts between
+ *               the smallest choice and maxBuySol may be typed.
+ *   maxRungs    take-profit rungs a pot may hold; each sells a share of what was bought.
+ *   rungX       the multiples a rung may name ("x"): at least `min`, at most `max`.
+ *   rungPct     the gains a rung may name ("pct"): at least `min`, at most `max` percent.
+ *   buyLoopMs / sellLoopMs   how often claimed buys are sent and held coins are measured.
+ *   buyMaxAgeMs a claim not sent within this long is skipped: the push's moment has passed.
+ *   perDay      the most buys one pot makes in a rolling day, so a burst of pushes cannot empty it.
+ *   priceFreshMs   a rung is judged only on a price from our own trades at most this old; older is
+ *               no price (an outage is not a claim), never a fall to zero.
+ */
+export interface PotPolicy {
+  readonly on: boolean;
+  readonly ownerOnly: boolean;
+  readonly alsoWallets: readonly string[];
+  readonly mode: 'dry' | 'live';
+  readonly maxBuySol: number;
+  readonly amountChoicesSol: readonly number[];
+  readonly capChoicesUsd: readonly number[];
+  readonly slippageChoicesBps: readonly number[];
+  readonly maxRungs: number;
+  readonly rungX: { readonly min: number; readonly max: number };
+  readonly rungPct: { readonly min: number; readonly max: number };
+  readonly buyLoopMs: number;
+  readonly sellLoopMs: number;
+  readonly buyMaxAgeMs: number;
+  readonly perDay: number;
+  readonly priceFreshMs: number;
 }
 
 /**
@@ -4895,6 +5116,50 @@ export interface NarrativePolicy {
     readonly maxPictures: number;
     readonly refreshMs: number;
     readonly loadPerPass: number;
+    /**
+     * ★ THE SAME CHARACTER IN A NEW SCENE (policy.v264; the owner, 2026-11-26, after the bald CGI man of
+     * $hello (死ねにちわー) was on For You five times in new scenes and joined nothing). A picture vector
+     * reads the whole scene, so the same made-up character in a watermelon suit, by a river or in a
+     * kitchen is 0.63-0.90 alike to its narrative's pictures, never the `pictureBar`. Each pass, a new
+     * group or loose good post that joined nothing else, whose picture is at least `floor` alike to an
+     * open narrative's picture, is asked of the open model with the two pictures (prompts
+     * same-character.txt, which has it name each picture's character before it answers, in up to
+     * `maxOutputTokens`): the same made-up or meme character? Real people never count. Only "yes" joins,
+     * and when the narrative keeps a second picture in the band, a yes for both; the `narrativesPerPost`
+     * closest narratives are asked, best first; at most `perPass` questions a pass and `perDay` a UTC
+     * day, each pair asked once (internal.image_pair_check).
+     *
+     * A post that joins this way takes the narrative's coins tied by a link or a picture as its own
+     * candidates (the older-coin path, tie `character`) — each only when the same question says the
+     * coin's own picture is the character too — so its card and the narrative are judged on them again:
+     * the narrative's coin was otherwise judged only in the hour after it was found.
+     *
+     * Replayed on For You 14-26 Nov (tools/character-replay.ts, every join checked by eye): at 0.73 with
+     * the naming prompt and the second picture, 49 joins (about 4 a day), 41 right, 8 wrong (different
+     * cats, a horse and BoJack, a hippo poster kept in a Jensen narrative); 22 coins handed over, 3 wrong.
+     * All four $hello posts the model recognised joined and took $hello, the first on 18 Nov 08:02 at
+     * $47.6k. About 180 questions a day, $0.00016 each. Off: pictures at the bar alone.
+     *
+     * OFF from policy.v265 (2026-11-28, the owner): too many wrong joins for a narrative's one-subject rule.
+     * ON again from policy.v271 (2026-11-28, the owner: "the cheapest option"), asked of the `strong-vision` model (`model`):
+     * 94% right on the eye-checked pairs, about $0.0027 a question with its low thinking (`maxOutputTokens` leaves it
+     * the room), at most `perDay` 400 a day (about $1); about 190 a day expected.
+     */
+    readonly character: {
+      readonly on: boolean;
+      readonly floor: number;
+      readonly narrativesPerPost: number;
+      readonly perPass: number;
+      readonly perDay: number;
+      readonly maxOutputTokens: number;
+      /**
+       * The model that answers the question (policy.v271), its own and not the open judge's, by role: `strong-vision`
+       * (the adapter's MODEL_ROLES says which router model plays it). On the 120 eye-checked pairs it said yes to 65,
+       * about one of them a different character; the open judge was about 80% right. Every answer is kept with both pictures (internal.image_pair_check), the
+       * labels our own character model is trained on until it answers as well. Null: the open judge's model.
+       */
+      readonly model: string | null;
+    };
   };
   /**
    * ★ THE OWNER'S NAME, ANY AGE (policy.v256; the owner, 2026-11-22, after "Fat Lucia" had to be put
@@ -5829,6 +6094,14 @@ export interface LaunchOddsPolicy {
  *                    over this. A share over 1 means another supply, and is recorded as unknown.
  *   firstBuyersKept  first-second buyers listed per launch, in order, for matching smart wallets: 20
  *                    lists every buyer of 98% of launches (20+ buyers was 1.8%).
+ *   blockBuyersKept  launch-block buyers other than the creator listed per launch (0194, policy.v259), the
+ *                    bundle the token page's Info tab reads the holdings of now: the launch-intel archive's
+ *                    own cap (chainwatch launch-archive.ts MAX_BUNDLE_WALLETS), so both count one bundle.
+ *   sniperWindowMs   the token page's snipers: wallets, not the creator nor the block, that bought within this
+ *                    of the launch (policy.v261). 4.4 s, about eleven blocks, is the window that matches the
+ *                    terminal the owner measures the Info tab against on every coin checked (SOLACE 12 wallets
+ *                    and 7.2% of supply against its 12 and 7.3%, MANDY 3 and 1.3% against 3 and 1.3%);
+ *                    the first second (openWindowMs) counted none of SOLACE's or MANDY's.
  *   devSellWindowMs  whether the dev sold within this of the launch; the row is written when it ends.
  *   keepMs           a launch's row is kept this long, and `keepGraduatesMs` once it was seen graduating,
  *                    so the smart list can look back over its whole `smart.withinMs`.
@@ -5842,6 +6115,8 @@ export interface LaunchSignalsPolicy {
   readonly blockWindowMs: number;
   readonly supplyTokens: number;
   readonly firstBuyersKept: number;
+  readonly blockBuyersKept: number;
+  readonly sniperWindowMs: number;
   readonly devSellWindowMs: number;
   readonly keepMs: number;
   readonly keepGraduatesMs: number;
@@ -6571,8 +6846,56 @@ const POLICY_V1: Policy = {
      say a title the owner typed joins that narrative at any age. And `narrative.everyKindHeld` (the owner: "not memeable …
      should not be able to be forming narratives"): every kind label keeps a post out of narratives, and off
      a narrative's list once it is labelled after joining. The owner's "Add a post" now also puts a narrative he built on
-     the board once it has the posts and accounts any narrative needs. */
-  version: 'policy.v256',
+     the board once it has the posts and accounts any narrative needs.
+     v257 (2026-11-22, the owner: $mog pushed with "only 4 holders") adds `oneCoin.unbought`: a coin whose
+     curve was made to open high and that no money has moved a quarter since is held back from every pick and
+     push until the chain says otherwise. 23 of the 468 coins pushed in the three weeks before were such
+     curves and 14 (13 never pushed) stood on 28 posts on 23 Nov; no real runner is on one. Its second half — fewer than
+     twenty accounts holding a coin at over $4K of cap for each — is built and logged but off (`thinOn`).
+     v258 (2026-11-24, the owner: the token page showed "0 views" on posts that went viral) adds
+     `feed.linkedReread`: the post a coin's launch links is read again, at most hourly and $0.30 a day,
+     while the coin's page is being opened or the app has just shown it.
+     v260 (2026-11-24, the owner, after @rajgokal's Jensen the White) adds `feed.keyPeople`: the key
+     people's own posts asked every minute, judged at once, tied to a running coin of the hour's hot
+     names by the coin-and-post question, and that coin pushed. About $0.25 a day, the owner's go.
+     v261 (2026-11-24, the owner: "is our bundling numbers accurate too?") adds `launchSignals.sniperWindowMs`:
+     the Info tab's snipers are the buyers up to 4.4 s after the launch, not the first second.
+     v262 (2026-11-25, the owner, on a $GTA 6 Coin pushed to everyone: "it is clearly a scam") adds
+     `oneCoin.volumeBot.wash`: a coin whose own wallets buy and sell it back minute after minute in its first two
+     hours is marked a scam, never picked and never pushed.
+     v263 (2026-11-25, the owner: "build them") adds `notify.launch.screens`: no coin push for a team-bundled
+     launch whose creator sold in its first minute, for a coin bought by recycled wallets in tiny amounts, or
+     whose cap on our own trades is under half the card's; the push says the cap from our own trades.
+     v264 (2026-11-26, the owner, after $hello's CGI man was on For You five times in new scenes and joined
+     nothing) adds `narrative.archive.character`: a post whose picture is like a narrative's but under the bar
+     joins it when the open model says it is the same made-up character, and takes its link and picture coins.
+     v265 (2026-11-28, the owner: "switch off the joins") turns `narrative.archive.character` off: about one in four of
+     its joins was a different character (72 replayed joins, about 19 wrong), until our own character model is ready.
+     Pictures join at the bar alone again, as before v264.
+     v266 (2026-11-28, the owner's hackathon feature) adds `notify.pot`: a second wallet of the person's own that
+     buys every coin pushed to them with a preset amount and sells by take-profit rungs; owner-only, live, 0.05 SOL a buy.
+     v267 (2026-11-28, the owner: "0.2 buys each time") raises `notify.pot.maxBuySol` to 0.2 SOL.
+     v268 (2026-11-28, the owner: "make this feature available to @hawa") adds `notify.pot.alsoWallets`: the pot for
+     the owner's second account, without widening Policy.owner.
+     v269 (2026-11-28, the owner: "we should have never received this token as a notification because it's a scam",
+     $VIDA pushed saying $335.9M on a $1.31M pool) adds `notify.launch.screens.pool`: no coin push when the market
+     reading puts the cap at more than 50 times the money in its pool.
+     v270 (2026-11-28, the owner: "that cate coin also scam") makes it 20 times the pool AND under 100 buys in the
+     reading's hour: catches $CATE (27x, 14 buys), and no longer refuses a real runner whose pool lagged ($NIHAO at
+     52x on 5,900 buys at hour 14).
+     v271 (2026-11-28, the owner: "the cheapest option", so memes like $hello are recognised while our own model learns)
+     turns `narrative.archive.character` on again with the `strong-vision` model answering (`model`): 94% right on the 120
+     eye-checked pairs against Nemotron's ~80%; at most 400 questions a day. Its answers are our model's training labels.
+     v272 (2026-11-28, the owner, of $Bedlington: "the clear scam"; of the six runner-list coins with the same launch:
+     "all scam coins") adds `notify.launch.screens.wholeCurve`: no coin push when the creator's opening buy took the
+     whole launch curve (80+ SOL) and the creator sold in the first minute.
+     v273 (2026-11-28, the owner: "yes build the second screen too") adds `notify.launch.screens.dump`: no coin push while
+     its holders sell into recycled buyers (few new buyers, SOL leaving, the price under 0.4 of its fifteen-minute high).
+     v274 (2026-11-29, the owner, after $Epstein and $WOLF21 were pushed and bought: "improve notifications") adds
+     `notify.launch.screens.heavyCreator`: no coin push when the creator opened with 40 to 85 SOL.
+     v275 (2026-11-29, the owner, after $Joe was pushed 26 minutes after its pick: "i want to receive the push faster")
+     adds `notify.launch.pickBeforeCard`: a For You post is pushed off the runner's pick when its card has not shown it yet. */
+  version: 'policy.v275',
 
   admit: {
     maxAgeMin: 240,
@@ -7564,7 +7887,14 @@ const POLICY_V1: Policy = {
        For You's slower re-reads (track.offForYouPerPostMaxAgeMs, onForYouIntervalFactor): replayed
        over 2026-10-19 13:00–18:00 UTC, TRACK's text-source re-reads come to about $4.60 a day. */
     /* $11.30 from 2026-10-20 03:10 London: re-reads are on this bill, so searches keep $6.30 beside re-reads' $5 (the owner's ~$12 X day with the reply reads). */
-    searchDay: { on: true, dailyUsd: 11.3, aheadMs: 1_800_000, countFromMs: 1_792_436_400_000, rereadDailyUsd: 5 },
+    /* Counted from 2026-11-23 10:43:35 UTC, for that day alone (the owner: "i topped up, continue"). The
+       posts supplier's account ran dry at 08:32 and every call until the top-up was refused: 754 of
+       them, booked at $1.90 nobody was billed, since the meter booked a refusal at its estimate until
+       that day. The ledger is append-only, so they stay on the day's bill, which then read as
+       overspent: no search was asked after the top-up, and none would have been until about 14:00.
+       Counted from the top-up, the rest of the day is paced as usual and can add at most about $6.50
+       to the roughly $4 really spent before it. */
+    searchDay: { on: true, dailyUsd: 11.3, aheadMs: 1_800_000, countFromMs: 1_795_430_615_000, rereadDailyUsd: 5 },
     /* On from 2026-10-19, the owner's "per-language floors and budget shares". The shares are
        tools/lang-shares.ts at 08:30 UTC on 2026-10-19: the 771 coined X posts of the 7 days before
        that we hold with 500,000 views or more, 735 of them in these languages. $3.20 is the bands'
@@ -7827,6 +8157,27 @@ const POLICY_V1: Policy = {
       maxPagesPerAsk: 3,
       passDeadlineMs: 90_000,
       cap: { dailyUsd: 2.4, judgeUsdPerPost: 0.00046, judgedShare: 0.9 },
+    },
+    keyPeople: {
+      on: true,
+      everyMs: 60_000, // every minute
+      maxWindowMs: 900_000, // a quarter-hour back at most, after a restart
+      maxPagesPerAsk: 2,
+      passDeadlineMs: 45_000,
+      hotNames: { withinMs: 3_600_000, minPosts: 3, max: 5 }, // the hour's names on 3+ posts, top 5
+      ownNames: 2, // the post's proposed name and first alternate
+      candidates: 3, // coins put to the coin-and-post question, a post
+      push: true,
+      cap: { dailyUsd: 0.3, judgeUsdPerPost: 0.00046, judgedShare: 1 },
+    },
+    linkedReread: {
+      on: true,
+      everyMs: 300_000, // every 5 minutes
+      perPass: 50, // one batch of the source's lookup
+      wantedWithinMs: 86_400_000, // a coin opened or first shown in the last day
+      maxPostAgeMs: 604_800_000, // a week: past it a post's views have mostly settled
+      minGapMs: 3_600_000, // a post read again at most hourly
+      dailyUsd: 0.3, // 2,000 reads
     },
   },
 
@@ -8218,6 +8569,29 @@ const POLICY_V1: Policy = {
       estComputeUnits: 250_000,
       baseFeeSol: 0.000005,
     },
+    /* The pot (2026-11-28): owner-only and live with real money, the owner's choice for the hackathon.
+       0.2 SOL is the most one pot buy may be (the owner's size, after the replay of the 15 pushes since the
+       push screens: a 0.4 SOL start covered every buy at 0.2); 20 buys a day spends at most 4 SOL. */
+    pot: {
+      on: true,
+      ownerOnly: true,
+      /* The owner's second account, @hawa (2026-11-28: "make this feature available to @hawa"); it signs in
+         without X, so it is named by its wallet. */
+      alsoWallets: ['CSYt9sY1nDqH5ag83U9YhmnT3XUvdu9rpNnFo9B9btKe'],
+      mode: 'live',
+      maxBuySol: 0.2,
+      amountChoicesSol: [0.01, 0.05, 0.1, 0.2],
+      capChoicesUsd: [25_000, 50_000, 100_000, 250_000],
+      slippageChoicesBps: [500, 1_000, 1_500],
+      maxRungs: 4,
+      rungX: { min: 1.1, max: 100 },
+      rungPct: { min: 5, max: 10_000 },
+      buyLoopMs: 2_000,
+      sellLoopMs: 10_000,
+      buyMaxAgeMs: 120_000,
+      perDay: 20,
+      priceFreshMs: 180_000,
+    },
     watchMetadataPerPass: 40,
     watchMinNameChars: 4,
     /* Twenty narratives a pass, a pass every twenty seconds: 18 Oct had 13 first coins in three days. */
@@ -8261,7 +8635,19 @@ const POLICY_V1: Policy = {
       lateRunningMs: 86_400_000, // a day, while running (policy.v164)
       minPushCapUsd: 8_000, // policy.v234: under $8k at push is almost always a rug (111 of 114, no real runner); v231 was $1k
       everyPick: { on: true }, // policy.v235: opt-in per person (alert switch `everyPick`, off by default)
+      /* policy.v263: the three send-time screens, as replayed on 10-25 Nov (reports/push-quality-2026-11-25.md). */
+      screens: {
+        on: true,
+        bundle: { othersShareFrom: 0.3, othersShareBelow: 0.5, devBuySolFrom: 0.5, devBuySolBelow: 4 },
+        bot: { lifeMs: 90_000_000, lifeNewShareBelow: 0.35, lifeAvgBuySolBelow: 0.15, recentMs: 300_000, recentMinBuys: 50, recentNewShareBelow: 0.3, recentAvgBuySolBelow: 0.1 },
+        price: { freshMs: 180_000, staleBelow: 0.5 },
+        pool: { freshMs: 1_800_000, maxCapPerPool: 20, minBuys1h: 100 }, // policy.v270, after $VIDA and $CATE (see the type)
+        wholeCurve: { devBuySolFrom: 80 }, // policy.v272, after $Bedlington; the curve is ~85 SOL (see the type)
+        heavyCreator: { devBuySolFrom: 40, devBuySolBelow: 85 }, // policy.v274, after $Epstein and $WOLF21 (see the type)
+        dump: { recentMinutes: 3, minBuyers: 150, newShareBelow: 0.1, peakMinutes: 15, belowPeakShare: 0.4 }, // policy.v273 (see the type)
+      },
       postsWithinMs: 172_800_000, // two days, oneCoin.linkMaxAgeMs
+      pickBeforeCard: true, // policy.v275, after $Joe (see the type)
       ownerAlarmsPush: true,
     },
     /* The owner, 2026-10-24: a saved post's first push at $20,000 traded in the last hour, the
@@ -8388,6 +8774,17 @@ const POLICY_V1: Policy = {
     maxCapPerBuyer: 4_000,
     /* policy.v245: $CHUD; our record from within five minutes of launch counts every buyer. */
     thinBuyers: { on: true, recordFromLaunchMs: 300_000 },
+    /* policy.v257: $mog. Twenty is the chain's own list of largest accounts. Three accounts at nine tenths:
+       the curve, the wallet holding the other half of its 2B tokens and one more held 99.99% of $mog, and
+       99.9% or more of each of the 23; on the usual curve at $10K (22 Nov's prices) the curve itself holds
+       about a fifth. Twice
+       the usual opening: the 23 opened at 5 to 64 times it, the usual curve reads 1, and the two nearest
+       read 1.1 and 0.7 (a curve priced in another token reads under 1 and is never judged). A quarter up on
+       paid-in money: the fourteen held on 23 Nov read 1.00000 to 1.00006, none with 0.02 SOL in it; the
+       usual curve at the lowest cap any path picks at is up fourfold. Two minutes, doubling to an hour: a
+       coin that reads the same every time is read again fifty times at most over the two days a post is
+       judged for, and only on a pass where a rule would pick it again. */
+    unbought: { on: true, thinOn: false, listSize: 20, topAccounts: 3, topShare: 0.9, maxOpening: 2, minRise: 1.25, recheckMs: 120_000, recheckMaxMs: 3_600_000 },
     /* policy.v233. GTA6 (9 Nov): 19 of its top 20 at exactly 301,080 tokens. Five of twenty: buyers
        paying different prices almost never share a whole-token amount. $10k: the lowest cap any path
        shows a coin at (the race); 405 candidate coins passed it in the 24 hours to 9 Nov and 192 coins
@@ -8395,7 +8792,9 @@ const POLICY_V1: Policy = {
        within minutes of a restart. */
     bundle: { on: true, sameAmountMin: 5, fromCapUsd: 10_000, perPass: 20, cleanForMs: 86_400_000 },
     /* policy.v236: the $Grok pattern; both signs for four minutes, as replayed (no verified runner marked). */
-    volumeBot: { on: true, minutes: 4, minBuyers: 100, newShareBelow: 0.3, steadyMinBuys: 30, steadyWithin: 2, lookbackMs: 7_200_000, drip: { on: true, minutes: 30, minBuys: 5, maxSells: 1, newShareBelow: 0.3, steadyWithin: 2, lookbackMs: 172_800_000 } },
+    /* policy.v262: the wash script ($GTA 6 Coin, 24 Nov). Eight closed minutes, as replayed: the nearest real runner
+       in its first two hours held three, and the script is marked a median 13 minutes after its launch. */
+    volumeBot: { on: true, minutes: 4, minBuyers: 100, newShareBelow: 0.3, steadyMinBuys: 30, steadyWithin: 2, lookbackMs: 7_200_000, drip: { on: true, minutes: 30, minBuys: 5, maxSells: 1, newShareBelow: 0.3, steadyWithin: 2, lookbackMs: 172_800_000 }, wash: { on: true, minutes: 8, minBuys: 30, newShareBelow: 0.1, sidesWithin: 0.2, withinMs: 7_200_000, settleMs: 10_000, lookbackMs: 172_800_000 } },
     /* policy.v209. Replayed over 22-29 Oct on 186 posts whose launchpad coin passed $25k, beside v208's
        rules: runner picked 49% -> 52%, before take-off 17% -> 19%, dud picks unchanged (32 on runner
        posts, 8 of 186 posts where nothing ran). Half an hour: the replay's bar; a staler close falls back
@@ -8890,7 +9289,8 @@ const POLICY_V1: Policy = {
        68 narratives and 77 loose posts would have joined. 0.99 keeps one copy of a reposted picture. Half a
        group only (one post of two): 0.99, as eight of the eleven such merges under it over every narrative
        were another story's picture (a hot dog under the McRib, a trillion-dollar coin under the debt). */
-    archive: { on: true, pictureBar: 0.97, minShare: 0.5, halfPictureBar: 0.99, samePicture: 0.99, maxPictures: 8, refreshMs: 1_800_000, loadPerPass: 2_000 },
+    archive: { on: true, pictureBar: 0.97, minShare: 0.5, halfPictureBar: 0.99, samePicture: 0.99, maxPictures: 8, refreshMs: 1_800_000, loadPerPass: 2_000,
+      character: { on: true, floor: 0.73, narrativesPerPost: 2, perPass: 8, perDay: 400, maxOutputTokens: 1500, model: 'strong-vision' } },
     ownerName: { on: true, minWords: 2, minLetters: 6, minShare: 0.5 },
     everyKindHeld: true,
     /* policy.v242, the live board of 14 Nov: the wrong coins came from 1 of 21 (Starship), 1 of 14 (cats),
@@ -9477,6 +9877,8 @@ const POLICY_V1: Policy = {
     blockWindowMs: 400,
     supplyTokens: 1_000_000_000,
     firstBuyersKept: 20,
+    blockBuyersKept: 40,
+    sniperWindowMs: 4_400,
     devSellWindowMs: 60_000,
     keepMs: 1_209_600_000,
     keepGraduatesMs: 2_592_000_000,

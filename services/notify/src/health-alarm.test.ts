@@ -127,6 +127,11 @@ function fake(): { db: Db; fetch: typeof globalThis.fetch; queued: { userId: str
         if (w.before0152) throw Object.assign(new Error('function does not exist'), { code: '42883' });
         return [{ step: 'names', recent: 250, day_before: 270, two_days_before: 260 }, { step: 'matching', recent: 3000, day_before: 3100, two_days_before: 3200 }] as R[];
       }
+      if (sql.includes('internal.yes_unread')) {
+        /* Before 0192 (and so before 0152): no function, skipped like the others. A healthy hour otherwise. */
+        if (w.before0152) throw Object.assign(new Error('function does not exist'), { code: '42883' });
+        return [{ yeses: 40, one_reading: 3 }] as R[];
+      }
       if (sql.includes('public.feed_post')) return [{ recent: 55, day_before: 58, two_days_before: 57 }] as R[];
       if (sql.includes('people.profile')) {
         assert.deepEqual(params?.[0], ['OwnerWa11et'], 'only the owner\'s wallets are looked up');
@@ -195,7 +200,7 @@ test('before 0152: the database reads are skipped, logged once, and the Tape is 
     now += HEALTH_LOOP_MS;
   }
   assert.deepEqual(f.queued.map((q) => q.subject), ['tape|2026-10-29T01:00:00.000Z']);
-  assert.equal(logs.filter((m) => m.includes('not available yet')).length, 3, 'one line per missing read (two from 0152, one from 0155), not one a pass');
+  assert.equal(logs.filter((m) => m.includes('not available yet')).length, 4, 'one line per missing read (two from 0152, one from 0155, one from 0192), not one a pass');
   assert.ok(!f.fetched.some((u) => u.includes('/coin-logos/')), 'no stored logo known, so no picture fetch');
 });
 
@@ -245,4 +250,19 @@ test('★ names are judged per post For You took (14 Nov): a quiet For You is no
   assert.equal(at({ recent: 2, dayBefore: 40, twoDaysBefore: 40 }, { recent: 12, dayBefore: 4, twoDaysBefore: 5 })?.down, false);
   /* For You's counts not read this pass: names are not judged at all. */
   assert.deepEqual(healthReadings({ flow: new Map([['names', { recent: 0, dayBefore: 270, twoDaysBefore: 250 }]]) }, new Map(), 0), []);
+});
+
+test('★ yes posts left on their first reading (23 Nov replayed): down after 30 minutes over the bar, quiet hours say nothing', () => {
+  const badSince = new Map<HealthId, number>();
+  /* 23 Nov 21:30: 44 of 65 young yeses still on one reading. */
+  const at = (m: number, yeses: number, oneReading: number) => healthReadings({ yesUnread: { yeses, oneReading } }, badSince, m * 60_000).map((x) => [x.id, x.down]);
+  assert.deepEqual(at(0, 65, 44), [['rereads', false]]);
+  assert.deepEqual(at(25, 65, 44), [['rereads', false]]);
+  assert.deepEqual(at(30, 65, 44), [['rereads', true]]);
+  /* Read again: a share at or under the bar is back. */
+  assert.deepEqual(at(35, 60, 6), [['rereads', false]]);
+  /* A quiet hour: nine yeses, all on one reading, is too few to say anything. */
+  badSince.clear();
+  assert.deepEqual(at(100, 9, 9), [['rereads', false]]);
+  assert.deepEqual(at(200, 9, 9), [['rereads', false]]);
 });

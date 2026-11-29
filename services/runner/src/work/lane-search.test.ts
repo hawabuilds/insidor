@@ -14,8 +14,10 @@ import type { Millis } from '@insidor/contracts';
 import type { DiscoveryQuery, PlatformAdapter } from '@insidor/contracts/ports/platform.ts';
 import type { LaneCapPolicy } from '@insidor/contracts/policy.ts';
 import { laneJudgeUsd } from '@insidor/core';
+import { NotCharged, OutOfCredit } from '@insidor/vendor-kit';
 
 import type { Logger } from '../log.ts';
+import { FREE_REASKS } from './free-refusals.ts';
 import { memoryLaneLedger, type LaneLedger } from './lane-ledger.ts';
 import { laneSearch, type LaneSearchDeps } from './lane-search.ts';
 import { NOW, openMeter, pagingSource, USD_PER_POST } from './lane-search-fakes.ts';
@@ -100,4 +102,67 @@ test('a page that throws is charged its quote and ends the ask as failed', async
   const r = await laneSearch(deps(ledger, []), { adapter: broken, query: QUERY, lane: 'quote', cap: CAP, maxPages: 3, deadline: (NOW + 60_000) as Millis });
   assert.equal(r.end, 'failed');
   assert.ok(((await ledger.spent('quote', NOW)) ?? 0) > 0);
+});
+
+/** The source refusing its first `refusals` asks for nothing (vendor-kit not-charged.ts), then paging as usual. */
+function refusing(seen: DiscoveryQuery[], refusals: number, posts: number): PlatformAdapter {
+  const inner = pagingSource(seen, () => posts);
+  let refused = 0;
+  return {
+    ...inner,
+    discover: async (q, b) => {
+      if (refused < refusals) {
+        refused += 1;
+        seen.push(q);
+        throw new NotCharged('x', 'GET /search', 'responded 503', 503);
+      }
+      return inner.discover(q, b);
+    },
+  };
+}
+
+test('★ a page the supplier refused for nothing is asked again and is not charged; the ask ends as if it had answered at once', async () => {
+  const seen: DiscoveryQuery[] = [];
+  const stored: { lane: unknown; n: number }[] = [];
+  const ledger = memoryLaneLedger();
+  const r = await laneSearch(deps(ledger, stored), { adapter: refusing(seen, 2, 25), query: QUERY, lane: 'account', cap: CAP, maxPages: 3, deadline: (NOW + 60_000) as Millis });
+  assert.equal(r.end, 'done');
+  assert.equal(r.error, null);
+  assert.equal(r.pages, 2);
+  // The first page three times (refused twice), then the second: the cursor never moved on a refusal.
+  assert.deepEqual(seen.map((q) => q.cursor), [null, null, null, '20']);
+  assert.deepEqual(stored.map((x) => x.n), [20, 5]);
+  const expected = 25 * USD_PER_POST + laneJudgeUsd(25, CAP);
+  assert.ok(Math.abs(r.usd - expected) < 1e-9);
+  assert.ok(Math.abs(((await ledger.spent('account', NOW)) ?? 0) - expected) < 1e-9);
+});
+
+test('a page refused for nothing past the limit fails the ask with nothing charged; so does a refusal for billing, asked once', async () => {
+  const seen: DiscoveryQuery[] = [];
+  const ledger = memoryLaneLedger();
+  const r = await laneSearch(deps(ledger, []), { adapter: refusing(seen, 99, 25), query: QUERY, lane: 'account', cap: CAP, maxPages: 3, deadline: (NOW + 60_000) as Millis });
+  assert.equal(r.end, 'failed');
+  assert.match(r.error ?? '', /responded 503, not charged/);
+  assert.equal(seen.length, 1 + FREE_REASKS);
+  assert.equal(r.usd, 0);
+  assert.equal((await ledger.spent('account', NOW)) ?? 0, 0);
+
+  let asked = 0;
+  const empty: PlatformAdapter = { ...pagingSource([], () => 10), discover: async () => { asked += 1; throw new OutOfCredit('x', 'GET /search', 'payment required', 402); } };
+  const broke = await laneSearch(deps(ledger, []), { adapter: empty, query: QUERY, lane: 'account', cap: CAP, maxPages: 3, deadline: (NOW + 60_000) as Millis });
+  assert.equal(broke.end, 'failed');
+  assert.equal(asked, 1);
+  assert.equal((await ledger.spent('account', NOW)) ?? 0, 0);
+});
+
+test('a refused page is not asked again past the deadline: the ask ends there and its caller keeps the window', async () => {
+  const seen: DiscoveryQuery[] = [];
+  let clock = NOW as number;
+  const slow = refusing(seen, 99, 25);
+  /* Each refusal takes seventeen seconds of the clock, as the supplier's do. */
+  const adapter: PlatformAdapter = { ...slow, discover: async (q, b) => { clock += 17_000; return slow.discover(q, b); } };
+  const r = await laneSearch(deps(memoryLaneLedger(), [], { now: () => clock as Millis }), { adapter, query: QUERY, lane: 'account', cap: CAP, maxPages: 3, deadline: (NOW + 30_000) as Millis });
+  assert.equal(r.end, 'deadline');
+  assert.equal(seen.length, 2);
+  assert.equal(r.usd, 0);
 });

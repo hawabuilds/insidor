@@ -164,13 +164,13 @@ export class PgCoinPostCheckRepo {
          select o.item_id, o.address from posts p
            join internal.post_coin_pick pk on pk.item_id = p.item_id and pk.outcome = 'picked'
            join internal.one_coin_candidate o on o.item_id = p.item_id and o.address = pk.address
-          where not (o.evidence->'ties' ?| array['link', 'picture', 'missed_runner'])
+          where not (o.evidence->'ties' ?| array['link', 'picture', 'missed_runner', 'character'])
          union
          select o.item_id, o.address from posts p
            join internal.narrative_member nm on nm.item_id = p.item_id
            join internal.narrative_coin_pick nk on nk.narrative_id = nm.narrative_id and nk.outcome = 'picked'
            join internal.one_coin_candidate o on o.item_id = p.item_id and o.address = nk.address
-          where not (o.evidence->'ties' ?| array['link', 'picture', 'missed_runner'])
+          where not (o.evidence->'ties' ?| array['link', 'picture', 'missed_runner', 'character'])
          union
          select s.subject_id, s.address from posts p join public.same_name_coin s on s.subject_kind = 'post' and s.subject_id = p.item_id
        ), shown as (

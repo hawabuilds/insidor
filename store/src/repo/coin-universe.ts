@@ -189,7 +189,11 @@ export class PgCoinUniverseRepo {
     return rows.map((r) => ({ assetKey: r.asset_key, metadataUri: r.metadata_uri, address: r.address, mintedAt: toMillis(r.minted_at) }));
   }
 
-  async recordMetadata(assetKey: string, row: CoinMetadataRow, at: Millis): Promise<void> {
+  /**
+   * One read's outcome. `counted` false (a gateway's limit met, not the document's absence) keeps the
+   * attempts as they were, so the coin is read again; a first row still starts at 1, as the column requires.
+   */
+  async recordMetadata(assetKey: string, row: CoinMetadataRow, at: Millis, counted = true): Promise<void> {
     await this.#db.query(
       `insert into internal.coin_metadata
          (asset_key, outcome, content_id, name, ticker, description, image_uri, social_link, website, chat_link, attempts, read_at)
@@ -198,8 +202,8 @@ export class PgCoinUniverseRepo {
          outcome = excluded.outcome, content_id = excluded.content_id, name = excluded.name, ticker = excluded.ticker,
          description = excluded.description, image_uri = excluded.image_uri, social_link = excluded.social_link,
          website = excluded.website, chat_link = excluded.chat_link,
-         attempts = internal.coin_metadata.attempts + 1, read_at = excluded.read_at`,
-      [assetKey, row.outcome, row.contentId, row.name, row.ticker, row.description, row.imageUri, row.socialLink, row.website, row.chatLink, toTimestamp(at)],
+         attempts = internal.coin_metadata.attempts + $12, read_at = excluded.read_at`,
+      [assetKey, row.outcome, row.contentId, row.name, row.ticker, row.description, row.imageUri, row.socialLink, row.website, row.chatLink, toTimestamp(at), counted ? 1 : 0],
     );
   }
 

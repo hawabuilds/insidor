@@ -29,8 +29,11 @@
  */
 
 /* 3 from 2026-10-24: a narrative gained `countries` (Twitter World War), and lists kept from before
-   crashed the Narratives filters ("e.countries.length"). */
-const VERSION = 3;
+   crashed the Narratives filters ("e.countries.length").
+   4 from 2026-11-24: a coin's about read gained its posts' `authorPictureFile` and `authorPictureUrl`
+   (the poster on the post card under the chart); coin pages kept from before crashed on open
+   ("undefined is not an object (evaluating 't.startsWith')"), on every coin the phone had opened. */
+const VERSION = 4;
 /** The phone's store's own key prefix, for tests and for clearing. */
 export const KEPT_PREFIX = `insidor.kept.v${VERSION}.`;
 const PREFIX = KEPT_PREFIX;

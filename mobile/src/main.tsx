@@ -20,7 +20,7 @@
  * at once. Until it arrives the port says `unavailable`, exactly as while the vendor starts.
  */
 
-import { Component, StrictMode, Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
+import { Component, StrictMode, Suspense, lazy, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 /* The port alone (no SDK): the vendor's code arrives later, in wallet-vendor.tsx. */
@@ -31,15 +31,18 @@ import { hasEntered } from './features/landing/entered.ts';
 import { takeInviteLink } from './features/invites/invite-code.ts';
 import { afterFirstScreen } from './shared/preload.ts';
 import { listenForNewVersion } from './shared/new-version.ts';
+import { reloadNewest } from './shared/reload-newest.ts';
 
 import { App } from './App.tsx';
 import { listenForOpens, settleLaunch, tapInHand } from './features/alerts/push-open.ts';
 import { trackHistory } from './shared/nav.ts';
-import { startTapLog } from './shared/tap-log.ts';
+import { noteTap, startTapLog } from './shared/tap-log.ts';
+import { pageSizes } from './shared/scroller.ts';
 import { noteBeforeMoves } from './shared/entry-scroll.ts';
 import { pinPage, holdZoom } from './shared/viewport.ts';
 import { toBase64 } from './features/trade/order-flow.ts';
 import { sendSigned } from './shared/api/index.ts';
+import { notifyCall } from './shared/api/people.ts';
 import { WalletProvider } from './shared/wallet.tsx';
 import './shared/ui/tokens.css';
 
@@ -122,16 +125,40 @@ function LaterWallet() {
   );
 }
 
+/** How many rows of a crash report are kept when it could not be sent: the phone's trail holds thirty rows in all. */
+const KEPT_CRASH_ROWS = 10;
+
 /** The last net (see the header): the error in its own words and a way back, never a black page. */
-class Crashed extends Component<{ children: ReactNode }, { error: string | null }> {
-  override state = { error: null as string | null };
+class Crashed extends Component<{ children: ReactNode }, { error: string | null; where: string | null }> {
+  override state = { error: null as string | null, where: null as string | null };
   static getDerivedStateFromError(e: unknown) {
     return { error: e instanceof Error ? e.message : String(e) };
   }
-  override componentDidCatch(e: unknown) {
-    posthog.captureException(e);
-    posthogLog.error('application_render_failed', { boundary: 'root' });
-    console.error('app crashed', e);
+  /* With the component stack: a minified React error (#185, a component setting its own state in a
+     loop, on 2026-11-24) names no component, and the stack is the one place that says which. */
+  override componentDidCatch(e: unknown, info: ErrorInfo) {
+    const componentStack = (info.componentStack ?? '').slice(0, 4000);
+    posthog.captureException(e, { componentStack, screen: location.hash });
+    posthogLog.error('application_render_failed', { boundary: 'root', componentStack, screen: location.hash });
+    console.error('app crashed', e, componentStack);
+    /* ★ WHERE WE CAN READ IT, AND ON THE SCREEN ITSELF (2026-11-24): the two reports above go to the
+       analytics vendor, which nobody fixing the crash could open, so the same #185 came back that evening
+       still unnamed. The stack also goes to our own alert service as a tapped notification's trail does
+       (POST /diag/taps, one log line, nothing stored), cut into rows that route accepts; and its first
+       frames are drawn under the error, so the screenshot a person sends says which component broke. */
+    const screen = location.hash.slice(0, 150);
+    /* The page's sizes with it (shared/scroller.ts): the 2026-11-25 crash was a list told a wrong height, and the report could not say so. */
+    const sizes = `sizes: ${Object.entries(pageSizes()).map(([k, v]) => `${k} ${String(v)}`).join(', ')}`;
+    const said = `${e instanceof Error ? e.message : String(e)}\n${sizes}\n${componentStack}`;
+    const rows = Array.from({ length: Math.min(50, Math.ceil(said.length / 150)) }, (_, i) => ({ step: 'crash', at: Date.now(), by: 'page', i, screen, text: said.slice(i * 150, (i + 1) * 150) }));
+    /* ★ REFUSED IS NOT LOST (2026-11-25). Notify takes a report only from a signed-in phone, and a
+       crash on opening comes before the sign-in is back: seven reports running were refused that
+       day. A report that does not get through is kept in the phone's trail (shared/tap-log.ts),
+       its first rows (the error, the sizes and the first frames), and goes with the next signed-in start. */
+    void notifyCall('POST', '/diag/taps', { device: navigator.userAgent.slice(0, 80), rows }).catch(() => {
+      for (const r of rows.slice(0, KEPT_CRASH_ROWS)) noteTap('crash', { i: r.i, screen: r.screen, text: r.text });
+    });
+    this.setState({ where: `${screen || '#/'}${componentStack.split('\n').slice(0, 9).join('\n')}\n${sizes}` });
   }
   override render() {
     if (this.state.error === null) return this.props.children;
@@ -140,7 +167,9 @@ class Crashed extends Component<{ children: ReactNode }, { error: string | null 
         <h1 style={{ fontSize: 20, margin: 0 }}>Something broke on this screen</h1>
         <p style={{ margin: 0, opacity: 0.8 }}>The error was:</p>
         <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13, opacity: 0.9 }}>{this.state.error}</pre>
-        <button type="button" onClick={() => location.reload()} style={{ alignSelf: 'flex-start', padding: '12px 20px', borderRadius: 12, border: 0, background: 'var(--brand, #9945FF)', color: '#fff', fontSize: 16 }}>
+        {this.state.where !== null ? <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, opacity: 0.55 }}>{this.state.where}</pre> : null}
+        {/* Into the newest build, not the kept one: a crash is often an old build (shared/reload-newest.ts). */}
+        <button type="button" onClick={() => void reloadNewest()} style={{ alignSelf: 'flex-start', padding: '12px 20px', borderRadius: 12, border: 0, background: 'var(--brand, #9945FF)', color: '#fff', fontSize: 16 }}>
           Reload
         </button>
       </div>

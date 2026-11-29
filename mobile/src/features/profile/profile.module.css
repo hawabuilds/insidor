@@ -742,3 +742,10 @@
 .change.down {
   color: var(--down);
 }
+
+/* The Wallet tab's design A (features/portfolio WalletA.tsx): the list's title with a pill switch. */
+.pillHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 20px var(--gutter) 2px; }
+.pillHead b { font-size: 17px; font-weight: 700; }
+.pillTabs { display: inline-flex; padding: 3px; border-radius: var(--r-pill); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
+.pillTabs button { height: 28px; padding: 0 12px; border-radius: var(--r-pill); background: none; color: var(--text-3); font: inherit; font-size: var(--type-caption); font-weight: 600; }
+.pillTabs .pillOn { background: var(--tag-bg); color: var(--text-1); }

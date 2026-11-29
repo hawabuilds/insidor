@@ -65,9 +65,25 @@ const HOUR_MS = 3_600_000;
  * much later. Before 2026-10-30 every hour of the three-day window was digested every frame: the
  * digest joins ~90,000 coins with their metadata and hashes, ~27,000 disk blocks and 15–100 s a
  * frame on a disk-bound database — as much as the read it was saving.
+ *
+ * ★ AT MOST RECHECK_PER_FRAME OLDER HOURS A FRAME, the longest unchecked first (2026-11-24). A full
+ * frame came to take ~17 minutes, longer than COLD_RECHECK_MS, so every older hour was due on every
+ * frame and the whole window was digested each time again: on a database reading at its ceiling
+ * that one statement passed the frame's ten-minute limit and no full frame finished for hours
+ * (Trending and Most viewed Today and Week emptied). Now the older hours take turns: the window's
+ * ~70 of them are each rechecked within ~9 frames, and a logo hashed more than two hours after its
+ * mint (2 of 372 measured on 30 Oct) can reach the search that much later.
+ *
+ * ★ AN HOUR NOT HELD AT ALL IS READ IN ONE PASS, its rows and its digest together, COLD_CHUNK_HOURS
+ * at a time with the hold saved after each (2026-11-24). A process with nothing held (a deploy, a
+ * lost file) used to digest the whole window and then read it again; that cold start no longer fit
+ * in a frame, so the hold was never written and every frame started cold. Chunked, a frame that
+ * dies part way still leaves the hours it read for the next.
  */
 const HOT_MS = 2 * HOUR_MS;
 const COLD_RECHECK_MS = 15 * 60_000;
+const RECHECK_PER_FRAME = 8;
+const COLD_CHUNK_HOURS = 12;
 interface Logo {
   readonly address: string;
   readonly at: number;
@@ -317,12 +333,50 @@ export class PgImageHashRepo {
     }
     for (const h of [...held.keys()]) if (h < firstHour || h > lastHour) held.delete(h);
 
+    const unheld: number[] = [];
     const asked: number[] = [];
+    const due: { readonly h: number; readonly at: number }[] = [];
     for (let h = firstHour; h <= lastHour; h += 1) {
       const x = held.get(h);
       const hot = (h + 1) * HOUR_MS > now - HOT_MS;
-      if (x === undefined || hot || x.checkedAt <= now - COLD_RECHECK_MS) asked.push(h);
+      if (x === undefined) unheld.push(h);
+      else if (hot) asked.push(h);
+      else if (x.checkedAt <= now - COLD_RECHECK_MS) due.push({ h, at: x.checkedAt });
     }
+    due.sort((a, b) => a.at - b.at || a.h - b.h);
+    asked.push(...due.slice(0, RECHECK_PER_FRAME).map((d) => d.h));
+
+    /* Hours held nowhere: rows and digest in one pass, a chunk at a time, the hold saved after each. */
+    for (let i = 0; i < unheld.length; i += COLD_CHUNK_HOURS) {
+      const part = unheld.slice(i, i + COLD_CHUNK_HOURS);
+      const w = hourRanges(part);
+      const rows = await this.#db.query<{ address: string; minted_at: string | Date; bits: string; d: string }>(
+        `with r as materialized (
+           select a.address, a.minted_at, ch.bits, floor(extract(epoch from a.minted_at) / 3600)::bigint as h
+             from public.asset a
+             left join internal.coin_metadata m on m.asset_key = a.asset_key and m.outcome = 'read'
+             join internal.image_hash ch on ch.uri = coalesce(m.image_uri, a.image_uri) and ch.bits is not null and ch.version = $1
+            where ${w.where}
+         )
+         select r.address, r.minted_at, r.bits::text as bits, d.d
+           from r
+           join (select h, count(*)::text || '/' || md5(string_agg(address || ' ' || minted_at::text || ' ' || bits::text, ',' order by address, minted_at, bits)) as d
+                   from r group by h) d on d.h = r.h`,
+        [version, ...w.params],
+      );
+      /* The digest is the one the check below computes, so a later check of these hours compares like with like. */
+      const fresh = new Map<number, { digest: string; logos: Logo[] }>(part.map((h) => [h, { digest: '', logos: [] }] as const));
+      for (const row of rows) {
+        const at = new Date(row.minted_at).getTime();
+        const x = fresh.get(Math.floor(at / HOUR_MS));
+        if (x === undefined) continue;
+        x.digest = row.d;
+        x.logos.push({ address: row.address, at, ...halves(fromBits(row.bits)) });
+      }
+      for (const [h, x] of fresh) held.set(h, { digest: x.digest, logos: x.logos, checkedAt: now });
+      if (this.#hold.file !== null) saveHold(this.#hold.file, version, held);
+    }
+
     if (asked.length > 0) {
       const r = hourRanges(asked);
       const digests = await this.#db.query<{ h: string; d: string }>(

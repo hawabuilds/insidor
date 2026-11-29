@@ -17,6 +17,7 @@
 import type { Instant, Measured, Delta, Millis, PendingReason } from '../../format/measure.ts';
 import type { Coin, CoinLink } from './coin.ts';
 import type { BoardProvenance, Spark, Tone } from './board.ts';
+import type { Gallery } from './rising.ts';
 
 /**
  * The earliest post in the story we found: when, by whom, and a link. `startedBy` is set
@@ -207,6 +208,8 @@ export interface RowPost {
   readonly thumbIsVideo: boolean;
   /** How big its picture is, as a For You card's (`RisingPost.thumbSize`); absent when the source reported none. */
   readonly thumbSize?: { readonly width: number; readonly height: number };
+  /** Every picture of a post that holds several, as a For You card's (`RisingPost.gallery`); absent for one picture or none. */
+  readonly gallery?: Gallery;
   /** Its own playable file, as a For You card's (`RisingPost.video`); absent for a picture or TikTok. */
   readonly video?: { readonly playUrl: string; readonly loops: boolean };
   readonly postedAt: Instant;

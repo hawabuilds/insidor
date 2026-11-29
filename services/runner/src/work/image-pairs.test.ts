@@ -63,3 +63,16 @@ test('no answer is stored when the judge gave none', async () => {
   assert.equal(await checkPair(deps(s), 'a', 'b'), null);
   assert.deepEqual(s.recorded, []);
 });
+
+test('★ the same-character question counts only its own answers against its own cap', async () => {
+  let prefix: string | undefined = 'unset';
+  const s = setup('yes', null, DEFAULT_POLICY.group.image.pairChecksPerDay);
+  const counting = { ...s.pairs, countSince: async (_at: Millis, p?: string) => ((prefix = p), p === 'same-character@' ? 3 : DEFAULT_POLICY.group.image.pairChecksPerDay) };
+  const cap = { perDay: DEFAULT_POLICY.narrative.archive.character.perDay, promptPrefix: 'same-character@' };
+  assert.equal(await checkPair({ ...deps(s), pairs: counting }, 'a', 'b', cap), 'yes');
+  assert.equal(prefix, 'same-character@');
+  assert.equal(s.asked(), 1);
+  const full = { ...s.pairs, countSince: async () => cap.perDay };
+  assert.equal(await checkPair({ ...deps(s), pairs: full }, 'c', 'd', cap), null);
+  assert.equal(s.asked(), 1);
+});

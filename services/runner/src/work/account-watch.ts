@@ -20,6 +20,13 @@
  * watch degrades to slower instead of blind, and the pass log's `lastShare` (the share of answered
  * posts by the group's last account) near 1 says so.
  *
+ * ★ THE GROUP ASKED LONGEST AGO GOES FIRST (`longestWaitingFirst`), answered or not. From 2026-11-23 a
+ * page the supplier refuses for nothing is asked again (work/free-refusals.ts), so while it refuses,
+ * one group can use most of the pass's `passDeadlineMs`. In the list's order the first group would
+ * take it every pass and the last would rarely be asked, losing its accounts' posts older than
+ * `maxWindowMs`. Ordered by when each was last asked, a group left out goes first on the next pass;
+ * when every group is answered, the order is the list's, as before.
+ *
  * ★ FORWARD ONLY, PER ACCOUNT. Each account's next ask starts where its last answered ask began, or
  * one `everyMs` back on its first, never more than `maxWindowMs` back (a restart, a failed ask); kept
  * in this process. A group asks from the oldest start of its accounts, so a regrouped list (the
@@ -63,11 +70,13 @@ export interface AccountWatchDeps extends LaneSearchDeps {
 export interface AccountWatchState {
   /** Where each account's last answered ask began, by handle in lower case. */
   readonly since: Map<string, number>;
+  /** When each account's group was last asked, answered or not, by handle in lower case: who goes first. */
+  readonly asked: Map<string, number>;
   /** The list as last read, and when. */
   list: { readonly at: number; readonly handles: readonly string[] } | null;
 }
 
-export const accountWatchState = (): AccountWatchState => ({ since: new Map(), list: null });
+export const accountWatchState = (): AccountWatchState => ({ since: new Map(), asked: new Map(), list: null });
 
 export interface AccountWatchResult {
   readonly accounts: number;
@@ -101,6 +110,18 @@ export function turnedGroups(handles: readonly string[], perAsk: number, everyMs
     groups.push([...g.slice(turn), ...g.slice(0, turn)]);
   }
   return groups;
+}
+
+/**
+ * The groups, the one asked longest ago first (see the header): a group's turn is its account asked
+ * longest ago, and an account never asked comes before every other. Ties keep the list's order. Pure.
+ */
+export function longestWaitingFirst(groups: readonly (readonly string[])[], asked: ReadonlyMap<string, number>): readonly (readonly string[])[] {
+  const turn = (g: readonly string[]): number => Math.min(...g.map((h) => asked.get(h.toLowerCase()) ?? Number.NEGATIVE_INFINITY));
+  return groups
+    .map((g, i) => ({ g, i, at: turn(g) }))
+    .sort((x, y) => (x.at === y.at ? x.i - y.i : x.at - y.at))
+    .map(({ g }) => g);
 }
 
 /** Where a group's ask starts: the oldest start of its accounts, never before `maxWindowMs` back. Pure. */
@@ -145,7 +166,7 @@ export async function accountWatchPass(deps: AccountWatchDeps, state: AccountWat
   const handles = state.list?.handles ?? [];
   if (handles.length === 0) return NONE;
 
-  const groups = turnedGroups(handles, p.accountsPerAsk, p.everyMs, started);
+  const groups = longestWaitingFirst(turnedGroups(handles, p.accountsPerAsk, p.everyMs, started), state.asked);
   let asked = 0;
   let returned = 0;
   let fresh = 0;
@@ -155,6 +176,11 @@ export async function accountWatchPass(deps: AccountWatchDeps, state: AccountWat
   let stopped: LaneAskEnd | null = null;
   for (const group of groups) {
     const now = deps.now();
+    /* Out of time before this group: it is not asked, so it keeps its turn for the next pass. */
+    if (now >= deadline) {
+      stopped = 'deadline';
+      break;
+    }
     const last = group[group.length - 1]?.toLowerCase() ?? '';
     const query: DiscoveryQuery = {
       mode: 'account',
@@ -184,6 +210,8 @@ export async function accountWatchPass(deps: AccountWatchDeps, state: AccountWat
     returned += r.returned;
     fresh += r.fresh;
     if (r.pages > 0) asked += 1;
+    /* Asked, answered or not: it waits behind the others next pass. A pass that stopped on money asked nothing. */
+    if (r.pages > 0 || r.end === 'failed' || r.end === 'deadline') for (const h of group) state.asked.set(h.toLowerCase(), now);
     /* Forward from this ask's start only when it answered; a failed or cut ask keeps its minutes. */
     if (r.end === 'done' || r.end === 'pages') for (const h of group) state.since.set(h.toLowerCase(), now);
     if (r.end === 'failed') deps.log.warn('an account watch ask failed; its minutes are asked again next pass', { accounts: group.length, err: r.error });

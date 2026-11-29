@@ -4,14 +4,78 @@ Catch the meme before the coin. A mobile web app that finds viral, memeable post
 TikTok before anyone has launched a coin for them, then tells you which coin for that post is
 the one actually running, so you can research it, launch it yourself, or buy it on Solana.
 
-**Live app:** [insidor.app](https://insidor.app)
+## Dev3pack submission at a glance
 
-**Demo video:** [youtu.be/uSD8lO8d3c8](https://youtu.be/uSD8lO8d3c8)
+| | |
+| --- | --- |
+| **Live app** | [insidor.app](https://insidor.app), live on Solana mainnet since 19 Oct 2026, 140 users |
+| **Judges' access** | **[insidor.app/i/DEV3PACK](https://insidor.app/i/DEV3PACK)**: open it on your phone and sign in. The app is invite-only, and this link lets you straight in (code `DEV3PACK`) |
+| **Built this weekend** | The Pot: an auto-buy wallet that buys every coin Insidor pushes and sells at your take-profit targets, with its rules enforced by our own Solana program ([details](#built-for-this-hackathon-the-pot), [before vs during](#built-before-vs-during-the-hackathon)) |
+| **Solana program** | `insidor_pot`, Rust + Anchor, **mainnet** [`F8kWaCnPq1R7Nr3PsHZDqRUAD8efkxtYZMKSHFFUHfAr`](https://solscan.io/account/F8kWaCnPq1R7Nr3PsHZDqRUAD8efkxtYZMKSHFFUHfAr), source in [`onchain/`](onchain/) |
+| **Live proof** | A Pot buy landed 3.1 s after its claim ([buy](https://solscan.io/tx/sogZWGtgb1Cd49Du3hY3krrsosELvTBhygVKqSiLduAx7oTWSwa9JK5knsiohzGCec69Ttazt8bvo6FRCjTSAhd)), then recorded on chain by the Pot wallet ([`RecordBuy`](https://solscan.io/tx/5fiDQ8XBFKvmMVe8ZbVTvFMbn3sDPVQx5gNg8M9xJa3VGXyDpwHmVdRNA145ZNXm14pC4gGAKJPFK65mxXiBas3d)) under rules locked by the owner's wallet ([Pot account](https://solscan.io/account/89PD5dzgAizCMifsPSVehDvJw6LBcXEtR8EBfJCkTekw)). Its first automatic take-profit: $nelson reached its 1.5x target and the Pot sold half by itself ([sell](https://solscan.io/tx/3U3v9DSP6XgZCbAgASr5E9fWJfVSW4LdaBZCUZvFdTEwZFNyAy1SkTTUmLLwypJ8wCkZ5tUUmNo1LSuVcUPkBtMP)) |
+| **Demo video** | **[Dev3pack demo (2 min)](https://youtu.be/i9LQgskU8RA)** · earlier Encode demo: [youtu.be/uSD8lO8d3c8](https://youtu.be/uSD8lO8d3c8) |
+| **Setup** | [Run it](#run-it) below, [`SETUP.md`](SETUP.md) for the services, [`onchain/README.md`](onchain/README.md) for the program |
+| **Team** | Hawa ([@hawabuilds](https://x.com/hawabuilds)) and Wasim ([@defi_woke](https://x.com/defi_woke)) |
+| **License** | [MIT](LICENSE) |
 
 <p>
   <img src="docs/screenshots/for-you.jpg" width="300" alt="The For You feed: memeable posts, their views, and whether a coin exists yet" />
   <img src="docs/screenshots/token.jpg" width="300" alt="A token page: the coin's chart from the pool it trades in, the post it came from, and its trades" />
 </p>
+
+## Built for this hackathon: the Pot
+
+**Insidor already tells you which coin to buy. The Pot buys it for you before you've opened the notification, and takes the profit for you.**
+
+<p>
+  <img src="docs/screenshots/pot-overview.jpg" width="200" alt="The Pot: its value, cash, auto-buy switched on, rules locked on Solana, and two open positions up 28% and 22%" />
+  <img src="docs/screenshots/pot-position.jpg" width="200" alt="An open position: 0.01 SOL in, cap $40K when bought and $52K now, half selling at 1.5x and the rest at 3x" />
+  <img src="docs/screenshots/pot-rules.jpg" width="200" alt="The Pot's rules: 0.2 SOL each buy, a market cap ceiling, max slippage and take-profit steps" />
+  <img src="docs/screenshots/pot-deposit.jpg" width="200" alt="Moving 0.4 SOL from the main wallet into the Pot" />
+</p>
+
+The Pot is a second wallet of your own, inside the Wallet tab. You put SOL in, pick a buy size and your take-profit rules once, and from then on:
+
+1. **Every coin Insidor pushes to your phone is bought instantly from the Pot.** The buy starts the moment the push is queued, not when you tap it. On mainnet, claim to landed took **4.6 s** ([first live buy on Solscan](https://solscan.io/tx/3rGhbycQLYYMQ6vkrndcpBTQhWMJa3RyVMysuXciyBSvSLfV8hmpj92F8mf8Mpf7ME51ZDfudmgDtasn2MRJ2QJt)).
+2. **It sells itself at your targets**, set as multiples ("1.5x") or gains ("+60%"), each selling a share of what was bought. The default is half at 1.5x and the rest at 3x, chosen by replaying every push since the push screens went live (`tools/pot-replay.ts`).
+3. **You never see the plumbing.** The Pot shows its value, its cash and each coin in dollars. Deposits and withdrawals between Wallet and Pot move both balances on screen at once.
+
+| Piece | What it does | Where |
+| --- | --- | --- |
+| Pot wallet | A second Privy embedded wallet owned by the user, with a server signer added under a **Privy policy** that only reaches the pump.fun curve, PumpSwap, Jupiter, compute budget and token-account programs. The server cannot send the Pot's SOL anywhere else | `tools/pot-setup.ts`, `adapters/identity/privy/src/wallets.ts` |
+| Instant buyer | Claims the buy the moment a push is queued, then quotes, builds, **simulates** and only then signs and sends | `services/notify/src/pot.ts`, `services/trade/src/pot.ts` |
+| One buy per coin | A claim row (`people.pot_buy`, primary key user + coin) is written *before* anything is built, so a restart, a retry or a coin pushed twice never buys twice. Each take-profit rung has its own claim (`people.pot_sell`) | `store/migrations/0199_pot.sql` |
+| One balance | Every Pot trade routes through Jupiter paid in wrapped SOL, so curve coins and coins that have already left pump.fun are bought the same way. Deposits arrive wrapped and keep 0.05 SOL plain for fees | `adapters/venue/jupiter`, `adapters/venue/solana-pumpfun/src/transfer.ts` |
+| Hard limits | Owner-only while live, 0.2 SOL max per buy and 20 buys a day, enforced again on the trade service whatever the caller sends. The trading kill switch stops the Pot too | `contracts/src/policy.ts` (`notify.pot`) |
+| The screen | Wallet and Pot share one top bar and one tab, with value, cash, auto-buy on/off, open and closed positions and the rules sheet | `mobile/src/features/pot`, `mobile/src/features/portfolio/WalletA.tsx` |
+
+### The Pot's Solana program (Rust, Anchor, on mainnet)
+
+| | |
+| --- | --- |
+| Program | `insidor_pot`, written in Rust with Anchor 1.1.2: [`onchain/`](onchain/) |
+| **Mainnet address** | **`F8kWaCnPq1R7Nr3PsHZDqRUAD8efkxtYZMKSHFFUHfAr`** ([Solscan](https://solscan.io/account/F8kWaCnPq1R7Nr3PsHZDqRUAD8efkxtYZMKSHFFUHfAr)) |
+
+The program puts the Pot's rulebook on Solana, so a person does not have to trust our server:
+
+- **One buy per coin**, guaranteed by the account address `[b"position", pot, mint]`.
+- **Buy size and a daily limit** are enforced on chain.
+- **Every recorded buy is checked** against the tokens the Pot wallet really holds.
+- **Take-profit sells are refused below their target.** Each rung sells once.
+- **Your main wallet owns the rules**, and can pause the Pot or revoke the wallet that trades at any time.
+
+Every landed Pot trade is recorded in it by the Pot wallet, and the Pot screen locks a person's rules there with one signature. Build, tests and how it fits the live app are in [`onchain/README.md`](onchain/README.md).
+
+Every buy is simulated before it is signed, and every Pot transaction is checked to be paid by the Pot itself before it is sent. The user's main wallet is never signed by the server.
+
+## Built before vs during the hackathon
+
+Insidor itself was built before the hackathon, from July 2026: the post finder, the judge, narratives, coin matching, token pages, trading, alerts and the phone app. **Everything below was built during the hackathon (27–29 Nov 2026)**, and the git history shows each piece with its date:
+
+- **The Pot:** the auto-buy wallet, the instant buyer, take-profit sells, the Pot screen, moves between Wallet and Pot, and the Wallet tab redesign it sits in (`services/notify/src/pot.ts`, `services/trade/src/pot.ts`, `mobile/src/features/pot`, `store/migrations/0199_pot.sql`).
+- **The Solana program** `insidor_pot`, in Rust, deployed to mainnet, with its client and tests (`onchain/`).
+- **On-chain recording:** each landed Pot trade is written to the program, and the Pot screen has a "Lock your rules on Solana" step (`adapters/venue/solana-pumpfun/src/pot-program.ts`).
+- **Replays** used to choose the default take-profit rules (`tools/pot-replay.ts`).
 
 ## The problem
 
@@ -40,6 +104,7 @@ absence is a dash with a reason, never a zero.
 | **Trading**: buy and sell from an embedded wallet, on the pump.fun curve or through Jupiter, every transaction simulated before it is signed | `services/trade`, `adapters/venue`, `wallet-embedded`, `mobile/src/features/trade` |
 | **Create a coin** for a post that has none yet | `mobile/src/features/create` |
 | **Portfolio and profiles**: holdings, deposit, follow people and see their trades | `mobile/src/features/portfolio`, `services/social` |
+| **The Pot** (hackathon feature): auto-buys every pushed coin from a wallet of your own and sells at your take-profit targets | `services/notify/src/pot.ts`, `services/trade/src/pot.ts`, `mobile/src/features/pot` |
 | **Alerts**: a push only when a coin launched after we found the post and is actually running, plus alerts for posts you watch | `services/notify` |
 | **Account safety**: posts from old accounts emptied and dressed up as an official organisation are kept off the feed | `core/src/admit/reskin.ts` |
 
@@ -108,6 +173,8 @@ corepack enable
 pnpm install
 pnpm check
 ```
+
+The Solana program builds and tests on its own: `cd onchain && npm install && anchor build && npm test` (see [`onchain/README.md`](onchain/README.md)).
 
 `SETUP.md` covers the database, what runs on free data, and which keys turn on which source.
 `DEPLOY.md` and `docs/deploy-railway-vercel.md` cover the deploy (Railway for the services,

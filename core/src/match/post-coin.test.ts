@@ -38,6 +38,15 @@ describe('name matching', () => {
     assert.equal(nameMatch(['Goliath'], { name: 'Six Flags', ticker: 'SIXFLAGS' }, BARS, 'Goliath at Six Flags tonight'), 'variant');
     assert.equal(nameMatch(['Goliath'], { name: 'Six Flags', ticker: 'SIXFLAGS' }, BARS), 'none');
   });
+  it('★ never meets a coin by a name or ticker that is a generic word ($COIN, 27 Nov)', () => {
+    const coin = { name: 'coin', ticker: 'COIN' };
+    assert.equal(nameMatch(['MACCOIN'], coin, BARS), 'none', 'spelled inside the judge name');
+    assert.equal(nameMatch(['OXCOIN'], coin, BARS, 'Lets send Ox Coin!'), 'none', 'said in the post');
+    assert.equal(nameMatch(['COIN'], coin, BARS), 'none', 'not even exactly');
+    assert.equal(nameMatch(['UpSideDownCat'], { name: 'UpSideDownCat', ticker: 'USDC' }, BARS), 'exact', 'its real name still meets');
+    assert.equal(nameMatch(['USDC'], { name: 'UpSideDownCat', ticker: 'USDC' }, BARS), 'none', 'its generic ticker does not');
+    assert.equal(nameMatch(['APE'], { name: 'Ape', ticker: 'APE' }, BARS), 'exact', 'a word a meme can be about still names a coin');
+  });
   it('is none for a different word, and short names never count as variants', () => {
     assert.equal(nameMatch(['Aura Bird'], { name: 'Dog', ticker: 'DOG' }, BARS), 'none');
     assert.equal(nameMatch(['Cat'], { name: 'Cut', ticker: null }, BARS), 'none');

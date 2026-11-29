@@ -82,6 +82,16 @@
  * own pick (internal.post_coin_pick, 0129) and launched more than that age after the post. Without
  * 0129's grant nothing is a revival. The coin gate holds; the wording is the launch push's own.
  *
+ * ★ THE PICK, NOT THE CARD, SAYS WHEN (policy.v275, the owner 2026-11-29 after $Joe). A post whose card has not
+ * shown its pick yet is read off the runner's pick itself (PICK_BEFORE_CARD_SQL), so an older post of the window is
+ * pushed when the coin is picked, not when a full frame next rewrites its card. Every rule above holds unchanged; the
+ * card catching up later finds the post spent. Where the owner's call would keep the pick off the card, it waits for it.
+ *
+ * ★ THREE SCREENS AT SEND TIME (policy.v263, push-screens.ts): a team-bundled launch whose creator sold at once,
+ * a coin bought by recycled wallets in tiny amounts, or one our own trades put under half the card's cap is spent
+ * unpushed; every push says the cap of our own trades when it is fresh, and the $8k floor reads that number. Read
+ * as the push is queued, never a wait. The every-pick push passes the same screens.
+ *
  * ★ A LAUNCHPAD COIN ONLY (the owner, 2026-10-23: "coins that are launched from pumpfun"): a coin
  * whose stored row is not the launchpad's seen launch is not pushed (coin-gate.ts). Its keys are
  * remembered all the same, so the post's later coins never follow as a hand-over.
@@ -114,6 +124,7 @@ import { tokenHref } from './pipeline.ts';
 import { lineCoin } from './post-watch.ts';
 import { startedTitle, startRows } from './starting-post.ts';
 import { isRunning, lastHours } from './saved-post.ts';
+import { NO_FACTS, screenFacts, screenPush } from './push-screens.ts';
 
 export const LAUNCH_STREAM = 'launch';
 const SEEDED = '#seeded';
@@ -322,6 +333,58 @@ const POSTS_SQL = `
      and c.p -> 'coins' -> 'evidence' ->> 'picked' = 'true'`;
 
 /*
+ * ★ THE PICK BEFORE THE CARD (Policy.notify.launch.pickBeforeCard, v275; the owner, 2026-11-29, of $Joe: "i want to
+ * receive the push faster for coins like this"). For You posts of the window whose card does not show a pick yet, with
+ * the runner's pick itself (internal.post_coin_pick). The quick frame redraws a card whose pick changed only while the
+ * post is in the frame on screen (services/project for-you-lock.ts pickChanged); an older post of the two-day window
+ * kept its old card until a full frame, and this push waited with it ($Joe: picked 12:50, pushed 13:16).
+ * Only the case that lag costs: a coin launched after the post was on For You, which the card does not show at all yet.
+ * A card already showing the coin another way (an older coin's trading line) is the card's to decide, as before: read
+ * here, a pick that is no push would spend the post (rule 1) and keep its next real coin from being pushed.
+ * Where the card would not show the pick, the card decides and this reads nothing: a post the owner made a coin call on
+ * (his coin, "no coin", "wrong coin") and a coin he called wrong anywhere. A scam coin fails the coin gate as ever.
+ */
+const PICK_BEFORE_CARD_SQL = `
+  select f.item_id as "itemId", (extract(epoch from f.first_shown_at) * 1000)::float8 as "onForYouMs",
+         k.address, a.symbol, (extract(epoch from a.minted_at) * 1000)::float8 as "launchedMs",
+         c.p ->> 'excerpt' as excerpt, c.p ->> 'authorLabel' as author, c.p ->> 'thumbUrl' as image
+    from public.feed_post f
+    left join public.rising_row r on r.feed_id = 'fyp' and r.item_id = f.item_id
+    cross join lateral (select coalesce(r.payload, f.payload) as p) c
+    join internal.post_coin_pick k on k.item_id = f.item_id and k.outcome = 'picked' and k.address is not null
+    left join public.asset a on a.chain = 'solana' and a.address = k.address
+   where f.feed_id = 'fyp' and f.withdrawn_at is null and f.first_shown_at > now() - make_interval(secs => $1::float8 / 1000)
+     and coalesce(c.p -> 'coins' -> 'evidence' ->> 'picked', '') <> 'true'
+     and coalesce(c.p -> 'coins' -> 'coin' ->> 'address', '') <> k.address
+     and a.minted_at >= f.first_shown_at
+     and not exists (select 1 from internal.owner_feedback o where o.item_id = f.item_id and o.subject_kind = 'coin_match')
+     and not exists (select 1 from internal.owner_feedback o where o.coin_address = k.address and o.verdict = 'wrong')`;
+
+type PickBeforeCardRow = { itemId: string; onForYouMs: number; address: string; symbol: string | null; launchedMs: number | null; excerpt: string | null; author: string | null; image: string | null };
+
+/** The pure step: each row as the card would carry it once it shows the pick. A cap is read later, as for any card without one. */
+export function pickBeforeCard(rows: readonly PickBeforeCardRow[]): readonly Picked[] {
+  const seenItems = new Set<string>();
+  return rows.flatMap((r) => {
+    if (seenItems.has(r.itemId)) return [];
+    seenItems.add(r.itemId);
+    const launched = r.launchedMs === null ? null : Number(r.launchedMs);
+    return [{ key: `p:${r.itemId}`, address: r.address, ticker: r.symbol ?? '', onForYouMs: Number(r.onForYouMs), launchedMs: launched !== null && Number.isFinite(launched) ? launched : null, capUsd: null, itemId: r.itemId, excerpt: text(r.excerpt), author: text(r.author), image: https(r.image), logo: null }];
+  });
+}
+
+/** Those rows, or none: without the grants (0113's pick, 0054's calls) the card alone, as before v275. */
+async function pickBeforeCardRows(db: Db, withinMs: number, log?: LaunchPorts['log']): Promise<readonly PickBeforeCardRow[]> {
+  try {
+    return await db.query<PickBeforeCardRow>(PICK_BEFORE_CARD_SQL, [withinMs]);
+  } catch (e) {
+    if ((e as { code?: unknown }).code !== '42501') throw e;
+    log?.('launch: the pick before the card is not readable; the card alone', {});
+    return [];
+  }
+}
+
+/*
  * Narratives on the board with a post found in the window, their page's coin, and their first post:
  * the one we found first, and when (`onForYouMs` carries that moment, rule 2's "we had it first").
  * ★ NOT ONLY THROUGH FOR YOU (the owner, 2026-10-24): $MEMEWAR ran to $94K on France vs Japan, a
@@ -376,6 +439,10 @@ export interface LaunchPorts {
   readonly runnerPush?: boolean;
   /** Push a revived original (Policy.rising.promotion on); absent: from the policy in force. */
   readonly revivals?: boolean;
+  /** Where a screened-out push is said (push-screens.ts); absent in tests. */
+  readonly log?: (msg: string, fields: Record<string, unknown>) => void;
+  /** A coin push was queued: the pots buy it (pot.ts claimPotBuys). Only after the screens passed it; absent in tests. */
+  readonly onPushed?: (c: { readonly address: string; readonly symbol: string; readonly itemId: string | null; readonly capUsd: number | null; readonly everyPickOnly: boolean }) => Promise<void>;
 }
 
 /* For You's frame now: each card with a picked coin, its first time on For You (now when it has none), and the post's own time. */
@@ -518,8 +585,10 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
   };
   /* ★ Revivals (the header): For You's frame now, with each post's own time; the ones not read above are kept only if they are revivals. */
   const frame = (ports.revivals ?? DEFAULT_POLICY.rising.promotion.on) ? await frameCards(db) : null;
-  const fromWindow = new Set(postRows.map((r) => r.itemId));
-  const posts: Picked[] = [...postRows.flatMap(asPicked), ...(frame?.rows ?? []).filter((r) => !fromWindow.has(r.itemId)).flatMap(asPicked)];
+  /* ★ The pick before the card (v275): a post whose card has not shown its pick yet, pushed off the pick itself. */
+  const beforeCard = L.pickBeforeCard ? pickBeforeCard(await pickBeforeCardRows(db, L.postsWithinMs, ports.log)) : [];
+  const fromWindow = new Set([...postRows.map((r) => r.itemId), ...beforeCard.map((p) => p.itemId)]);
+  const posts: Picked[] = [...postRows.flatMap(asPicked), ...beforeCard, ...(frame?.rows ?? []).filter((r) => !fromWindow.has(r.itemId)).flatMap(asPicked)];
   let narrativeRows: { storyId: string; coins: unknown; itemId: string; onForYouMs: number; excerpt: string | null; author: string | null; image: string | null }[] = [];
   try {
     narrativeRows = await db.query(NARRATIVES_SQL, [L.postsWithinMs]);
@@ -589,9 +658,18 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
     /* ★ PvP: the rivals of each first pick, with their caps (pvpRivals). */
     const rivals = await pvpRivals(db, due.filter((d) => d.runner !== true).map((d) => d.itemId));
     const rivalFacts = await coinFacts(db, ports.quotes, [...new Set([...rivals.values()].flat())]);
+    /* ★ The three screens (push-screens.ts), read once for the pass's coins. */
+    const screened = await screenFacts(db, due.map((d) => d.address), nowMs, L.screens, ports.log);
     for (const d of due) {
       const c = caps.get(d.address);
-      const capUsd = d.capUsd ?? c?.mcUsd ?? null;
+      const card = d.capUsd ?? c?.mcUsd ?? null;
+      const screen = screenPush(screened.get(d.address) ?? NO_FACTS, card, nowMs, L.screens);
+      if (screen.refused !== null) {
+        /* Spent unpushed, as the coin gate's refusals are: its keys are remembered below. */
+        ports.log?.('launch push screened out', { address: d.address, symbol: d.ticker, item: d.itemId, why: screen.refused, cardCapUsd: card, tradeCapUsd: screened.get(d.address)?.tradeCapUsd ?? null, lastTradeCapUsd: screened.get(d.address)?.lastTradeCapUsd ?? null, readingCapUsd: screened.get(d.address)?.readingCapUsd ?? null, poolUsd: screened.get(d.address)?.poolUsd ?? null, buys1h: screened.get(d.address)?.buys1h ?? null });
+        continue;
+      }
+      const capUsd = screen.capUsd;
       const hold = heldKeys(d, capUsd, L.minPushCapUsd);
       if (hold !== null) {
         for (const k of hold) held.add(k);
@@ -619,6 +697,8 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
         [d.runner === true ? runnerSubject(d.itemId, d.address) : d.address, JSON.stringify(f), pvp !== undefined ? `/#/post/${encodeURIComponent(d.itemId)}` : launchHref(d)],
       );
       queued += rows[0]?.n ?? 0;
+      /* ★ The pot buys what was just pushed, screened exactly as the push was. */
+      await ports.onPushed?.({ address: d.address, symbol: String(f['symbol'] ?? ''), itemId: d.itemId, capUsd, everyPickOnly: false });
     }
   }
   queued += await queuePvpSwitches(db, ports, switches, [...postRows, ...(frame?.rows ?? [])], S.minCapUsd);
@@ -707,10 +787,19 @@ export async function queuePicks(db: Db, ports: LaunchPorts): Promise<number> {
   /* Off the launchpad: never pushed, so spent now. */
   const spent = due.filter((d) => !onPad.includes(d)).map((d) => pickKey(d.address));
   const caps = await coinFacts(db, ports.quotes, onPad.map((d) => d.address));
+  const nowMs = ports.now();
+  const screened = await screenFacts(db, onPad.map((d) => d.address), nowMs, L.screens, ports.log);
   let queued = 0;
   for (const d of [...onPad].sort((a, b) => (caps.get(b.address)?.mcUsd ?? -1) - (caps.get(a.address)?.mcUsd ?? -1))) {
     const c = caps.get(d.address);
-    const capUsd = c?.mcUsd ?? null;
+    /* ★ The same three screens as the one push (push-screens.ts): refused, spent unpushed. */
+    const screen = screenPush(screened.get(d.address) ?? NO_FACTS, c?.mcUsd ?? null, nowMs, L.screens);
+    if (screen.refused !== null) {
+      ports.log?.('every pick push screened out', { address: d.address, item: d.itemId, why: screen.refused });
+      spent.push(pickKey(d.address));
+      continue;
+    }
+    const capUsd = screen.capUsd;
     /* Under the floor: left unspent, looked at again next pass while the coin is young. */
     if (capUsd === null || capUsd < L.minPushCapUsd) continue;
     const facts = { symbol: d.symbol ?? c?.symbol ?? '', address: d.address, excerpt: text(d.excerpt), author: text(d.author), mcUsd: capUsd, image: null, logo: c?.logo ?? null, item: d.itemId };
@@ -723,6 +812,7 @@ export async function queuePicks(db: Db, ports: LaunchPorts): Promise<number> {
     );
     queued += rows2[0]?.n ?? 0;
     spent.push(pickKey(d.address));
+    if ((rows2[0]?.n ?? 0) > 0) await ports.onPushed?.({ address: d.address, symbol: facts.symbol, itemId: d.itemId, capUsd, everyPickOnly: true });
   }
   await remember(spent);
   return queued;

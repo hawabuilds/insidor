@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@insidor/contracts": "workspace:*",
+    "@insidor/identity-privy": "workspace:*",
     "@insidor/storage-supabase": "workspace:*",
     "@insidor/venue-jupiter": "workspace:*",
     "@insidor/venue-solana-pumpfun": "workspace:*",

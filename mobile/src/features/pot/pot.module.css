@@ -1,0 +1,213 @@
+/*
+ * The Pot screen, its card on the Portfolio and its Add funds / Withdraw sheet (PotScreen.tsx,
+ * PotCard.tsx, PotFundSheet.tsx), on the same system as the auto buy sheet (auto-buy.module.css):
+ * the app's own type sizes, grouped rows on the sheet card, quick pills for amounts, purple only on
+ * the one main action of a view, green and red only on a coin's move up or down and on what failed.
+ * Every colour is a token.
+ *
+ * What breaks if changed carelessly: purple on the On switch or on a row reads as a second main
+ * action; green on "On" is what the owner took out of auto buy. A coin's multiple is the only thing
+ * here coloured by direction (tokens.css rule 1).
+ */
+
+.shell { min-width: 0; }
+.page { padding: 0 var(--gutter) var(--tabbar-space); }
+.back { width: 44px; height: 44px; margin-left: -10px; display: grid; place-items: center; color: var(--text-1); }
+.badge { height: 22px; display: inline-flex; align-items: center; padding: 0 8px; border-radius: 999px; background: var(--amber-wash); color: var(--amber); font-size: var(--type-caption); font-weight: 700; white-space: nowrap; }
+
+.lead { margin: 4px 0 16px; color: var(--text-2); font-size: var(--type-body); line-height: 1.45; }
+.note { margin: 8px 2px 0; color: var(--text-3); font-size: var(--type-caption); line-height: 1.4; }
+.problem { margin: 8px 2px 0; color: var(--down); font-size: var(--type-secondary); font-weight: 600; }
+.center { display: grid; place-items: center; min-height: 50vh; padding: 0 16px; color: var(--text-2); font-size: var(--type-body); text-align: center; }
+
+/* The balance: SOL big, dollars under it, the address as a chip. */
+.balance { display: flex; flex-direction: column; align-items: center; padding: 4px 0 12px; }
+.balanceLabel { color: var(--text-2); font-size: var(--type-caption); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.amount { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.amount b { font-size: 38px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
+.amount span { color: var(--text-2); font-size: var(--type-section); font-weight: 600; }
+.worth { margin-top: 6px; color: var(--text-2); font-size: var(--type-secondary); font-variant-numeric: tabular-nums; }
+.address { display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-top: 10px; padding: 0 10px; border-radius: var(--r-pill); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-2); font: inherit; font-size: var(--type-caption); font-family: var(--font-mono); }
+
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
+.primary { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: var(--button-h); border-radius: var(--r-button); background: var(--brand); color: #fff; font: inherit; font-size: var(--button-size); font-weight: 700; box-shadow: var(--shadow-brand); }
+.secondary { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: var(--button-h); border-radius: var(--r-button); background: var(--sheet-button); color: var(--text-1); font: inherit; font-size: var(--button-size); font-weight: 700; }
+.quiet { display: block; width: 100%; height: var(--tap); margin-top: 4px; background: none; color: var(--text-2); font: inherit; font-size: var(--type-secondary); font-weight: 600; }
+
+.section { margin: 22px 2px 8px; color: var(--text-2); font-size: var(--type-caption); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; display: flex; justify-content: space-between; gap: 8px; }
+.section em { font-style: normal; letter-spacing: 0; text-transform: none; font-weight: 600; color: var(--text-3); }
+
+.group { border-radius: var(--r-card); background: var(--sheet-card); border: 1px solid var(--sheet-border); overflow: hidden; }
+.row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 0 16px; background: none; color: inherit; font: inherit; text-align: left; }
+.row + .row, .row + .pick, .pick + .row, .pick + .pick { border-top: 1px solid var(--sheet-border); }
+.rowText { flex: 1; min-width: 0; font-size: var(--type-body); }
+.rowSub { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--type-caption); }
+.value { color: var(--text-1); font-size: var(--type-body); font-weight: 600; font-variant-numeric: tabular-nums; }
+.valueOff { color: var(--text-2); font-weight: 400; }
+
+.toggle { position: relative; width: 44px; height: 26px; flex: none; border-radius: 13px; background: var(--border); transition: background 0.15s; }
+.toggle i { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+.toggleOn { background: var(--brand); }
+.toggleOn i { transform: translateX(18px); }
+
+.pick { padding: 12px 16px 16px; }
+.pickLabel { display: flex; justify-content: space-between; margin: 0 2px 8px; color: var(--text-2); font-size: var(--type-caption); font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { min-width: 60px; height: 36px; padding: 0 14px; border-radius: var(--r-pill); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-2); font: inherit; font-size: var(--type-body); font-weight: 600; font-variant-numeric: tabular-nums; }
+.chipOn { background: var(--tag-bg); box-shadow: inset 0 0 0 1px var(--tag-line); color: var(--text-1); }
+.seg { display: flex; padding: 3px; border-radius: 12px; background: var(--segment-track); }
+.seg button { flex: 1; height: 34px; border-radius: 9px; background: none; color: var(--text-2); font: inherit; font-size: var(--type-secondary); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.seg .segOn { background: var(--input); color: var(--text-1); box-shadow: var(--shadow-tab-active); }
+.input { width: 100%; height: 44px; padding: 0 12px; border-radius: var(--r-control); border: 1px solid var(--sheet-border); background: var(--input); color: var(--text-1); font: inherit; font-size: var(--type-body); font-variant-numeric: tabular-nums; }
+.inline { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.inline .input { flex: 1; }
+.unit { color: var(--text-2); font-size: var(--type-secondary); font-weight: 600; }
+
+/* One take-profit step: X or %, its value, how much it sells, and remove. */
+.rung { display: grid; grid-template-columns: 96px 1fr 36px; gap: 8px; align-items: center; }
+.rung + .rung { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--sheet-border); }
+.rungSell { grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: var(--type-secondary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.rungSell input { flex: 1; accent-color: var(--brand); }
+.rungSell b { min-width: 72px; color: var(--text-1); text-align: right; }
+.remove { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: var(--card); color: var(--text-2); }
+.add { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 40px; margin-top: 12px; border-radius: var(--r-control); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-1); font: inherit; font-size: var(--type-secondary); font-weight: 600; }
+.summary { margin: 12px 2px 0; color: var(--text-1); font-size: var(--type-secondary); font-weight: 600; }
+
+/* A position: the coin, what was put in, where it is now, and each step's state. */
+.position { padding: 14px 16px; }
+.position + .position, .position + .compact, .compact + .position, .compact + .compact { border-top: 1px solid var(--sheet-border); }
+.posHead { display: flex; align-items: center; gap: 10px; }
+.coin { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; color: var(--text-1); text-decoration: none; }
+.coin b { font-size: var(--type-body); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coin small { display: block; color: var(--text-3); font-size: var(--type-caption); font-weight: 400; }
+.multiple { font-size: var(--type-section); font-weight: 700; font-variant-numeric: tabular-nums; }
+.up { color: var(--up); }
+.down { color: var(--down); }
+.dash { color: var(--text-3); font-size: var(--type-section); font-weight: 700; }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin-top: 10px; }
+.fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fact span { color: var(--text-3); font-size: var(--type-caption); }
+.fact b { color: var(--text-1); font-size: var(--type-secondary); font-weight: 600; font-variant-numeric: tabular-nums; }
+.steps { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.step { display: flex; align-items: center; gap: 8px; font-size: var(--type-secondary); color: var(--text-2); }
+.step i { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--border); }
+.stepDone { color: var(--text-1); }
+.stepDone i { background: var(--text-1); }
+.stepBad { color: var(--down); }
+.stepBad i { background: var(--down); }
+.links { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.links a { color: var(--link); font-size: var(--type-caption); font-weight: 600; text-decoration: none; }
+.compact { display: flex; align-items: center; gap: 10px; padding: 10px 16px; color: var(--text-2); font-size: var(--type-secondary); }
+.compact b { color: var(--text-1); font-weight: 600; }
+.compactText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.age { color: var(--text-3); font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
+
+/* The Portfolio's card for the pot, under the balance. */
+.card { display: flex; align-items: center; gap: 12px; width: calc(100% - 2 * var(--gutter)); margin: 12px var(--gutter) 0; padding: 12px 14px; border-radius: var(--r-card); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-1); font: inherit; text-align: left; }
+.cardIcon { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 12px; background: var(--tag-bg); color: var(--text-1); }
+.cardText { flex: 1; min-width: 0; }
+.cardText b { display: block; font-size: var(--type-body); font-weight: 700; }
+.cardText span { display: block; margin-top: 2px; color: var(--text-2); font-size: var(--type-secondary); }
+.chev { color: var(--text-3); display: grid; }
+
+/* The fund sheet. */
+.sheetLine { margin: 4px 2px 12px; color: var(--text-2); font-size: var(--type-secondary); }
+.sheetLine a { color: var(--link); }
+
+/*
+ * DESIGN A (the owner, 2026-11-28: "go with A"), from the trading apps' own portfolio screens (fomo, GMGN,
+ * pump.fun): the Wallet | Pot switch, the value with its last two places quiet, what the pot made with a
+ * tinted percent pill, the range pills over a thin line with its last point marked, a cash row with
+ * Deposit and Withdraw (the app has no dot menus: screen-rules.test.ts), the auto-buy row, and positions with Open |
+ * Closed. Purple only on Deposit and the switch; green and red only on what moved.
+ */
+.top { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; padding: 6px 0 2px; position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); }
+.top .back { margin-left: -10px; }
+.switch { justify-self: center; display: inline-flex; padding: 3px; border-radius: var(--r-pill); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
+.switch button { height: 30px; padding: 0 16px; border-radius: var(--r-pill); background: none; color: var(--text-2); font: inherit; font-size: var(--type-secondary); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.switch .switchOn { background: var(--tag-bg); color: var(--text-1); }
+.live { width: 6px; height: 6px; border-radius: 50%; background: var(--up); box-shadow: 0 0 0 3px color-mix(in srgb, var(--up) 18%, transparent); }
+.gear { width: 36px; height: 36px; justify-self: end; display: grid; place-items: center; border-radius: 50%; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-2); }
+.gearSpace { width: 36px; }
+
+.hero { display: flex; flex-direction: column; padding: 6px 0 0; }
+.heroLabel { color: var(--text-3); font-size: var(--type-secondary); font-weight: 500; }
+.heroValue { margin-top: 6px; font-size: 42px; font-weight: 700; letter-spacing: -0.035em; line-height: 1; font-variant-numeric: tabular-nums; }
+.tail { color: var(--text-3); }
+.heroUnit { margin-left: 8px; color: var(--text-2); font-size: 18px; font-weight: 600; letter-spacing: 0; }
+.heroRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.heroMade { display: inline-flex; align-items: center; gap: 8px; font-size: var(--type-secondary); font-variant-numeric: tabular-nums; }
+.heroMade b { font-weight: 600; }
+.heroNote { color: var(--text-3); font-size: var(--type-secondary); }
+.pctPill { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 7px; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pctUp { background: color-mix(in srgb, var(--up) 13%, transparent); color: var(--up); }
+.pctDown { background: color-mix(in srgb, var(--down) 13%, transparent); color: var(--down); }
+.ranges { display: inline-flex; gap: 2px; }
+.ranges button { height: 26px; padding: 0 8px; border-radius: 8px; background: none; color: var(--text-3); font: inherit; font-size: var(--type-caption); font-weight: 600; }
+.ranges .rangeOn { background: var(--tag-bg); color: var(--text-1); }
+.chart { display: block; width: calc(100% + 2 * var(--gutter)); max-width: none; height: 112px; margin: 12px calc(-1 * var(--gutter)) 0; overflow: visible; }
+.chartEmpty { margin: 12px 0 0; height: 112px; display: grid; place-items: center; border-radius: var(--r-card); border: 1px dashed var(--hairline); color: var(--text-3); font-size: var(--type-caption); }
+
+.cashRow, .autoRow { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 12px 12px 12px 14px; border-radius: var(--r-card); background: var(--sheet-card); border: 1px solid var(--sheet-border); }
+.tile { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 11px; background: var(--tag-bg); color: var(--text-1); }
+.tileBrand { background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--brand); }
+.cashText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cashText span { color: var(--text-3); font-size: var(--type-caption); }
+.cashText b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.depositPill { height: 36px; padding: 0 16px; border-radius: var(--r-pill); background: var(--brand); color: #fff; font: inherit; font-size: var(--type-secondary); font-weight: 700; }
+.moreBtn { width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--tag-bg); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-1); font: inherit; font-weight: 800; letter-spacing: 1px; }
+.autoText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.autoText b { font-size: var(--type-body); font-weight: 600; }
+.autoText span { color: var(--text-3); font-size: var(--type-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.posTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 20px 0 2px; }
+.posTitle b { font-size: 17px; font-weight: 700; }
+.posTitle b span { color: var(--text-3); font-weight: 600; }
+.tabs { display: inline-flex; padding: 3px; border-radius: var(--r-pill); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
+.tabs button { height: 28px; padding: 0 12px; border-radius: var(--r-pill); background: none; color: var(--text-3); font: inherit; font-size: var(--type-caption); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tabs .tabOn { background: var(--tag-bg); color: var(--text-1); }
+.posList { display: flex; flex-direction: column; }
+.position { padding: 0; }
+.position + .position, .position + .compact, .compact + .position, .compact + .compact { border-top: none; }
+.position > .facts, .position > .steps, .position > .links { margin-left: 52px; }
+.position > .links { margin-bottom: 12px; }
+button.posHead { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 62px; padding: 10px 0; background: none; color: inherit; font: inherit; text-align: left; }
+.posName { flex: 1; min-width: 0; }
+.posName b { display: block; font-size: 15.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.posName small { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--text-3); font-size: var(--type-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dots { display: inline-flex; gap: 3px; flex: none; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--border); }
+.dots .dotOn { background: var(--up); }
+.posRight { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; font-variant-numeric: tabular-nums; }
+.posRight b { font-size: 15.5px; font-weight: 600; }
+.posRight small { display: flex; align-items: center; gap: 6px; font-size: var(--type-caption); font-weight: 600; }
+.posRight small:only-child, .posRight .dash + small { color: var(--text-3); font-weight: 500; }
+.compact { padding: 10px 0; }
+
+/* The Wallet tab's way in: the same switch, Wallet on (PotCard.tsx). */
+.walletSwitch { display: flex; }
+/* Over the banner: the round buttons' own glass, so the switch reads as one of them. */
+.switchGlass { background: rgb(10 10 12 / 55%); box-shadow: none; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.switchGlass button { height: 34px; padding: 0 13px; }
+.cashText > span { display: inline-flex; align-items: center; gap: 4px; }
+.copyAddr { width: 24px; height: 24px; margin: -6px 0; display: grid; place-items: center; background: none; color: var(--text-3); }
+.withdrawPill { height: 36px; padding: 0 14px; border-radius: var(--r-pill); background: var(--tag-bg); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-1); font: inherit; font-size: var(--type-secondary); font-weight: 700; }
+.cashRow .depositPill { padding: 0 14px; }
+.status { overflow: hidden; text-overflow: ellipsis; }
+.ago { flex: none; margin-left: 4px; color: var(--text-3); }
+.cashText .arriving { color: var(--up); font-size: var(--type-caption); font-weight: 600; }
+.cashText .leaving { color: var(--text-2); font-size: var(--type-caption); font-weight: 600; }
+
+/* The on-chain row's one action: a small pill in the brand colour, the size of the Wallet tab's pills. */
+.lockBtn { flex: none; padding: 8px 14px; border-radius: 999px; background: var(--brand); color: #fff; font: inherit; font-size: var(--type-caption); font-weight: 600; }
+
+/* The rules once locked on Solana: one quiet caption line under the Auto-buy card, tappable to the account on the explorer. */
+.chainLine { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; padding: 0 4px; }
+.chainLine a { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: var(--type-caption); text-decoration: none; min-width: 0; }
+.chainLine a svg { color: var(--brand); flex: none; }
+.chainLine a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chainLine button { flex: none; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--brand) 16%, transparent); color: var(--brand); font: inherit; font-size: var(--type-caption); font-weight: 600; }
+
+/* A held position's own exit: sells everything at once, after a second tap that says so. */
+.closeBtn { width: 100%; margin-top: 10px; padding: 10px 14px; border-radius: 12px; background: var(--sheet-card); border: 1px solid var(--sheet-border); color: var(--text-2, inherit); font: inherit; font-size: var(--type-body); font-weight: 600; }
+.closeAsk { background: color-mix(in srgb, #ef4444 18%, transparent); border-color: color-mix(in srgb, #ef4444 55%, transparent); color: #fca5a5; }

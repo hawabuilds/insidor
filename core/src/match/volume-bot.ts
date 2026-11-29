@@ -24,6 +24,27 @@
  * one selling for half an hour; it is the "no one sells" that a busy real coin never shows.
  * A minute whose sells were not recorded is not a dripping minute: an unknown is never read as zero.
  *
+ * ★ THE WASH SCRIPT (Policy.oneCoin.volumeBot.wash, policy.v262; the owner, 2026-11-25, on $GTA 6 Coin Fn8nii, pushed
+ * to everyone the evening before: "it is clearly a scam"). A script that buys and sells one coin from about a hundred
+ * wallets of its own, from its first minutes, so the chart climbs on trading that is the script's alone: on 24 Nov
+ * from 21:24 it bought about 215 times and sold about 210 times a minute from 90-110 wallets, under one buyer in ten
+ * new, while the cap went to $230K ($167K on its page at 22:01), and at 22:12 it sold everything (2,653 sells, the cap
+ * to $1.4K). The $Grok bars never saw it: they ask 100 buyers a minute and a buy count within 2 of the run's first,
+ * and it ran on 87-110 wallets with counts moving between 190 and 236. Copies of the same script launch under the
+ * hour's hot names (GTA 6, Trump, ELON, JENSEN, Rockstar) and had been picked and pushed since early November.
+ * A coin washes when, for `minutes` closed minutes in a row inside its first `withinMs` after launch, every minute has
+ * `minBuys` or more buys, under `newShareBelow` of its buyers new, and sells within `sidesWithin` of its buys: the
+ * same wallets selling back what they bought, minute after minute. Real buying runs ahead of selling or behind it,
+ * and brings new wallets.
+ * Replayed on every minute recorded, 19 Oct-25 Nov: 626 coins, marked a median 13 minutes after launch, and none of
+ * the 137 real runners with minutes (in its first two hours no real runner held more than three such minutes in a
+ * row, $Something); every marked coin whose later price we hold was worth $1.3K-$2K six to twelve hours after its
+ * launch. Of the coins we pushed it marks 64, 41 of them before the push went out; Fn8nii at 21:37, 22 minutes before.
+ * ★ ONLY THE FIRST TWO HOURS. Later in a coin's life its traders come back and market makers trade both sides:
+ * $BTC (BartCoin), a real runner whose trades we watched ten hours after its launch, held five such minutes in a row.
+ * ★ ONLY A CLOSED MINUTE (`settleMs`). A minute still filling holds part of its trades, and a trade arrives a few
+ * seconds after its block: a minute counts once it closed at least `settleMs` ago.
+ *
  * Pure: the runner reads the minutes (internal.coin_trade_minute) and hands them over in time order.
  * What breaks if changed carelessly: the gap check. A minute with no row is not a minute like the last; a run
  * across a gap would join two quiet stretches into one steady one.
@@ -53,6 +74,17 @@ export interface VolumeBotBars {
   readonly newShareBelow: number;
   readonly steadyMinBuys: number;
   readonly steadyWithin: number;
+}
+
+export interface WashBars {
+  readonly minutes: number;
+  readonly minBuys: number;
+  readonly newShareBelow: number;
+  readonly sidesWithin: number;
+  /** Only a run whose last minute closes this long after the launch, or sooner, counts. */
+  readonly withinMs: number;
+  /** A minute counts once it closed this long ago. */
+  readonly settleMs: number;
 }
 
 import { MS_PER_MINUTE as MINUTE_MS } from '../math.ts';
@@ -91,6 +123,24 @@ export function steadyRun(ms: readonly BotMinute[], bars: VolumeBotBars): boolea
 
 export function volumeBot(ms: readonly BotMinute[], bars: VolumeBotBars): boolean {
   return returningRun(ms, bars) && steadyRun(ms, bars);
+}
+
+/**
+ * When the wash run is complete: the close of its `bars.minutes`-th minute in a row (epoch ms), or null when the
+ * coin's closed minutes inside its first `bars.withinMs` hold no such run.
+ */
+export function washRun(ms: readonly BotMinute[], bars: WashBars, launchedMs: number, nowMs: number): number | null {
+  let run = 0;
+  let prev = -1;
+  for (const m of ms) {
+    const closesAt = m.t + MINUTE_MS;
+    if (closesAt > launchedMs + bars.withinMs || closesAt + bars.settleMs > nowMs) break;
+    const washes = m.sells !== undefined && m.buys >= bars.minBuys && m.newBuyers < bars.newShareBelow * m.buyers && Math.abs(m.sells - m.buys) <= bars.sidesWithin * m.buys;
+    run = washes ? (run > 0 && m.t - prev === MINUTE_MS ? run + 1 : 1) : 0;
+    if (run >= bars.minutes) return closesAt;
+    prev = m.t;
+  }
+  return null;
 }
 
 /** At least `bars.minutes` consecutive minutes of steady buying from returning wallets with almost no sells (the slow drip). */

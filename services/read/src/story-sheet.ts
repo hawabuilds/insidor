@@ -20,6 +20,14 @@
  * more than that; the page asks for the rest by id (`?posts=`, `buildStoryPosts`), a screenful at a
  * time, at most MEMBERS_MAX ids a call. A story never makes one statement unbounded.
  *
+ * ★ A POST NO FEED HOLDS STILL SAYS WHAT ITS MEDIA IS (the owner, 2026-11-22: "optimize narratives
+ * too"). Such a post has no card (`post: null`) and the page draws it from the narrative's own
+ * listing; it carries the facts a card would about its picture (`thumbSize`, `gallery`,
+ * `thumbIsVideo`, `video`; card-media.ts `listedMedia`), from its stored media read in the same
+ * statement, so the page lays it out whole like every post beside it and plays its video. Before
+ * this it was a picture of unknown size that settled into shape only once it had loaded, showed
+ * only a post's first picture, and never played.
+ *
  * ★ A SCAM COIN IS NOT AMONG ITS COINS (the owner, 2026-11-18; scam-coins.ts), and coins-made.ts
  * leaves it out of the "See N coins" count by the same rule, so the button and the list agree.
  *
@@ -31,7 +39,7 @@ import { notAdult } from './adult-posts.ts';
 import type { Db, Row } from './queries.ts';
 import { withCardVideos } from './card-video.ts';
 import { withPictureFiles } from './post-pics.ts';
-import { withCardMedia } from './card-media.ts';
+import { listedMedia, withCardMedia } from './card-media.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { scamAmong } from './scam-coins.ts';
 import { translationsOf, withTranslations } from './translations.ts';
@@ -41,49 +49,64 @@ export const MEMBERS_MAX = 60;
 
 /**
  * The page's listed posts in its order, each with its feed card when a feed holds it (For You
- * first, the frame before the infinite scroll's copy). One statement; `$2` is the bound.
+ * first, the frame before the infinite scroll's copy), and its listed picture's link and stored
+ * media for the post that has no card. One statement.
+ *
+ * ★ THE PAGE IS READ ONCE, NOT ONCE A POST (`page`, kept apart for the statement's length). The
+ * page's own facts (how many posts it lists, its coin link, when it was found) used to be worked
+ * out beside every listed post, and each time the database unpacked the whole stored page to do
+ * it: a page of 1,455 posts was unpacked some 4,400 times, and the biggest narrative took 5 to 12
+ * seconds to answer where one of 127 posts took 0.14 (measured 2026-11-23). Read once and handed to
+ * each row, the same narrative answers in a fraction of a second, with the same rows.
+ *
+ * `only`: for chosen posts of the page alone (`$2`, their ids), and the bound moves to `$3`.
+ * `scroll`: the infinite scroll's table is there (0075); without it a card comes from the frame only.
  */
-export const STORY_MEMBERS_SQL = `
+function membersSql(only: boolean, scroll: boolean): string {
+  return `
+with page as materialized (
+  select coalesce(v.payload -> 'evidence', '[]'::jsonb) as evidence,
+         v.payload -> 'coins' as coins,
+         v.payload -> 'foundAt' as found_at
+    from public.story_view v
+   where v.story_id = $1
+)
 select e.value ->> 'evidenceId' as item_id,
        (e.value -> 'postedAt' ->> 'at')::double precision as posted_at,
+       e.value ->> 'thumbUrl' as thumb_url,
+       (select i.media from public.item i where i.item_id = e.value ->> 'evidenceId') as media,
        coalesce(
          (select r.payload from public.rising_row r where r.item_id = e.value ->> 'evidenceId' order by (r.feed_id = 'fyp') desc limit 1),
-         (select f.payload from public.feed_post f where f.item_id = e.value ->> 'evidenceId' and f.payload is not null order by (f.feed_id = 'fyp') desc limit 1)
+         ${scroll ? "(select f.payload from public.feed_post f where f.item_id = e.value ->> 'evidenceId' and f.payload is not null order by (f.feed_id = 'fyp') desc limit 1)" : 'null::jsonb'}
        ) as post,
        (select jsonb_build_object('url', to_jsonb(a) ->> 'picture_url', 'copy', to_jsonb(a) ->> 'picture_copy')
           from public.item i join public.author a on a.author_key = i.author_key
          where i.item_id = e.value ->> 'evidenceId') as face,
-       jsonb_array_length(coalesce(v.payload -> 'evidence', '[]'::jsonb)) as listed,
-       v.payload -> 'coins' as coins,
-       v.payload -> 'foundAt' as found_at
-  from public.story_view v
-  cross join lateral jsonb_array_elements(coalesce(v.payload -> 'evidence', '[]'::jsonb)) with ordinality as e(value, ord)
- where v.story_id = $1
-   and ${notAdult("e.value ->> 'evidenceId'")}
+       jsonb_array_length(p.evidence) as listed,
+       p.coins,
+       p.found_at
+  from page p
+  cross join lateral jsonb_array_elements(p.evidence) with ordinality as e(value, ord)
+ where ${only ? "(e.value ->> 'evidenceId') = any($2::text[]) and " : ''}${notAdult("e.value ->> 'evidenceId'")}
  order by e.ord
- limit $2`;
+ limit ${only ? '$3' : '$2'}`;
+}
+
+/** The page's first posts; `$2` is the bound. */
+export const STORY_MEMBERS_SQL = membersSql(false, true);
 
 /** The same, on a database from before the infinite scroll's table (0075): the frame only. */
-export const STORY_MEMBERS_FRAME_SQL = STORY_MEMBERS_SQL.replace(
-  /\n\s+\(select f\.payload[^\n]+\n/,
-  '\n         null::jsonb\n',
-);
+export const STORY_MEMBERS_FRAME_SQL = membersSql(false, false);
 
 /**
  * The same, for chosen posts of the page only (`$2`, at most MEMBERS_MAX ids): the next page of a
  * long narrative's posts as the phone scrolls to them. A post the page does not list is not
  * answered, so an id cannot fetch a card from outside the narrative.
  */
-export const STORY_MEMBERS_OF_SQL = STORY_MEMBERS_SQL.replace(
-  'where v.story_id = $1\n',
-  "where v.story_id = $1 and (e.value ->> 'evidenceId') = any($2::text[])\n",
-).replace('limit $2', 'limit $3');
+export const STORY_MEMBERS_OF_SQL = membersSql(true, true);
 
 /** Its copy for a database from before the infinite scroll's table. */
-export const STORY_MEMBERS_OF_FRAME_SQL = STORY_MEMBERS_FRAME_SQL.replace(
-  'where v.story_id = $1\n',
-  "where v.story_id = $1 and (e.value ->> 'evidenceId') = any($2::text[])\n",
-).replace('limit $2', 'limit $3');
+export const STORY_MEMBERS_OF_FRAME_SQL = membersSql(true, false);
 
 /** Whether the story has a page at all: a story with no listed posts is still a story. */
 export const STORY_EXISTS_SQL = `select payload -> 'coins' as coins, payload -> 'foundAt' as found_at from public.story_view where story_id = $1`;
@@ -186,6 +209,8 @@ async function membersOut(db: Db, rows: readonly Row[]) {
       /* Its English when it was written in another language, card or not (the owner, 2026-10-25):
          the page lists it in English as For You does. Absent when there is none, as on a card. */
       ...(english.has(itemId) ? { translation: english.get(itemId) } : {}),
+      /* With no card, what a card would say of its media (card-media.ts); a card says its own. */
+      ...(post === null && str(r['thumb_url']) !== null ? listedMedia(r['media'], r['thumb_url']) : {}),
       post,
       /* Only what a feed projected; a post never on a feed has none, never a zero. */
       views: readingsOf(post),

@@ -21,8 +21,29 @@
 
 import type { LaunchRecord, OutcomeRecord } from '../../adapters/storage/supabase/src/launch-archive.ts';
 
-/** A launch "ran": graduated, or reached this cap within 24 hours. */
+/** A launch "ran": its 24-hour or 7-day record reached this cap… */
 export const WINNER_CAP_USD = 100_000;
+/** …with at least this many buys in that record: a peak a handful of trades made is a price, not a run
+    (the owner's scam pattern, 2026-11-09: high price, little money moving). */
+export const WINNER_MIN_BUYS = 500;
+/**
+ * ★ THE LAUNCHPADS WHOSE CAPS WE CAN READ (2026-11-23). On 17–18 Nov, Meteora launchpad launches carried
+ * no name in 100% of cases, a median 24-hour "peak" of $21.8M, and moved to a pool within two minutes:
+ * 2,700 "wins" in two days against about 450 on pump.fun, and every wallet in them a perfect "smart"
+ * wallet (3,593 of 5,402 at 100%). Their caps are not market caps we can stand behind, so a launch
+ * elsewhere is "cannot tell" — left out of every win count — never a loss and never a win.
+ */
+export const WINNER_POOLS: readonly string[] = ['pump'];
+/**
+ * A launch whose launch block bought this share of the supply or more is BUNDLED: its early wallets are the
+ * launcher's own (2026-11-23: with the Meteora launches out, the top of the list was seven wallets with the
+ * same 45-of-48 record, early to launches with 87–88% of the supply bought in the launch block, a fresh
+ * creator each time and the same few names, "GTA 6 Coin" again and again). Being early to your own launch
+ * is not skill, so a bundled launch teaches the smart list nothing; the team links still see it.
+ */
+export const BUNDLED_BLOCK_SHARE = 0.5;
+/** The smart list is learned on launches older than this and scored on the launches inside it, never on its own. */
+export const SMART_TEST_MS = 7 * 86_400_000;
 /** A launch "rugged within an hour": its 1-hour record has a crash (cap to 20% of a peak at least twice the opening). */
 export const EARLY_MS = 10_000;
 export const MIN_GROUP = 30;
@@ -31,10 +52,15 @@ export const SMART_MIN_WINS = 2;
 export const SMART_LIFT = 3;
 /** A wallet early to more launches than this in the window is a bot or an exchange: never smart, never a team link. */
 export const BOT_MAX_LAUNCHES = 60;
-/** Early wallets per launch used for team links (pairs among them). */
-const TEAM_WALLETS = 5;
 
 export interface Outcomes { readonly h1?: OutcomeRecord; readonly h24?: OutcomeRecord; readonly d7?: OutcomeRecord }
+
+/** The launch block's buyers: the first `blockWindowMs` (Policy.launchSignals), the creator left out, each once with its first buy's SOL and ms. */
+export function bundleOf(l: LaunchRecord, blockWindowMs: number): { w: string; sol: number | null; ms: number }[] {
+  const out: { w: string; sol: number | null; ms: number }[] = [];
+  for (const b of l.minuteBuys ?? []) if (b.ms <= blockWindowMs && b.w !== l.creator && !out.some((x) => x.w === b.w)) out.push({ w: b.w, sol: b.sol, ms: b.ms });
+  return out;
+}
 
 /** The wallets that bought within `EARLY_MS` of the launch, the creator left out, in order, distinct. */
 export function earlyWallets(l: LaunchRecord): string[] {
@@ -45,8 +71,18 @@ export function earlyWallets(l: LaunchRecord): string[] {
   return out;
 }
 
-export const ran = (o: Outcomes, graduated: boolean): boolean =>
-  graduated || (o.h24?.peakCapUsd ?? 0) >= WINNER_CAP_USD || (o.d7?.peakCapUsd ?? 0) >= WINNER_CAP_USD || o.h1?.graduatedAt != null || o.h24?.graduatedAt != null;
+/**
+ * Did a launch run: null when its launchpad's caps are not read (`WINNER_POOLS`). Graduating is not
+ * running: on 16–18 Nov a third of graduations came within a minute of the launch (instant migrations),
+ * and a pump.fun graduation is about $69k, under the line. A record not fully watched still counts when
+ * it shows the run (a run seen is a run); one that does not is a no only when complete.
+ */
+export const ran = (o: Outcomes, pool: string | null): boolean | null => {
+  if (pool === null || !WINNER_POOLS.includes(pool)) return null;
+  const hit = (r: OutcomeRecord | undefined): boolean => r !== undefined && (r.peakCapUsd ?? 0) >= WINNER_CAP_USD && r.buys >= WINNER_MIN_BUYS;
+  if (hit(o.h24) || hit(o.d7)) return true;
+  return o.h24?.complete === true || o.d7?.complete === true ? false : null;
+};
 export const ruggedInHour = (o: Outcomes): boolean | null => (o.h1 === undefined || !o.h1.complete ? null : o.h1.crashAt !== null);
 
 export interface Rate { readonly n: number; readonly hits: number; readonly pct: number | null }
@@ -57,11 +93,13 @@ export const rate = (hits: number, n: number): Rate => ({ n, hits, pct: n < MIN_
 export interface WalletTally { launches: number; wins: number }
 export interface SmartWallet { readonly wallet: string; readonly launches: number; readonly wins: number; readonly lift: number }
 
-export function tallyWallets(launches: Iterable<{ readonly early: readonly string[]; readonly won: boolean }>): { readonly tally: Map<string, WalletTally>; readonly n: number; readonly wins: number } {
+export function tallyWallets(launches: Iterable<{ readonly early: readonly string[]; readonly won: boolean | null }>): { readonly tally: Map<string, WalletTally>; readonly n: number; readonly wins: number } {
   const tally = new Map<string, WalletTally>();
   let n = 0;
   let wins = 0;
   for (const l of launches) {
+    /* "Cannot tell" launches teach nothing: counted neither as a launch nor a win. */
+    if (l.won === null) continue;
     n += 1;
     if (l.won) wins += 1;
     for (const w of l.early) {
@@ -88,8 +126,76 @@ export function smartWallets(t: ReturnType<typeof tallyWallets>): SmartWallet[] 
 
 /* ── teams ───────────────────────────────────────────────────────── */
 
-export interface TeamLaunch { readonly address: string; readonly creator: string | null; readonly funder: string | null; readonly early: readonly string[]; readonly won: boolean; readonly rug: boolean | null; readonly peakAt: number | null; readonly launchedAt: number }
-export interface Team { readonly id: string; readonly launches: readonly string[]; readonly wins: number; readonly rugs: number; readonly rugKnown: number; readonly via: readonly ('creator' | 'funder' | 'wallets')[] }
+/**
+ * ★ WHO LAUNCHED IT: TEAMS FROM STRONG LINKS ONLY, EACH WITH A PROFILE (2026-11-23). The first version
+ * joined two launches on any two shared early wallets and any shared funder, and let the links chain:
+ * one "team" held 456,937 of 960,105 launches. On 17–20 Nov, 29 wallets were in the launch block of more
+ * than 1,000 launches and 461 in more than 100 — snipers, not crews — and any two of them chained
+ * unrelated launchers together. So a link must be one of:
+ *
+ *   creator  the same creator wallet (one wallet made 2,055 launches in four days: a launch farm is a team)
+ *   funder   the same funder of the creator, when that funder funded at most `TEAM_FUNDER_MAX_CREATORS`
+ *            creators in the window (an exchange's hot wallet funds thousands)
+ *   crew     `TEAM_CREW_MIN_SHARED` or more of the same launch-block buyers (the first 400 ms, the creator
+ *            left out), counting only wallets in at most `TEAM_CREW_WALLET_MAX` launch blocks in the window.
+ *            On four days, 3 shared crew wallets kept the biggest team at one creator's 2,055 launches,
+ *            where 2 shared made a 14,009-launch chain.
+ *
+ * Each team carries a profile of how it launches — the facts the owner asked for: bundle size and the
+ * share of supply its launch block took, the dev buy, how many milliseconds after the launch its bundle
+ * buys, whether its bundle wallets buy the same amount (a script), the hours it launches, the names it
+ * uses, how soon the dev and the bundle sell, its runs and rugs, and the crew wallets it keeps reusing.
+ */
+export const TEAM_FUNDER_MAX_CREATORS = 10;
+export const TEAM_CREW_MIN_SHARED = 3;
+export const TEAM_CREW_WALLET_MAX = 60;
+/** Profiles list this many of a team's most reused crew wallets, hours and names. */
+const PROFILE_TOP = 5;
+
+export interface TeamLaunch {
+  readonly address: string;
+  readonly creator: string | null;
+  readonly funder: string | null;
+  /** Launch-block buyers (first 400 ms, creator left out), distinct, with each one's SOL and ms after the launch. */
+  readonly bundle: readonly { readonly w: string; readonly sol: number | null; readonly ms: number }[];
+  readonly blockShare: number | null;
+  readonly devBuySol: number | null;
+  readonly symbol: string | null;
+  /** null: cannot tell (launchpad caps not read, or the run not known yet). */
+  readonly won: boolean | null;
+  readonly rug: boolean | null;
+  readonly launchedAt: number;
+  readonly devSellMs: number | null;
+  readonly bundleSellMs: number | null;
+}
+
+export interface TeamProfile {
+  readonly bundleWallets: number | null;
+  readonly blockShare: number | null;
+  readonly devBuySol: number | null;
+  readonly bundleBuyMs: number | null;
+  /** Median share of a launch's bundle buys at the most common SOL amount: near 1 is a script. */
+  readonly sameAmountShare: number | null;
+  readonly devSellMin: number | null;
+  readonly bundleSellMin: number | null;
+  readonly hoursUtc: readonly number[];
+  readonly names: readonly string[];
+  readonly crew: readonly string[];
+}
+
+export interface Team {
+  readonly id: string;
+  readonly launches: readonly string[];
+  readonly creators: number;
+  readonly firstAt: number;
+  readonly lastAt: number;
+  readonly wins: number;
+  readonly winKnown: number;
+  readonly rugs: number;
+  readonly rugKnown: number;
+  readonly via: readonly ('creator' | 'funder' | 'crew')[];
+  readonly profile: TeamProfile;
+}
 
 class Union {
   private readonly parent: number[] = [];
@@ -98,53 +204,128 @@ class Union {
   join(a: number, b: number): void { const ra = this.find(a); const rb = this.find(b); if (ra !== rb) this.parent[rb] = ra; }
 }
 
+const med = (xs: readonly (number | null)[]): number | null => {
+  const v = xs.filter((x): x is number => x !== null && Number.isFinite(x)).sort((a, b) => a - b);
+  if (v.length === 0) return null;
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 === 1 ? v[m]! : (v[m - 1]! + v[m]!) / 2;
+};
+const top = <T>(xs: readonly T[], n: number): T[] => {
+  const c = new Map<T, number>();
+  for (const x of xs) c.set(x, (c.get(x) ?? 0) + 1);
+  return [...c].sort((a, b) => b[1] - a[1]).slice(0, n).map(([x]) => x);
+};
+/** The share of a bundle's buys at its most common SOL amount (to 4 decimals); null with fewer than two buys. */
+export function sameAmountShare(sols: readonly (number | null)[]): number | null {
+  const v = sols.filter((x): x is number => x !== null && x > 0);
+  if (v.length < 2) return null;
+  const c = new Map<string, number>();
+  for (const x of v) { const k = x.toFixed(4); c.set(k, (c.get(k) ?? 0) + 1); }
+  return Math.max(...c.values()) / v.length;
+}
+
+export function profileOf(ls: readonly TeamLaunch[], crewOk: (w: string) => boolean): TeamProfile {
+  const r2 = (x: number | null, d = 2): number | null => (x === null ? null : Math.round(x * 10 ** d) / 10 ** d);
+  return {
+    bundleWallets: med(ls.map((l) => l.bundle.length)),
+    blockShare: r2(med(ls.map((l) => l.blockShare)), 3),
+    devBuySol: r2(med(ls.map((l) => l.devBuySol)), 4),
+    bundleBuyMs: med(ls.map((l) => med(l.bundle.map((b) => b.ms)))),
+    sameAmountShare: r2(med(ls.map((l) => sameAmountShare(l.bundle.map((b) => b.sol))))),
+    devSellMin: r2(med(ls.map((l) => (l.devSellMs === null ? null : l.devSellMs / 60_000))), 1),
+    bundleSellMin: r2(med(ls.map((l) => (l.bundleSellMs === null ? null : l.bundleSellMs / 60_000))), 1),
+    hoursUtc: top(ls.map((l) => new Date(l.launchedAt).getUTCHours()), PROFILE_TOP),
+    names: top(ls.flatMap((l) => (l.symbol === null || l.symbol.trim() === '' ? [] : [l.symbol.trim()])), PROFILE_TOP),
+    crew: top(ls.flatMap((l) => l.bundle.map((b) => b.w).filter(crewOk)), PROFILE_TOP),
+  };
+}
+
 /**
- * Launches joined into teams: the same creator, the same creator funder, or two of the same early wallets
- * (bots left out). Only teams of two or more launches are returned, biggest first.
+ * Launches joined into teams by the strong links above; bots (`bots`: early to more than
+ * BOT_MAX_LAUNCHES launches) never link. Only teams of two or more launches, biggest first.
  */
 export function buildTeams(launches: readonly TeamLaunch[], bots: ReadonlySet<string>): Team[] {
   const u = new Union();
   const idx = launches.map(() => u.add());
-  const via = new Map<number, Set<'creator' | 'funder' | 'wallets'>>();
-  const seen = new Map<string, number>();
-  const link = (key: string, i: number, kind: 'creator' | 'funder' | 'wallets') => {
-    const j = seen.get(key);
-    if (j === undefined) { seen.set(key, i); return; }
-    u.join(j, i);
+  const via = new Map<number, Set<'creator' | 'funder' | 'crew'>>();
+  const mark = (i: number, kind: 'creator' | 'funder' | 'crew') => {
     const r = u.find(i);
     const s = via.get(r) ?? new Set();
     s.add(kind);
     via.set(r, s);
   };
+  const join = (i: number, j: number, kind: 'creator' | 'funder' | 'crew') => { u.join(i, j); mark(i, kind); };
+
+  /* funders of few creators only */
+  const funderCreators = new Map<string, Set<string>>();
+  for (const l of launches) if (l.funder !== null && l.creator !== null) { const s = funderCreators.get(l.funder) ?? new Set(); s.add(l.creator); funderCreators.set(l.funder, s); }
+  /* crew wallets: in few launch blocks, not bots */
+  const blocks = new Map<string, number>();
+  for (const l of launches) for (const b of l.bundle) blocks.set(b.w, (blocks.get(b.w) ?? 0) + 1);
+  const crewOk = (w: string): boolean => !bots.has(w) && (blocks.get(w) ?? 0) <= TEAM_CREW_WALLET_MAX && (blocks.get(w) ?? 0) >= 2;
+
+  const firstOf = new Map<string, number>();
+  const linkKey = (key: string, i: number, kind: 'creator' | 'funder') => { const j = firstOf.get(key); if (j === undefined) firstOf.set(key, i); else join(j, i, kind); };
+  const byWallet = new Map<string, number[]>();
   launches.forEach((l, i) => {
-    if (l.creator !== null) link(`c:${l.creator}`, idx[i]!, 'creator');
-    if (l.funder !== null && !bots.has(l.funder)) link(`f:${l.funder}`, idx[i]!, 'funder');
-    const w = l.early.filter((x) => !bots.has(x)).slice(0, TEAM_WALLETS).sort();
-    for (let a = 0; a < w.length; a += 1) for (let b = a + 1; b < w.length; b += 1) link(`w:${w[a]}|${w[b]}`, idx[i]!, 'wallets');
+    if (l.creator !== null) linkKey(`c:${l.creator}`, i, 'creator');
+    if (l.funder !== null && !bots.has(l.funder) && (funderCreators.get(l.funder)?.size ?? 0) <= TEAM_FUNDER_MAX_CREATORS) linkKey(`f:${l.funder}`, i, 'funder');
+    for (const b of l.bundle) if (crewOk(b.w)) { const xs = byWallet.get(b.w) ?? []; xs.push(i); byWallet.set(b.w, xs); }
   });
+  launches.forEach((l, i) => {
+    const shared = new Map<number, number>();
+    for (const b of l.bundle) for (const j of byWallet.get(b.w) ?? []) if (j > i) shared.set(j, (shared.get(j) ?? 0) + 1);
+    for (const [j, n] of shared) if (n >= TEAM_CREW_MIN_SHARED) join(i, j, 'crew');
+  });
+
   const groups = new Map<number, number[]>();
   launches.forEach((_, i) => { const r = u.find(idx[i]!); const g = groups.get(r); if (g === undefined) groups.set(r, [i]); else g.push(i); });
-  const kinds = new Map<number, Set<'creator' | 'funder' | 'wallets'>>();
+  const kinds = new Map<number, Set<'creator' | 'funder' | 'crew'>>();
   for (const [r, s] of via) { const root = u.find(r); const k = kinds.get(root) ?? new Set(); for (const x of s) k.add(x); kinds.set(root, k); }
   const teams: Team[] = [];
   for (const [r, members] of groups) {
     if (members.length < 2) continue;
-    const ls = members.map((i) => launches[i]!);
+    const ls = members.map((i) => launches[i]!).sort((a, b) => a.launchedAt - b.launchedAt);
     teams.push({
-      id: ls.map((l) => l.address).sort()[0]!,
+      id: ls[0]!.address,
       launches: ls.map((l) => l.address),
-      wins: ls.filter((l) => l.won).length,
+      creators: new Set(ls.flatMap((l) => (l.creator === null ? [] : [l.creator]))).size,
+      firstAt: ls[0]!.launchedAt,
+      lastAt: ls[ls.length - 1]!.launchedAt,
+      wins: ls.filter((l) => l.won === true).length,
+      winKnown: ls.filter((l) => l.won !== null).length,
       rugs: ls.filter((l) => l.rug === true).length,
       rugKnown: ls.filter((l) => l.rug !== null).length,
       via: [...(kinds.get(r) ?? [])].sort(),
+      profile: profileOf(ls, crewOk),
     });
   }
   return teams.sort((a, b) => b.launches.length - a.launches.length);
 }
 
+/**
+ * For each launch in a team, what its team did BEFORE it: launches whose rug is known and how many
+ * rugged, and runs. Only earlier launches — the first version counted the team's later launches too,
+ * so "this team rugs" was partly read off the very launch it was about.
+ */
+export function teamHistory(teams: readonly Team[], byAddress: ReadonlyMap<string, TeamLaunch>): Map<string, { readonly rugKnown: number; readonly rugs: number; readonly winKnown: number; readonly wins: number }> {
+  const out = new Map<string, { rugKnown: number; rugs: number; winKnown: number; wins: number }>();
+  for (const t of teams) {
+    let rugKnown = 0, rugs = 0, winKnown = 0, wins = 0;
+    for (const a of t.launches) {
+      out.set(a, { rugKnown, rugs, winKnown, wins });
+      const l = byAddress.get(a);
+      if (l === undefined) continue;
+      if (l.rug !== null) { rugKnown += 1; if (l.rug) rugs += 1; }
+      if (l.won !== null) { winKnown += 1; if (l.won) wins += 1; }
+    }
+  }
+  return out;
+}
+
 /* ── rug within an hour, and what it says ────────────────────────── */
 
-export interface RugFacts { readonly devSoldEarly: boolean | null; readonly blockShare: number | null; readonly devBuySol: number | null; readonly buyers: number; readonly smart: number; readonly teamRugShare: number | null }
+export interface RugFacts { readonly devSoldEarly: boolean | null; readonly blockShare: number | null; readonly devBuySol: number | null; readonly buyers: number; /** null: the launch is in the smart list's own learning weeks, so not tested. */ readonly smart: number | null; readonly teamRugShare: number | null }
 
 /** The groups the owner reads: each fact's launches and how many rugged within the hour. */
 export function rugTable(rows: readonly { readonly f: RugFacts; readonly rug: boolean }[]): Record<string, Rate> {
@@ -155,8 +336,8 @@ export function rugTable(rows: readonly { readonly f: RugFacts; readonly rug: bo
     'launch block 30%+ of supply': (f) => (f.blockShare ?? 0) >= 0.3,
     'dev buy 10+ SOL': (f) => (f.devBuySol ?? 0) >= 10,
     '15+ first-second buyers': (f) => f.buyers >= 15,
-    'a smart wallet early': (f) => f.smart > 0,
-    'team rugged 70%+ before': (f) => f.teamRugShare !== null && f.teamRugShare >= 0.7,
+    'a smart wallet early (last week, list learned before it)': (f) => f.smart !== null && f.smart > 0,
+    'team rugged 70%+ of its earlier launches (3+ known)': (f) => f.teamRugShare !== null && f.teamRugShare >= 0.7,
   };
   const out: Record<string, Rate> = {};
   for (const [name, test] of Object.entries(groups)) {
@@ -237,4 +418,18 @@ export function copyTestPicks(cases: readonly PickCase[]): { readonly asPicked: 
 /** The rug rule used by the copy-tests: the dev sold in the first minute, or a team that rugged 70%+ of 3+ launches. */
 export function rugRisk(f: RugFacts, teamLaunchesKnown: number): boolean {
   return f.devSoldEarly === true || (f.teamRugShare !== null && f.teamRugShare >= 0.7 && teamLaunchesKnown >= 3);
+}
+
+/**
+ * The smart list, scored where it was not learned: of the test window's launches whose run is known,
+ * the win rate of those with a smart wallet early against all of them. A list that is only noise
+ * scores about 1x; the owner reads the lift with the number of launches it rests on.
+ */
+export function smartHoldout(launches: readonly { readonly early: readonly string[]; readonly won: boolean | null }[], smart: ReadonlySet<string>): { readonly all: Rate; readonly withSmart: Rate; readonly lift: number | null } {
+  const known = launches.filter((l) => l.won !== null);
+  const flagged = known.filter((l) => l.early.some((w) => smart.has(w)));
+  const all = rate(known.filter((l) => l.won === true).length, known.length);
+  const withSmart = rate(flagged.filter((l) => l.won === true).length, flagged.length);
+  const lift = all.pct === null || withSmart.pct === null || all.pct === 0 ? null : Math.round((withSmart.pct / all.pct) * 10) / 10;
+  return { all, withSmart, lift };
 }

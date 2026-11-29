@@ -429,6 +429,31 @@ export class PgNarrativeRepo {
     return new Map(rows.map((r) => [r.item_id, Float32Array.from(JSON.parse(r.v) as number[])] as const));
   }
 
+  /**
+   * Each post's picture address in `space`: the one whose vector `vectors(…, 'picture')` reads (the same
+   * first-by-address row), so the same-character question shows the model the picture that was compared.
+   */
+  async pictureUris(itemIds: readonly string[], space: string): Promise<ReadonlyMap<string, string>> {
+    if (itemIds.length === 0) return new Map();
+    const rows = await orEmpty(() => this.#db.query<{ item_id: string; uri: string }>(
+      `select distinct on (subject_id) subject_id as item_id, uri from internal.image_embedding
+        where subject_kind = 'item' and subject_id = any($1::text[]) and space = $2 order by subject_id, uri`,
+      [[...itemIds], space],
+    ), []);
+    return new Map(rows.map((r) => [r.item_id, r.uri] as const));
+  }
+
+  /** Each coin's own picture address in `space` (the coin's embedded logo), for the same-character question's coin check. */
+  async coinPictureUris(addresses: readonly string[], space: string): Promise<ReadonlyMap<string, string>> {
+    if (addresses.length === 0) return new Map();
+    const rows = await orEmpty(() => this.#db.query<{ address: string; uri: string }>(
+      `select distinct on (subject_id) substr(subject_id, length('solana:') + 1) as address, uri from internal.image_embedding
+        where subject_kind = 'asset' and subject_id = any($1::text[]) and space = $2 order by subject_id, uri`,
+      [addresses.map((a) => `solana:${a}`), space],
+    ), []);
+    return new Map(rows.map((r) => [r.address, r.uri] as const));
+  }
+
   /** Each post's view counts read since `sinceMs`, oldest first, and its newest count of all. */
   async reach(itemIds: readonly string[], sinceMs: number): Promise<{ readonly points: ReadonlyMap<string, readonly { atMs: number; reach: number }[]>; readonly latest: ReadonlyMap<string, number> }> {
     if (itemIds.length === 0) return { points: new Map(), latest: new Map() };

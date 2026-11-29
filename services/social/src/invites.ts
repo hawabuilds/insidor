@@ -3,7 +3,7 @@
  * (people.member_access, invite_code, invite_redemption, waitlist; 0120).
  *
  *   GET  /access                       am I in? and if not, my place on the waitlist (signed in)
- *   GET  /invites/code/:code           open to anyone: valid, used up or unknown, and who it is from
+ *   GET  /invites/code/:code           open to anyone: valid, used up, closed or unknown, and who it is from
  *                                      (the inviter's handle and picture, or the partner's name)
  *   POST /invites/redeem { code }      bring a code: in, or why not (signed in)
  *   GET  /invites/mine                 my codes, and who joined with them (members)
@@ -26,6 +26,9 @@
  *
  * Its own file, apart from routes.ts, because access is a gate in front of the social layer, not
  * part of it: none of this is about follows, comments or rep.
+ *
+ * ★ A CLOSED CODE IS KEPT, NOT DELETED (0188). The owner turns a code off with `closed_at`; it
+ * then lets no one new in and reads `closed` here, while everyone who joined with it stays in.
  *
  * What breaks if changed carelessly: `codeOf`. Codes are stored upper-case without spaces or
  * dashes; a lookup that skipped the same cleaning would call a typed "superteamuk" unknown.
@@ -165,8 +168,8 @@ async function route(method: string, head: string | undefined, sub: string | und
     if (method !== 'GET') return bad('method not allowed', 405);
     const code = codeOf(arg);
     if (code === null) return json(200, { code: null, state: 'unknown', from: null });
-    const [c] = await db.query<{ kind: string; uses: number; maxUses: number; label: string | null } & Face>(
-      `select c.kind, c.uses, c.max_uses as "maxUses", c.partner_label as label,
+    const [c] = await db.query<{ kind: string; uses: number; maxUses: number; closed: boolean; label: string | null } & Face>(
+      `select c.kind, c.uses, c.max_uses as "maxUses", c.closed_at is not null as closed, c.partner_label as label,
               p.user_id as "userId", p.handle, p.name, p.picture_url as "pictureUrl"
          from people.invite_code c left join people.profile p on p.user_id = c.owner_id
         where c.code = $1`,
@@ -174,7 +177,7 @@ async function route(method: string, head: string | undefined, sub: string | und
     );
     if (c === undefined) return json(200, { code, state: 'unknown', from: null });
     const from = c.kind === 'partner' ? { kind: 'partner', label: c.label } : { kind: 'member', userId: c.userId, handle: c.handle, name: c.name, pictureUrl: c.pictureUrl };
-    return json(200, { code, state: c.uses >= c.maxUses ? 'used_up' : 'valid', from });
+    return json(200, { code, state: c.closed ? 'closed' : c.uses >= c.maxUses ? 'used_up' : 'valid', from });
   }
 
   if (me === null) return bad('Sign in first.', 401);
@@ -201,6 +204,7 @@ async function route(method: string, head: string | undefined, sub: string | und
     const result = r?.result ?? 'unknown';
     if (result === 'joined' || result === 'member') return json(200, { access: true, result });
     if (result === 'used_up') return bad('That code has been used. Ask for another, or join the waitlist.', 409, { state: 'used_up' });
+    if (result === 'closed') return bad('That code is no longer open. Ask for another, or join the waitlist.', 409, { state: 'closed' });
     return bad("That isn't a code we know. Check it and try again.", 404, { state: 'unknown' });
   }
 
@@ -302,8 +306,9 @@ async function statsOf(deps: InviteDeps) {
       limit $1`,
     [P.topInviters],
   );
-  const partners = await db.query<{ code: string; label: string; uses: number; maxUses: number; createdAt: number }>(
-    `select code, partner_label as label, uses, max_uses as "maxUses", (extract(epoch from created_at) * 1000)::float8 as "createdAt"
+  const partners = await db.query<{ code: string; label: string; uses: number; maxUses: number; createdAt: number; closed: boolean }>(
+    `select code, partner_label as label, uses, max_uses as "maxUses", (extract(epoch from created_at) * 1000)::float8 as "createdAt",
+            closed_at is not null as closed
        from people.invite_code where kind = 'partner' order by created_at desc`,
   );
   return {

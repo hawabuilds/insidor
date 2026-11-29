@@ -32,7 +32,7 @@ import { CoinLists, PortfolioBlock, ProfileHead, ShareGlyph, StatsStrip, sharePr
 import type { ProfileRange } from './profile-words.ts';
 import styles from './profile.module.css';
 
-export function OwnProfile({ who, card, reloadCard, address, data, total, asOf, rowsAsOf = null, points, range, onRange, over, below = null, back = false, now, signInName, onDeposit = null, editOpen, onEditOpen }: {
+export function OwnProfile({ who, card, reloadCard, address, data, total, asOf, rowsAsOf = null, points, range, onRange, leading = null, over, below = null, back = false, now, signInName, onDeposit = null, editOpen, onEditOpen }: {
   /** What the sign-in knows, drawn until the card is read. */
   who: Who;
   card: ProfileCard | null;
@@ -48,6 +48,8 @@ export function OwnProfile({ who, card, reloadCard, address, data, total, asOf, 
   points: readonly BalancePoint[] | null;
   range: ProfileRange;
   onRange: (r: ProfileRange) => void;
+  /** At the banner's top left: the Wallet | Pot switch when the pot is open to you. */
+  leading?: ReactNode;
   /** The settings button (and anything else) over the banner, after Share. */
   over: ReactNode;
   /** Drawn under the portfolio: the wallet switcher and the linked-wallet notice. */
@@ -91,6 +93,7 @@ export function OwnProfile({ who, card, reloadCard, address, data, total, asOf, 
       <ProfileHead
         who={shown}
         back={back}
+        leading={leading}
         countsFor={card === null ? null : key}
         over={
           <>

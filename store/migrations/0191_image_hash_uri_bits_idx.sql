@@ -1,0 +1,24 @@
+-- 0191_image_hash_uri_bits_idx.sql
+--
+-- THE PICTURE SEARCH'S LOGO HASHES, READ FROM THE INDEX ALONE (2026-11-24; a user, through the owner:
+-- For You's Trending and the Narratives tab's Trending and Most viewed Today and Week all empty).
+--
+-- The full frame's picture search digests three days of coin logos by mint hour (store
+-- image-hash.ts `#logosBetween`): ~113,000 coins, each joined to its hash in internal.image_hash by
+-- uri. The hash's `bits` and `version` were only in the table, so every coin cost a random table
+-- page. On a database reading at its ceiling that statement passed the frame's ten-minute limit
+-- (seen at 8+ minutes and still running), every full frame from 04:04 UTC failed, and the lists
+-- built from fresh frames emptied. With `bits` and `version` carried here the join is an index-only
+-- scan; measured the same morning, the whole digest took 111 s.
+--
+-- Same rows: the partial predicate is the statement's own `bits is not null`, and an index changes
+-- how rows are found, never which.
+--
+-- HOW IT IS APPLIED: as 0166 and 0190, built first by hand with CREATE INDEX CONCURRENTLY (the
+-- migrator runs each file in a transaction, where CONCURRENTLY cannot run, and a plain build would
+-- hold the hash writes). This file then finds it built and does nothing.
+--
+-- What breaks if changed carelessly: the INCLUDE list must hold every image_hash column the
+-- digest and the logo read use (bits, version; uri is the key), or each coin goes back to the table.
+
+create index if not exists image_hash_uri_bits_idx on internal.image_hash (uri) include (bits, version) where bits is not null;

@@ -89,6 +89,8 @@ export interface PromoPostFacts {
   readonly refersTo: readonly string[] | null;
   /** Its account's handle as last seen; null when none. */
   readonly handle: string | null;
+  /** For a reply, the first post of its thread as its source last told us (0197); null when not a reply or never told. */
+  readonly threadOf: string | null;
 }
 
 export interface ShortLinkCandidate {
@@ -211,21 +213,24 @@ export class PgFinderRepo {
   }
 
   /**
-   * For the held posts asked about: the posts their own links name (internal.post_reference, 0118)
-   * and their account's handle. A post we do not hold is absent; before 0118 every `refersTo` is
+   * For the held posts asked about: the posts their own links name (internal.post_reference, 0118),
+   * the thread a reply was posted in (internal.post_thread, 0197) and their account's handle. A post we do not hold is absent; before 0118 every `refersTo` is
    * null (never told), which is not "links nothing".
    */
   async promoFacts(itemIds: readonly string[]): Promise<ReadonlyMap<string, PromoPostFacts>> {
     if (itemIds.length === 0) return new Map();
     const refs = await this.#db.query<{ t: string | null }>(`select to_regclass('internal.post_reference')::text as t`);
     const kept = (refs[0]?.t ?? null) !== null;
-    const rows = await this.#db.query<{ item_id: string; refers_to: string[] | null; handle: string | null }>(
-      `select i.item_id, ${kept ? '(select r.refers_to from internal.post_reference r where r.item_id = i.item_id)' : 'null::text[]'} as refers_to, a.handle
+    const threads = await this.#db.query<{ t: string | null }>(`select to_regclass('internal.post_thread')::text as t`);
+    const threadKept = (threads[0]?.t ?? null) !== null;
+    const rows = await this.#db.query<{ item_id: string; refers_to: string[] | null; handle: string | null; thread_of: string | null }>(
+      `select i.item_id, ${kept ? '(select r.refers_to from internal.post_reference r where r.item_id = i.item_id)' : 'null::text[]'} as refers_to, a.handle,
+              ${threadKept ? '(select t.thread_of from internal.post_thread t where t.item_id = i.item_id)' : 'null::text'} as thread_of
          from public.item i left join public.author a on a.author_key = i.author_key
         where i.item_id = any($1::text[])`,
       [[...new Set(itemIds)]],
     );
-    return new Map(rows.map((r) => [r.item_id, { refersTo: r.refers_to, handle: r.handle === null ? null : r.handle.replace(/^@/, '') }] as const));
+    return new Map(rows.map((r) => [r.item_id, { refersTo: r.refers_to, handle: r.handle === null ? null : r.handle.replace(/^@/, ''), threadOf: r.thread_of }] as const));
   }
 
   /** When the first coin naming each post launched, for the posts asked about. */

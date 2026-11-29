@@ -49,7 +49,7 @@ import type { MediaRef } from '@insidor/contracts/vocabulary.ts';
 import type { Frame } from '@insidor/judge-anthropic';
 import { SAME_SUBJECT_SCHEMA, decodeSameSubject } from '@insidor/judge-anthropic/client.ts';
 import { NAME_INSTRUCTIONS, NAME_PROMPT_SHA, NAME_SYSTEM, decodeNames, namePosts, nameRequestBody } from '@insidor/judge-anthropic/name-guess.ts';
-import { COIN_POST_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
+import { COIN_POST_PROMPT, SAME_CHARACTER_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
 import { TRANSLATE_PROMPT_SHA, decodeTranslations, outcomeOf, translateRequestBody } from '@insidor/judge-anthropic/translate.ts';
 import { mergeSpend, metered, type PriceBook } from '@insidor/meter';
 import { BudgetRefused, VendorUnavailable } from '@insidor/vendor-kit';
@@ -64,6 +64,8 @@ const imagePart = (f: Frame) => ({ type: 'image', source: f.url !== undefined ? 
 export const OPEN_NAMES_ENDPOINT = 'names';
 export const OPEN_TRANSLATE_ENDPOINT = 'translate';
 export const OPEN_PAIR_ENDPOINT = 'same-subject';
+/** The same-character question's ledger endpoint (Policy.narrative.archive.character): its own line, apart from the borderline-pair question's. */
+export const OPEN_CHARACTER_ENDPOINT = 'same-character';
 export const OPEN_COIN_POST_ENDPOINT = 'coin-post-check';
 /** As index.ts: an open model may count a picture as more tokens than the policy's figure. */
 const MARGIN = 2;
@@ -347,6 +349,54 @@ export function openSameSubject(deps: OpenQuestionDeps): OpenSameSubject {
       const body = chatBodyFromMessages(messages, { model: deps.model.id, vision: true, providers: deps.providers, router: deps.router, schemaName: 'same_subject' });
       const call = await ask(deps, OPEN_PAIR_ENDPOINT, 'same-subject question', estimateUsd(), at, body);
       if (call.value.reply === null) throw call.value.refused ?? new Error('same-subject: no reply and no error');
+      return { value: decodeSameSubject(call.value.reply.reply).answer, spend: call.spend };
+    },
+  };
+}
+
+/* ── the same-character question ──────────────────────────────────────── */
+
+/**
+ * The same-character question (Policy.narrative.archive.character): the same-subject question's shape
+ * and rules — both pictures read before any money moves, null with no call when either is unreadable or
+ * the model reads none, a host error booked and THROWN — with its own words (prompts
+ * same-character.txt) and its own ledger endpoint. Real people never count as a character there.
+ */
+/**
+ * Its answer: each picture's character in a few words, then the word. The descriptions come first in the
+ * schema so the model writes them before it answers (measured 26 Nov on 100 replayed joins: precision
+ * 72% → 80% with them); only `answer` is read.
+ */
+export const SAME_CHARACTER_SCHEMA = {
+  type: 'object',
+  properties: { a: { type: 'string' }, b: { type: 'string' }, answer: { type: 'string', enum: ['yes', 'no', 'unsure'] } },
+  required: ['a', 'b', 'answer'],
+  additionalProperties: false,
+} as const;
+
+export function openSameCharacter(deps: OpenQuestionDeps, maxOutputTokens: number): OpenSameSubject {
+  const p = pricing(deps);
+  const estimateUsd = (): number => p.estimate(SAME_CHARACTER_PROMPT.text.length, 2, maxOutputTokens);
+  return {
+    id: `judge:${deps.vendor}/${deps.model.id}@same-character-${SAME_CHARACTER_PROMPT.sha}`,
+    /* The model is part of the id (2026-11-28): a stored answer is reused only from the same model, so the answers
+       kept as our own model's training labels are never one model's under another's name. */
+    sameSubjectPromptId: `same-character@${SAME_CHARACTER_PROMPT.sha}:${deps.model.id}`,
+    estimateSameSubject: () => ({ vendor: deps.vendor, endpoint: OPEN_CHARACTER_ENDPOINT, unit: 'per-call', estUnits: 1, usd: estimateUsd() }),
+    async sameSubject(a, b, _budget) {
+      const at = deps.now();
+      const nothing = { value: null, spend: mergeSpend([], { vendor: deps.vendor, endpoint: OPEN_CHARACTER_ENDPOINT, unit: 'per-call', estUnits: 1, at }, 'per-call') };
+      if (!deps.model.vision || a.kind !== 'image' || b.kind !== 'image') return nothing;
+      const [fa, fb] = [await deps.client.frame(a.uri), await deps.client.frame(b.uri)];
+      if (fa === null || fb === null) return nothing;
+      const messages = {
+        max_tokens: maxOutputTokens,
+        messages: [{ role: 'user', content: [imagePart(fa), imagePart(fb), { type: 'text', text: SAME_CHARACTER_PROMPT.text }] }],
+        output_config: { format: { type: 'json_schema', schema: SAME_CHARACTER_SCHEMA } },
+      };
+      const body = chatBodyFromMessages(messages, { model: deps.model.id, vision: true, providers: deps.providers, router: deps.router, schemaName: 'same_character' });
+      const call = await ask(deps, OPEN_CHARACTER_ENDPOINT, 'same-character question', estimateUsd(), at, body);
+      if (call.value.reply === null) throw call.value.refused ?? new Error('same-character: no reply and no error');
       return { value: decodeSameSubject(call.value.reply.reply).answer, spend: call.spend };
     },
   };

@@ -52,3 +52,28 @@ export function viralPost(posts: readonly AboutPost[], shown?: { readonly launch
   }
   return best === null ? null : { post: best, proven: best.evidence.linksPost === true };
 }
+
+/**
+ * ★ A COUNT READ IN A POST'S FIRST HOUR AND NOT SINCE IS NOT ITS VIEWS (the owner, 2026-11-24: the
+ * token page showed "0 views" on posts that went viral). The post a coin links was read once, when
+ * the coin's link step fetched it, and 99% of the 53,309 linked posts reading 0 were read within ten
+ * minutes of posting (median 18 seconds). Such a count is shown only while it is fresh
+ * (`EARLY_FRESH_MS`); after that the card leaves the views out, as it does for a count it never had,
+ * until the runner reads the post again (work/linked-reread.ts). A count read once the post was an
+ * hour old is shown whatever its age: by then it is near what the post will reach.
+ * A count with no reading time (an older server, or a page the phone kept from before) is shown as before.
+ *
+ * What breaks if changed carelessly: this is display only. `viralPost` above still ranks by the
+ * count, so a coin whose only post is its linked one keeps its card; hiding the count there would
+ * drop the card.
+ */
+export const EARLY_READ_MS = 3_600_000;
+export const EARLY_FRESH_MS = 900_000;
+
+export function viewsShown(post: Pick<AboutPost, 'views' | 'viewsReadAt' | 'postedAt'>, now: number): boolean {
+  if (!post.views.known) return false;
+  /* A page the phone kept from before this field (kept-reads.ts) has it undefined: shown as before. */
+  if (typeof post.viewsReadAt !== 'number' || !post.postedAt.known) return true;
+  const early = post.viewsReadAt - post.postedAt.at < EARLY_READ_MS;
+  return !early || now - post.viewsReadAt <= EARLY_FRESH_MS;
+}

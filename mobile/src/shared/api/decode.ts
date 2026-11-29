@@ -621,6 +621,7 @@ function decodeRowPosts(raw: unknown): readonly RowPost[] {
       thumbFile: postPicFile(r['thumbFile']),
       thumbIsVideo: r['thumbIsVideo'] === true,
       ...decodeThumbSize(r['thumbSize']),
+      ...decodeGallery(r['gallery']),
       ...decodeCardVideo(r['video']),
       postedAt,
       views,
@@ -852,7 +853,7 @@ function decodeInStory(raw: unknown): { inStory?: PostInStory } {
  * The video a card can play in the feed (services/read card-video.ts). Absent, or anything but an
  * https mp4: none, and the card shows its still and opens the sheet on a tap, as before.
  */
-function decodeCardVideo(raw: unknown): { video?: CardVideo } {
+export function decodeCardVideo(raw: unknown): { video?: CardVideo } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
   const o = raw as Record<string, unknown>;
   const playUrl = httpsOrNull(o['playUrl']);

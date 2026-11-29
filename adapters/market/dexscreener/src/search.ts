@@ -24,6 +24,13 @@ const SEARCH_ENDPOINT = 'GET /latest/dex/search';
 /** The vendor returns at most this many pairs; a full answer means the list was cut. */
 export const SEARCH_LIMIT = 30;
 
+/** A pair's buys and sells in one window, added; null when either is missing (never a guessed zero). */
+const tradesOf = (w: Record<string, unknown>): number | null => {
+  const b = num(w.buys);
+  const s = num(w.sells);
+  return b === null || s === null ? null : b + s;
+};
+
 export function readSearch(raw: unknown): { readonly hits: readonly CoinSearchHit[]; readonly capped: boolean } {
   const pairs = arr(rec(raw).pairs);
   const hits = pairs.flatMap((p): CoinSearchHit[] => {
@@ -40,6 +47,8 @@ export function readSearch(raw: unknown): { readonly hits: readonly CoinSearchHi
       marketAddress: str(r.pairAddress),
       createdAt: num(r.pairCreatedAt),
       marketCapUsd: num(r.marketCap) ?? num(r.fdv),
+      volume1hUsd: num(rec(r.volume).h1),
+      trades1h: tradesOf(rec(rec(r.txns).h1)),
       imageUrl: str(rec(r.info).imageUrl),
       source: 'dexscreener',
     }];

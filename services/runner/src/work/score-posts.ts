@@ -140,6 +140,11 @@ export interface ScoringDeps {
    * only while the filter is on. Absent: every post is judged.
    */
   readonly junkFilter?: Pick<PgJunkFilterRepo, 'latestApplied' | 'recordSkips'> | null;
+  /**
+   * Our own judge's step (store judge-stage.ts, 0201): in `sample`, the memeable model's picks at its bar are
+   * asked the kind question too. Absent: the policy's safety net alone, as before.
+   */
+  readonly judgeStage?: () => Promise<{ readonly stage: string; readonly bar: number | null }>;
   /** `catchAllKindUnasked` absent: no kind catch-up (see the header). */
   readonly items: Pick<PgItemRepo, 'catchAllUnscored' | 'catchAllStale' | 'reachReadings' | 'backfilled'> & Partial<Pick<PgItemRepo, 'catchAllKindUnasked'>>;
   /** `recordKindAsked` absent: asks are not noted, and the catch-up cannot tell an OTHER from an unasked post. */
@@ -331,12 +336,17 @@ export async function kindCatchUp(
   if (deps.kindJudge === undefined || deps.kindJudge === null || deps.mode !== 'live' || find === undefined || cap <= 0) return 0;
   /* The lowest "yes" the boost could still lift, for the database; core makes the exact call. */
   const floor = Math.min(...Object.values(deps.policy.qualify.minJudgeConfidence)) - deps.policy.rising.boostBarMargin;
-  /* With the safety net on (Policy.judge.coinModel.on), a "no" it would let through is screened by kind too. */
-  const net = deps.policy.judge.coinModel.on;
-  const netTarget = net ? deps.policy.judge.coinModel.liveTarget : null;
+  /* With the safety net on (Policy.judge.coinModel.on), a "no" it would let through is screened by kind too.
+     ★ And in our own judge's `sample` step (0201): the memeable model's picks at the step's bar, the posts the
+     projector may then let in (services/project judge-cutoff.ts). A failed read is shadow: nothing extra asked. */
+  const stage = deps.judgeStage === undefined ? null : await deps.judgeStage().catch(() => null);
+  const sampled = stage !== null && stage.stage === 'sample' && stage.bar !== null;
+  const net = deps.policy.judge.coinModel.on || sampled;
+  const netTarget = sampled ? 'memeable' : net ? deps.policy.judge.coinModel.liveTarget : null;
+  const netBar = sampled ? stage.bar : deps.policy.judge.coinModel.threshold;
   let found: Awaited<ReturnType<NonNullable<ScoringDeps['items']['catchAllKindUnasked']>>>;
   try {
-    found = await find(opts.since, cap * PREFETCH_FACTOR, opts.kindLabel, floor, netTarget);
+    found = await find(opts.since, cap * PREFETCH_FACTOR, opts.kindLabel, floor, netTarget, netTarget === null ? null : netBar);
   } catch (e) {
     deps.log.warn('posts the kind question missed could not be read; caught up next pass', { err: errorText(e) });
     return 0;

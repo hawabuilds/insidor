@@ -1317,6 +1317,20 @@ export class PgOneCoinRepo {
   }
 
   /**
+   * Each of these coins' launch as its stored row records it (public.asset.minted_at): the wash screen judges only a
+   * coin's first hours (Policy.oneCoin.volumeBot.wash). A coin with no row or no launch time is absent, never given
+   * the time we first saw it, which would make an old coin look young. One read on the primary key.
+   */
+  async launchTimes(addresses: readonly string[]): Promise<ReadonlyMap<string, number>> {
+    if (addresses.length === 0) return new Map();
+    const rows = await this.#db.query<{ address: string; minted_at: string | Date }>(
+      `select address, minted_at from public.asset where chain = 'solana' and address = any($1::text[]) and minted_at is not null`,
+      [[...new Set(addresses)]],
+    );
+    return new Map(rows.map((r) => [r.address, new Date(r.minted_at).getTime()] as const));
+  }
+
+  /**
    * Every coin a post's or a narrative's pick has held since `sinceMs`: the coins on cards, the Tape
    * and in pushes, for the runner's bundle screen. Addresses only (~200, every few minutes).
    */

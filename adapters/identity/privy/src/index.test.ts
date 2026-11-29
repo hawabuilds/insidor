@@ -46,3 +46,14 @@ test('★ only a token signed by the provider, for our app, unexpired, makes a p
   assert.equal(await identity.verify(forged), null, 'signed by anyone else');
   assert.equal(await identity.verify('not a token'), null);
 });
+
+test('★ the main embedded wallet (wallet_index 0) comes first, whatever order a second one (the pot) is listed in', () => {
+  const p = personFromClaims({
+    sub: 'did:privy:x',
+    linked_accounts: [
+      { type: 'wallet', chain_type: 'solana', wallet_client_type: 'privy', wallet_index: 1, address: 'Pot1111111111111111111111111111111111111111' },
+      { type: 'wallet', chain_type: 'solana', wallet_client_type: 'privy', wallet_index: 0, address: 'Main111111111111111111111111111111111111111' },
+    ],
+  });
+  assert.equal(p?.wallets.find((w) => w.kind === 'embedded')?.address, 'Main111111111111111111111111111111111111111');
+});

@@ -14,6 +14,14 @@
  * them as one log line, `tap diagnostics` (services/notify/src/tap-diag.ts), and the rows are then
  * deleted. Only rows of a tap are sent: a start with no tap in its trail sends nothing.
  *
+ * ★ AND WHAT THE PHONE COULD NOT SAY AT THE TIME (2026-11-25). A crash is reported to notify as it
+ * happens (main.tsx), and notify takes it only from a signed-in phone. The owner's iPhone crashed on
+ * seven opens running before its sign-in was back, all seven reports were refused, and the cause
+ * had to be read out of the read service's request log. So a crash report that is refused is kept
+ * here, and so are the page's sizes when they are found wrong (shared/scroller.ts) and a long list
+ * that gave up correcting itself (shared/ui/WindowList.tsx); a trail holding any of them is sent
+ * at the next signed-in start, tap or no tap.
+ *
  * ★ ONE SWITCH: `TAP_LOG_ON`. Off, the page deletes the cache, and the worker writes only while the
  * cache exists, so the worker falls silent too without a deploy of its own. To remove it all: this
  * file, its calls (grep `noteTap`, `startTapLog`, `startTapSending`), `note` in sw.js, and
@@ -33,8 +41,10 @@ const KEEP = 30;
 const SEND = 50;
 /** How long after a start or a return to the front the trail is sent: the tap's own steps are written by then. */
 const SEND_AFTER_MS = 8_000;
-/** Steps that mean a tap happened; a trail with none of them is not sent. */
+/** Steps that mean a tap happened; a trail with none of them, and none of `KEPT_STEPS`, is not sent. */
 const TAP_STEPS = new Set(['click', 'message', 'stash', 'launch-mark', 'open']);
+/** Steps kept because they could not be said when they happened (see the header): each is worth a trail by itself. */
+const KEPT_STEPS = new Set(['crash', 'page-size', 'list-stopped']);
 
 type Field = string | number | boolean | null;
 export type TapRow = Readonly<Record<string, Field>> & { readonly at: number; readonly by: string; readonly step: string };
@@ -54,10 +64,10 @@ async function rowsAt(cache: Cache, key: string): Promise<TapRow[]> {
   return Array.isArray(v) ? (v as TapRow[]) : [];
 }
 
-/** The rows to send: both writers' rows by time, the newest `SEND`, and only when a tap is among them. Pure, for the tests. */
+/** The rows to send: both writers' rows by time, the newest `SEND`, and only when a tap or a kept step is among them. Pure, for the tests. */
 export function trailToSend(page: readonly TapRow[], worker: readonly TapRow[]): readonly TapRow[] {
   const all = [...page, ...worker].sort((a, b) => a.at - b.at).slice(-SEND);
-  return all.some((r) => TAP_STEPS.has(r.step)) ? all : [];
+  return all.some((r) => TAP_STEPS.has(r.step) || KEPT_STEPS.has(r.step)) ? all : [];
 }
 
 /** The phone's kind and system version, for reading a trail against platform quirks: "iPhone iOS 18_2 home-screen app". Pure. */

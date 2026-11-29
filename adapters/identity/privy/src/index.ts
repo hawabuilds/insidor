@@ -43,7 +43,11 @@ export function personFromClaims(claims: Claims): Person | null {
   const google = list.find((a) => a['type'] === 'google_oauth');
   const wallets: PersonWallet[] = list
     .filter((a) => a['type'] === 'wallet' && a['chain_type'] === 'solana' && typeof a['address'] === 'string' && ADDRESS.test(a['address']))
-    .map((a) => ({ address: a['address'] as string, kind: a['wallet_client_type'] === 'privy' ? 'embedded' : 'linked' }));
+    /* ★ The main embedded wallet first (the vendor's wallet_index 0): a person's pot (store 0199) is a second
+       embedded wallet, and every reader that takes the first embedded one must still get the main one. */
+    .map((a, i) => ({ a, i, index: typeof a['wallet_index'] === 'number' ? a['wallet_index'] : Number.MAX_SAFE_INTEGER }))
+    .sort((x, y) => x.index - y.index || x.i - y.i)
+    .map(({ a }) => ({ address: a['address'] as string, kind: a['wallet_client_type'] === 'privy' ? 'embedded' : 'linked' }));
   return {
     userId,
     handle: str(x?.['username'])?.replace(/^@/, '') ?? null,

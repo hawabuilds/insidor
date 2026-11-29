@@ -84,6 +84,8 @@ export const ALERT_KINDS = [
   'retune_summary',
   /* The nightly launch-intelligence summary (tools/launch-intel.ts): owner-only, like the re-tune's. */
   'launch_intel',
+  /* The nightly scoreboard of our own model against the live judge (tools/judge-scoreboard.ts): owner-only, like the two above. */
+  'judge_scoreboard',
   'supplier_account',
   'comment_useful',
   'post_coin',
@@ -147,6 +149,7 @@ const SWITCH_OF: Record<AlertKind, AlertSwitch | 'always'> = {
   supplier_warning: 'always',
   retune_summary: 'always',
   launch_intel: 'always',
+  judge_scoreboard: 'always',
   supplier_account: 'always',
   comment_useful: 'useful',
   post_coin: 'coins',
@@ -283,7 +286,7 @@ export const PUSHED_KINDS: readonly AlertKind[] = ['coin_launched', 'watched_fir
  */
 /* `coin_picked` too: someone who asked for every pick still gets their other pushes; the picks are uncapped (no pacing) and pass their hourly ceiling (PAST_THE_LIMIT). */
 export const UNCOUNTED_PUSH_KINDS: readonly AlertKind[] = ['watched_first_coin', 'coin_picked'];
-export const OWNER_ALARM_KINDS: readonly AlertKind[] = ['supplier_warning', 'supplier_account', 'namer_off', 'outage', 'retune_summary', 'launch_intel'];
+export const OWNER_ALARM_KINDS: readonly AlertKind[] = ['supplier_warning', 'supplier_account', 'namer_off', 'outage', 'retune_summary', 'launch_intel', 'judge_scoreboard'];
 export const pushable = (kind: AlertKind, P?: NotifyPolicy): boolean => PUSHED_KINDS.includes(kind) || (OWNER_ALARM_KINDS.includes(kind) && (P?.launch.ownerAlarmsPush ?? true));
 
 /**

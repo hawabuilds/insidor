@@ -12,7 +12,7 @@
  * Nothing here signs or sends.
  */
 
-import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync } from '@solana/spl-token';
+import { createAssociatedTokenAccountIdempotentInstruction, createCloseAccountInstruction, createSyncNativeInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import { Connection, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type TransactionInstruction } from '@solana/web3.js';
 
 export interface TransferRequest {
@@ -22,7 +22,19 @@ export interface TransferRequest {
   readonly mint: string | null;
   /** Base units: lamports for SOL, the coin's units otherwise. */
   readonly amount: bigint;
+  /**
+   * SOL only: this many of `amount`'s lamports arrive WRAPPED, in the receiver's wrapped-SOL account (made if
+   * missing, paid by the sender). A pot's deposit (the owner, 2026-11-28): a pool only takes wrapped SOL, and the
+   * pot's signer may not wrap (its policy cannot allow SyncNative alone), so the deposit wraps for it, under the
+   * sender's own signature. Anyone may sync a wrapped-SOL account, so the receiver signs nothing.
+   */
+  readonly wrapLamports?: bigint;
+  /** SOL only: close the sender's wrapped-SOL account into the sender first, so a pot's withdrawal takes its wrapped SOL too. */
+  readonly unwrapFirst?: boolean;
 }
+
+/** A wallet's wrapped-SOL account: where a pot keeps the SOL it spends on coins already on a pool. */
+export const wrappedSolAccount = (owner: string): string => getAssociatedTokenAddressSync(NATIVE_MINT, new PublicKey(owner), true, TOKEN_PROGRAM_ID).toBase58();
 
 export async function buildTransfer(rpcUrl: string, r: TransferRequest): Promise<{ readonly transactionBase64: string; readonly lastValidBlockHeight: number }> {
   const connection = new Connection(rpcUrl, 'confirmed');
@@ -30,7 +42,23 @@ export async function buildTransfer(rpcUrl: string, r: TransferRequest): Promise
   const to = new PublicKey(r.to);
   let instructions: TransactionInstruction[];
   if (r.mint === null) {
-    instructions = [SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports: r.amount })];
+    const wrap = r.wrapLamports ?? 0n;
+    if (wrap < 0n || wrap > r.amount) throw new Error('The wrapped part is more than the amount.');
+    instructions = [];
+    if (r.unwrapFirst === true) {
+      const own = getAssociatedTokenAddressSync(NATIVE_MINT, from, true, TOKEN_PROGRAM_ID);
+      if ((await connection.getAccountInfo(own)) !== null) instructions.push(createCloseAccountInstruction(own, from, from, [], TOKEN_PROGRAM_ID));
+    }
+    if (wrap > 0n) {
+      const target = getAssociatedTokenAddressSync(NATIVE_MINT, to, true, TOKEN_PROGRAM_ID);
+      instructions.push(
+        createAssociatedTokenAccountIdempotentInstruction(from, target, to, NATIVE_MINT, TOKEN_PROGRAM_ID),
+        SystemProgram.transfer({ fromPubkey: from, toPubkey: target, lamports: wrap }),
+        createSyncNativeInstruction(target, TOKEN_PROGRAM_ID),
+      );
+    }
+    /* A wallet wrapping its own SOL sends nothing to itself beside the wrap. */
+    if (r.amount - wrap > 0n && r.from !== r.to) instructions.push(SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports: r.amount - wrap }));
   } else {
     const mint = new PublicKey(r.mint);
     const info = await connection.getParsedAccountInfo(mint);

@@ -19,6 +19,7 @@ const EVERY: readonly Route[] = [
   { screen: 'notifications' },
   { screen: 'wallets' },
   { screen: 'import' },
+  { screen: 'pot' },
   { screen: 'story', storyId: 'goose' },
   { screen: 'story', storyId: 'a/b c', coins: true },
   { screen: 'coin', storyId: 'jimothy', coinId: 'c1' },

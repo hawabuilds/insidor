@@ -18,7 +18,8 @@
     { "post": "x:2115634727516266782", "at": "2026-10-29T06:40:00Z", "expect": "on", "why": "@nocontextscats, missed 29 Oct (owner pasted 30 Oct)" },
     { "post": "x:2115848622822838294", "at": "2026-10-29T20:49:00Z", "expect": "on", "why": "@ayeciza, missed 29 Oct (owner pasted 30 Oct)" },
     { "post": "x:2116228697761943566", "at": "2026-10-30T22:00:00Z", "expect": "on", "why": "@dexerto Sonic, missed 30 Oct (owner pasted 30 Oct)" },
-    { "post": "x:2121323639232512412", "at": "2026-11-14T04:00:00Z", "expect": "on", "why": "@ellamaxxing CJ 'me core' (GTA San Andreas), one of three CJ posts behind $SHIT 'Ah shit, here we go again' (owner pasted 14 Nov): found at 8 h, judged MECORE" }
+    { "post": "x:2121323639232512412", "at": "2026-11-14T04:00:00Z", "expect": "on", "why": "@ellamaxxing CJ 'me core' (GTA San Andreas), one of three CJ posts behind $SHIT 'Ah shit, here we go again' (owner pasted 14 Nov): found at 8 h, judged MECORE" },
+    { "post": "x:2124875549499883587", "at": "2026-11-23T14:50:00Z", "expect": "on", "why": "@rajgokal (Solana cofounder) Jensen the White in a white jacket, judged WHITEJACKET at 920 views, held by the views bar while $JENSEN ran ~$150k to $1.1M (owner, 24 Nov): a key person's own yes needs no views" }
   ],
   "narratives": [
     { "posts": ["x:2120080430388937046", "x:2119869530327732250", "x:2120227259474981353", "x:2120160248111538657"], "coin": "CQ8zNLYwMEAVVBHEswusZrsUraCvc7HjiBPwgTbRpump", "why": "cat shadow boxing: one GIF uploaded twice, captioned \"you can copy GIFs\" in eight languages, was grouped by its words into a copy-GIF narrative; the GIF key was never read (the owner, 11 Nov)" }
@@ -28,6 +29,8 @@
     { "post": "x:2115394164372431253", "coin": "DWL514CQK5CDvJ83w2NSMhHjWJ8LwFvEgkwthuKupump", "expect": "no", "why": "$SI (\"Shiba Inu\") on the Akita dog filming post: a look-alike breed, another dog — passes only on full-size pictures" },
     { "post": "x:2115542298847297548", "coin": "BC8EGNbLGJzciAFPGbQuPWewLvFycJjG9iDR88stKSVZ", "expect": "no", "why": "$test on the Trump Phone durability test: the word, not the subject" },
     { "post": "x:2115002694377111753", "coin": "2QxvaKk8nCg12SyoUo3J57Tt9GgHXLMwLuTpt91hpump", "expect": "yes", "why": "$MBAPPE on the Mbappe sponsors post: a cartoon of him is still him (the owner: 'even i can spot its the same characters')" },
-    { "post": "x:2115642879850979823", "coin": "AjSsMLTfoajE8ndrQkWYNpa28JLu8PYUbCXEg8UyfkZH", "expect": "yes", "why": "$GTA6 on the South Park GTA 6 gameplay post" }
+    { "post": "x:2115642879850979823", "coin": "AjSsMLTfoajE8ndrQkWYNpa28JLu8PYUbCXEg8UyfkZH", "expect": "yes", "why": "$GTA6 on the South Park GTA 6 gameplay post" },
+    { "post": "x:2124875549499883587", "coin": "9scVbbC7HUwXaBmo8bnYfm2Pa5oouZpjy2NvrvwLpump", "expect": "yes", "why": "$JENSEN 'Jensen the White' on @rajgokal's Jensen in a white jacket, a staff with a chip (owner, 24 Nov): the coin's picture is the same scene" },
+    { "post": "x:2125478838293651888", "coin": "2UyrvgCRXiEwiKRVk96gs6B4myrBHZAfcLyMVLE8vSCy", "expect": "yes", "why": "$JaoJiu on @khaokheowzoo's baby pygmy hippo first steps, เจ้าจิ๋ว Jao Jiu (owner, 25 Nov): the coin named a @grok reply under this post and was caught 141 min after launch at $222k" }
   ]
 }

@@ -101,8 +101,10 @@ export type SupervisedStage = (typeof SUPERVISED_STAGES)[number];
    HEARTBEAT_SLUG_NAMESEARCH and HEARTBEAT_SLUG_QUOTES. `onecoin`: one post, one coin (loops/one-coin.ts); with
    HEARTBEAT=on, HEARTBEAT_SLUG_ONECOIN. `accountwatch`: the account watch (loops/account-watch.ts), with
    its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_ACCOUNTWATCH. `postcheck`: name-only coins on screen put
-   to the judge (loops/coin-post-check.ts), with its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_POSTCHECK. */
-export const SUPERVISED_TASKS = ['discover', 'universe', 'missed', 'refill', 'finders', 'middle', 'readings', 'early', 'narratives', 'coinmodel', 'namesearch', 'quotes', 'onecoin', 'accountwatch', 'postcheck'] as const;
+   to the judge (loops/coin-post-check.ts), with its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_POSTCHECK.
+   `keypeople`: the key people's posts every minute, judged, tied to a running coin and pushed
+   (loops/key-people.ts), with its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_KEYPEOPLE. */
+export const SUPERVISED_TASKS = ['discover', 'universe', 'missed', 'refill', 'finders', 'middle', 'readings', 'early', 'narratives', 'coinmodel', 'namesearch', 'quotes', 'onecoin', 'accountwatch', 'postcheck', 'linkedreread', 'keypeople'] as const;
 
 export type SupervisedTask = (typeof SUPERVISED_TASKS)[number];
 
@@ -540,8 +542,16 @@ export function loadRunnerConfig(env: Env, openOnly: boolean = DEFAULT_POLICY.ju
   };
 }
 
-/* The launchpad's own gateway answers fastest; Pinata's public one serves most of what it refuses. */
-const METADATA_GATEWAYS: readonly string[] = ['https://pump.mypinata.cloud', 'https://gateway.pinata.cloud'];
+/* The launchpad's own gateway answers fastest for its own documents and 403s every other. Behind it,
+   Filebase's and 4everland's public gateways, then Pinata's (26 Nov 2026, the owner: "gateway
+   alternatives"): Pinata's public gateway was the only backup, our own bursts put it over its limit, and
+   in the hour to 15:00 UTC 445 coins were left unread, $DUO among them. On 40 documents read one a
+   second (20 left unread that day, 20 read), Filebase and 4everland served all 40 (median 26 ms and
+   260 ms), Pinata all 40 at a median 4.9 s; w3s.link, nftstorage.link, dweb.link and ipfs.io answered
+   429 to every one, Lighthouse 402, and storry.tv, flk-ipfs.xyz, ipfs.cyou, Aragon's and Cloudflare's
+   nothing. Pictures stay on the first two (PICTURE_GATEWAY, wiring.ts), where the logo mirror and the
+   phone already look. */
+const METADATA_GATEWAYS: readonly string[] = ['https://pump.mypinata.cloud', 'https://ipfs.filebase.io', 'https://4everland.io', 'https://gateway.pinata.cloud'];
 
 const MARKET_DATA_URLS = {
   free: 'https://api.geckoterminal.com/api/v2',

@@ -13,7 +13,7 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { CandidateRow, ExistingCoinRow, PickWrite, PriorCoinRow, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import type { Logger } from '../log.ts';
-import { contendersOf, gateWrite, holderOf, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
+import { capsOfWrites, contendersOf, gateWrite, holderOf, leaderOf, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
 import { ownerRow } from './owner-name-coin.ts';
 
 const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined, child: () => quiet } as unknown as Logger;
@@ -355,7 +355,8 @@ test('★ the bundle screen: a pick moving to a bundled coin waits, the bundle l
     market: new Map([['BUNDLE', { capUsd: 5_900_000, peakCapUsd: 5_900_000, readAtMs: NOW - MIN, liquidityUsd: 190_000 }], ['CLEAN', { capUsd: 90_000, peakCapUsd: 90_000, readAtMs: NOW - MIN, liquidityUsd: 30_000 }]]),
   });
   const read: string[] = [];
-  const holders = async (mint: string) => (read.push(mint), mint === 'BUNDLE' ? ['16019181', ...Array.from({ length: 19 }, () => '301080')] : ['9000000', '4400000', '3100000', '2500000', '1000000']);
+  /* CLEAN: a full list of twenty different amounts (five accounts at $90K would be thinly held, Policy.oneCoin.unbought). */
+  const holders = async (mint: string) => (read.push(mint), mint === 'BUNDLE' ? ['16019181', ...Array.from({ length: 19 }, () => '301080')] : FULL);
   const state = newOneCoinState();
   await oneCoinPass({ ...deps(w), holders }, state);
   assert.equal(w.picks.get(ID)?.outcome, 'waiting');
@@ -395,6 +396,180 @@ test('★ the bundle sweep: a pick held on a coin found bundled is judged again 
   }, newOneCoinState());
   assert.deepEqual(asked, [['post', 'BUNDLE'], ['narrative', 'BUNDLE']]);
   assert.equal(w.picks.get(ID)?.outcome, 'none');
+});
+
+/* A coin people bought: the chain's whole list of twenty, every amount different. */
+const FULL = Array.from({ length: 20 }, (_, i) => String(1_000_000 + i * 7_919));
+/* $mog 4rtPE… as the chain listed it on 22 Nov: a wallet holding half its 2B tokens, the curve, and two accounts with a hundredth of a percent each. */
+const MOG_ACCOUNTS = ['1008585380', '991158589', '155178', '100851'];
+/* …and its curve: opened at 27 times the usual price, and 81 cents of real money had moved it three thousandths of a percent. */
+const MOG_CURVE = { openedAt: 26.759, risen: 1.00003 };
+const U = DEFAULT_POLICY.oneCoin.unbought;
+
+test('★ $mog (22 Nov): a pick on a coin whose curve opened at $53K with 81 cents in it waits; held off, the coin people bought takes the post, and keeps it when $mog comes up to be read again', async () => {
+  const ID = 'x:shib';
+  const row = (address: string): CandidateRow => ({ itemId: ID, address, path: 'launch', evidence: { ties: ['name_guess'] }, launchedAtMs: NOW - 90 * MIN, foundAtMs: NOW - 89 * MIN });
+  /* As the waiting sweep met it: no trade data, $53,175.28 on a reading, nothing else of the post over the bars. */
+  const w = world({ candidates: [row('MOG')], trades: null, market: new Map([['MOG', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  const read: string[] = [];
+  const asked: string[] = [];
+  const said: string[] = [];
+  const log = { ...quiet, info: (message: string) => { said.push(message); } } as unknown as Logger;
+  const chain = {
+    log,
+    holders: async (mint: string) => (read.push(mint), mint === 'MOG' ? MOG_ACCOUNTS : FULL),
+    curve: async (mint: string) => (asked.push(mint), MOG_CURVE),
+  };
+  const state = newOneCoinState();
+  await oneCoinPass({ ...deps(w), ...chain }, state);
+  assert.equal(w.picks.get(ID)?.outcome, 'waiting');
+  assert.equal(w.picks.get(ID)?.evidence['reason'], 'price_not_risen');
+  assert.equal(w.picks.get(ID)?.evidence['heldBack'], 'MOG');
+  assert.deepEqual(asked, ['MOG'], 'three accounts hold all of it: its curve is asked');
+  assert.equal(said.filter((m) => m.includes('thinly held')).length, 1, 'four accounts at $53K: said, and not what holds it back while `thinOn` is off');
+  assert.equal(state.scams.has('MOG'), false, 'not bought yet is not a scam for good');
+
+  /* A coin of the post that people did buy, under $mog's made-up cap: judged without it, it is picked. */
+  w.candidates.push(row('REAL'));
+  w.market.set('REAL', { capUsd: 30_000, peakCapUsd: 30_000, readAtMs: NOW - MIN, liquidityUsd: null });
+  await oneCoinPass({ ...deps(w, NOW + MIN), ...chain }, state);
+  assert.equal(w.picks.get(ID)?.address, 'REAL');
+  assert.deepEqual(read, ['MOG', 'REAL'], '$mog is not read again inside its wait');
+  assert.deepEqual(asked, ['MOG'], 'and a coin with a full list of holders is never asked for its curve');
+
+  /* The wait over, $mog is a candidate again and leads on its cap; read again and still unbought, it does not take the pick, and waits twice as long. */
+  const decided = w.picks.get(ID)?.decidedAtMs;
+  const later = NOW + MIN + U.recheckMs;
+  await oneCoinPass({ ...deps(w, later), ...chain }, state);
+  assert.equal(w.picks.get(ID)?.address, 'REAL');
+  assert.equal(w.picks.get(ID)?.decidedAtMs, decided, 'the held coin\'s pick is untouched: the card never loses its coin');
+  assert.deepEqual(read, ['MOG', 'REAL', 'MOG']);
+  assert.deepEqual(state.unbought.get('MOG'), { reason: 'price_not_risen', untilMs: later + 2 * U.recheckMs, times: 2 });
+
+  /* People pay in: its curve is a quarter up on real money and twenty accounts hold it, and it is a coin like any other again. */
+  const bought = { ...chain, holders: async (mint: string) => (read.push(mint), FULL), curve: async () => ({ openedAt: 26.759, risen: 1.3 }) };
+  await oneCoinPass({ ...deps(w, later + 2 * U.recheckMs), ...bought }, state);
+  assert.equal(state.unbought.has('MOG'), false);
+  assert.equal(w.picks.get(ID)?.address, 'MOG', 'at one and a half times the held coin\'s climb, as any hand-over');
+});
+
+test('the thinly-held half, switched on (Policy.oneCoin.unbought.thinOn): four accounts at $53K is answer enough, and the curve is not asked', async () => {
+  const ID = 'x:thin';
+  const row = (address: string): CandidateRow => ({ itemId: ID, address, path: 'launch', evidence: { ties: ['name_guess'] }, launchedAtMs: NOW - 90 * MIN, foundAtMs: NOW - 89 * MIN });
+  const on = { ...DEFAULT_POLICY, oneCoin: { ...DEFAULT_POLICY.oneCoin, unbought: { ...U, thinOn: true } } };
+  const market = () => new Map([['MOG', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]);
+  const w = world({ candidates: [row('MOG')], trades: null, market: market() });
+  const asked: string[] = [];
+  await oneCoinPass({ ...deps(w), policy: on, holders: async () => MOG_ACCOUNTS, curve: async (mint) => (asked.push(mint), MOG_CURVE) }, newOneCoinState());
+  assert.equal(w.picks.get(ID)?.outcome, 'waiting');
+  assert.equal(w.picks.get(ID)?.evidence['reason'], 'few_holders');
+  assert.deepEqual(asked, []);
+
+  /* Seven accounts at $15K, a coin minutes old on the usual curve: $2.1K for each, no claim either way, and it is picked. */
+  const young = ['600000000', '90000000', '80000000', '70000000', '60000000', '50000000', '50000000'];
+  const w2 = world({ candidates: [row('YOUNG')], trades: null, market: new Map([['YOUNG', { capUsd: 15_000, peakCapUsd: 15_000, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  await oneCoinPass({ ...deps(w2), policy: on, holders: async () => young, curve: async () => ({ openedAt: 1, risen: 4 }) }, newOneCoinState());
+  assert.equal(w2.picks.get(ID)?.address, 'YOUNG');
+});
+
+test('★ a price that never rose: a coin whose supply is in three hands is asked for its curve; made to open high and flat, it waits; the usual curve is asked once and never again', async () => {
+  const ID = 'x:flat';
+  const row = (address: string): CandidateRow => ({ itemId: ID, address, path: 'launch', evidence: { ties: ['link'] }, launchedAtMs: NOW - 30 * MIN, foundAtMs: NOW - 10 * MIN });
+  /* Dust sent to eighteen wallets fills the list, so the count says nothing; the curve still holds almost all of it. */
+  const dusted = ['1008585380', '991158589', ...Array.from({ length: 18 }, (_, i) => String(900 + i))];
+  const asked: string[] = [];
+  const state = newOneCoinState();
+  const w = world({ candidates: [row('FLAT')], trades: null, market: new Map([['FLAT', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  await oneCoinPass({ ...deps(w), holders: async () => dusted, curve: async (mint) => (asked.push(mint), MOG_CURVE) }, state);
+  assert.equal(w.picks.get(ID)?.outcome, 'waiting');
+  assert.equal(w.picks.get(ID)?.evidence['reason'], 'price_not_risen');
+  assert.deepEqual(asked, ['FLAT']);
+
+  /* The same accounts on the usual curve (a coin everyone sold back): no claim, picked on the rule's own terms, and its curve is never asked again. */
+  const w2 = world({ candidates: [row('USUAL')], trades: null, market: new Map([['USUAL', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  const asked2: string[] = [];
+  const state2 = newOneCoinState();
+  const usual = { holders: async () => dusted, curve: async (mint: string) => (asked2.push(mint), { openedAt: 1, risen: 1 }) };
+  await oneCoinPass({ ...deps(w2), ...usual }, state2);
+  assert.equal(w2.picks.get(ID)?.address, 'USUAL');
+  state2.bundles.clear(); /* its clean read a day old */
+  await oneCoinPass({ ...deps(w2), ...usual }, state2);
+  assert.deepEqual(asked2, ['USUAL'], 'a curve that opened at the usual price always did');
+
+  /* A coin people hold is never asked for its curve at all: no further chain call for a real coin. */
+  const w3 = world({ candidates: [row('HELD')], trades: null, market: new Map([['HELD', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  await oneCoinPass({ ...deps(w3), holders: async () => FULL, curve: async () => { throw new Error('never asked'); } }, newOneCoinState());
+  assert.equal(w3.picks.get(ID)?.address, 'HELD');
+
+  /* A curve that cannot be read is no answer: the pick waits as for unread holders, and is tried again. */
+  const w4 = world({ candidates: [row('FLAT')], trades: null, market: new Map([['FLAT', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  const state4 = newOneCoinState();
+  await oneCoinPass({ ...deps(w4), holders: async () => dusted, curve: async () => { throw new Error('429'); } }, state4);
+  assert.equal(w4.picks.get(ID)?.evidence['reason'], 'holders_unread');
+  assert.equal(state4.unbought.size, 0);
+  await oneCoinPass({ ...deps(w4), holders: async () => dusted, curve: async () => MOG_CURVE }, state4);
+  assert.equal(w4.picks.get(ID)?.evidence['reason'], 'price_not_risen');
+
+  /* Switched off, or with no curve reader: as before policy.v257. */
+  const off = { ...DEFAULT_POLICY, oneCoin: { ...DEFAULT_POLICY.oneCoin, unbought: { ...U, on: false } } };
+  const w5 = world({ candidates: [row('FLAT')], trades: null, market: new Map([['FLAT', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  await oneCoinPass({ ...deps(w5), policy: off, holders: async () => MOG_ACCOUNTS, curve: async () => MOG_CURVE }, newOneCoinState());
+  assert.equal(w5.picks.get(ID)?.address, 'FLAT');
+  const w6 = world({ candidates: [row('FLAT')], trades: null, market: new Map([['FLAT', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }]]) });
+  await oneCoinPass({ ...deps(w6), holders: async () => dusted }, newOneCoinState());
+  assert.equal(w6.picks.get(ID)?.address, 'FLAT');
+});
+
+test('★ the sweep lets go of a pick made before the screen: $mog held by its post is read without a cap, and its curve alone says it never rose', async () => {
+  const ID = 'x:shib-held';
+  const held: StoredPick = { subjectId: ID, address: 'MOG', outcome: 'picked', decidedAtMs: NOW - 30 * MIN, evidence: {} };
+  const cand: CandidateRow = { itemId: ID, address: 'MOG', path: 'launch', evidence: { ties: ['name_guess'] }, launchedAtMs: NOW - 2 * 60 * MIN, foundAtMs: NOW - 2 * 60 * MIN };
+  const w = world({ candidates: [cand], trades: null, picks: new Map([[ID, held]]) });
+  const d = deps(w);
+  const state = newOneCoinState();
+  await oneCoinPass({
+    ...d,
+    holders: async () => MOG_ACCOUNTS,
+    curve: async () => MOG_CURVE,
+    repo: { ...d.repo, openCandidates: async () => [], heldPickCoins: async () => ['MOG'], heldPicksOn: async (kind) => (kind === 'post' ? [{ pick: held, members: [ID] }] : []) },
+  }, state);
+  assert.equal(state.unbought.get('MOG')?.reason, 'price_not_risen');
+  assert.equal(w.picks.get(ID)?.outcome, 'none');
+  assert.equal(w.picks.get(ID)?.address, null);
+});
+
+test('★ a cap nobody bought cannot stand in a real coin\'s way: the leader of a post with no clear lead is read, and the real coin is picked on the next pass', async () => {
+  const ID = 'x:blocked';
+  const row = (address: string): CandidateRow => ({ itemId: ID, address, path: 'launch', evidence: { ties: ['name_guess'] }, launchedAtMs: NOW - 30 * MIN, foundAtMs: NOW - 10 * MIN });
+  /* $53K against $25K: under three times its climb, so neither is picked, and the fake was never read. */
+  const w = world({
+    candidates: [row('FAKE'), row('REAL')],
+    trades: null,
+    market: new Map([['FAKE', { capUsd: 53_175.28, peakCapUsd: 53_175.28, readAtMs: NOW - MIN, liquidityUsd: null }], ['REAL', { capUsd: 25_000, peakCapUsd: 25_000, readAtMs: NOW - MIN, liquidityUsd: null }]]),
+  });
+  const read: string[] = [];
+  const chain = { holders: async (mint: string) => (read.push(mint), mint === 'FAKE' ? MOG_ACCOUNTS : FULL), curve: async () => MOG_CURVE };
+  const state = newOneCoinState();
+  await oneCoinPass({ ...deps(w), ...chain }, state);
+  assert.equal(w.picks.get(ID)?.evidence['reason'], 'no_clear_lead');
+  assert.deepEqual(read, ['FAKE'], 'the leader is read, not every coin of the post');
+  await oneCoinPass({ ...deps(w), ...chain }, state);
+  assert.equal(w.picks.get(ID)?.address, 'REAL');
+});
+
+test('capsOfWrites and leaderOf read a write\'s own evidence: the standings, an early pick\'s record of its own coin, a hand-over\'s hour', () => {
+  const standing = (address: string, capUsd: number | null, strength: number | null, o: Record<string, unknown> = {}) => ({ address, ties: [], visible: true, measured: strength !== null, strength, uniqueBuyers: null, capUsd, out: null, clears: true, ...o });
+  const ruled: PickWrite = { subjectId: 'x:1', address: 'A', outcome: 'picked', decidedAtMs: NOW, evidence: { standings: [standing('A', 53_175.28, 50_275.28), standing('B', null, null)] }, basis: 'market_readings' };
+  const early: PickWrite = { subjectId: 'x:2', address: 'E', outcome: 'picked', decidedAtMs: NOW, evidence: { reason: 'early_pick', earlyPick: { address: 'E', capUsd: 14_000 }, standings: [] }, basis: 'market_readings' };
+  /* A later write on an early post keeps the early record: it is the early coin's cap then, never this pick's. */
+  const kept: PickWrite = { subjectId: 'x:3', address: 'K', outcome: 'picked', decidedAtMs: NOW, evidence: { earlyPick: { address: 'E2', capUsd: 9_000 }, standings: [] }, basis: 'trades' };
+  const handed: PickWrite = { subjectId: 'x:4', address: 'H', outcome: 'picked', decidedAtMs: NOW, evidence: { reason: 'runner_handover', runner_handover: true, toCapUsd: 45_000, standings: [] }, basis: 'market_readings' };
+  assert.deepEqual([...capsOfWrites([ruled, early, kept, handed])], [['A', 53_175.28], ['E', 14_000], ['H', 45_000]]);
+
+  const waiting = (reason: string, standings: unknown[]): PickWrite => ({ subjectId: 'x:5', address: null, outcome: 'waiting', decidedAtMs: NOW, evidence: { reason, standings }, basis: 'market_readings' });
+  assert.deepEqual(leaderOf(waiting('no_clear_lead', [standing('LOW', 25_000, 22_100), standing('TOP', 53_175.28, 50_275.28), standing('OUT', 90_000, 87_100, { out: 'fell_from_peak' }), standing('UNREAD', null, null)])), ['TOP']);
+  assert.deepEqual(leaderOf(waiting('under_bars', [standing('TOP', 9_000, 6_100)])), [], 'only a post held up by a rival');
+  assert.deepEqual(leaderOf(ruled), []);
 });
 
 test('★ the volume-bot screen ($Grok, 10 Nov): a pick held on a coin traded by a bot is let go, though its holders read clean', async () => {
@@ -453,6 +628,44 @@ test('★ the slow drip ($GTA6 A4BeF, 18 Nov): 9 buys a minute, no sells, return
   assert.ok(state.volumeBots.has('DRIP'));
   assert.deepEqual(marked, ['DRIP:drip'], 'marked for every surface (0178)');
   assert.equal(w.picks.get(ID)?.outcome, 'none');
+});
+
+test('★ the wash script ($GTA 6 Coin Fn8nii, 24 Nov): a held pick on a coin its own wallets buy and sell back is let go and marked, judged on its first hours only', async () => {
+  const ID = 'x:gta6-wash';
+  /* As recorded from 21:29: about 210 buys and 205 sells a minute from 95 wallets, two of them new; the last minute still filling. */
+  const wash = Array.from({ length: 9 }, (_, i) => ({ t: NOW - (9 - i) * MIN, buys: 210, sells: 205, buyers: 95, newBuyers: 2 }));
+  const pass = async (launched: ReadonlyMap<string, number>) => {
+    const held: StoredPick = { subjectId: ID, address: 'WASH', outcome: 'picked', decidedAtMs: NOW - 10 * MIN, evidence: {} };
+    const cand: CandidateRow = { itemId: ID, address: 'WASH', path: 'launch', evidence: { ties: ['name_guess'] }, launchedAtMs: NOW - 16 * MIN, foundAtMs: NOW - 16 * MIN };
+    const w = world({ candidates: [cand], trades: null, picks: new Map([[ID, held]]) });
+    const d = deps(w);
+    const marked: { address: string; kind: string; evidence: Readonly<Record<string, unknown>> }[] = [];
+    const state = newOneCoinState();
+    await oneCoinPass({
+      ...d,
+      holders: async () => Array.from({ length: 20 }, (_, i) => String(1_000_000 + i * 7_919)),
+      repo: {
+        ...d.repo,
+        openCandidates: async () => [],
+        heldPickCoins: async () => ['WASH'],
+        heldPicksOn: async (kind) => (kind === 'post' ? [{ pick: held, members: [ID] }] : []),
+        botMinutes: async () => new Map([['WASH', wash]]),
+        launchTimes: async (addresses) => new Map([...launched].filter(([a]) => addresses.includes(a))),
+        markScams: async (rows) => {
+          marked.push(...rows);
+        },
+      },
+    }, state);
+    return { state, marked, outcome: w.picks.get(ID)?.outcome };
+  };
+  const young = await pass(new Map([['WASH', NOW - 16 * MIN]]));
+  assert.ok(young.state.volumeBots.has('WASH'));
+  assert.deepEqual(young.marked.map((r) => [r.address, r.kind, r.evidence['rule'], r.evidence['runEndedAt']]), [['WASH', 'volume_bot', 'wash', new Date(NOW - MIN).toISOString()]], 'eight closed minutes; the ninth still filling is not one');
+  assert.equal(young.outcome, 'none');
+  const unplaced = await pass(new Map());
+  assert.deepEqual([unplaced.marked, unplaced.outcome], [[], 'picked'], 'no launch on its row: not judged by the wash');
+  const old = await pass(new Map([['WASH', NOW - 10 * 60 * MIN]]));
+  assert.deepEqual([old.marked, old.outcome], [[], 'picked'], 'ten hours after its launch: traders and market makers, not judged');
 });
 
 test('★ the owner\'s coin for a name (GTA, 18 Nov): a held GTA post on a bot coin goes to his coin, which no screen holds back', async () => {
@@ -521,6 +734,14 @@ test('gateWrite: a held unread coin keeps its pick, a held bundle does not, raci
   assert.deepEqual(gateWrite(pick('CLEAN', ['CLEAN', 'CLEAN2', 'BAD']), undefined, state, NOW, B, new Set()).evidence['racing'], ['CLEAN', 'CLEAN2']);
   /* A clean read older than `cleanForMs` is read again before a new pick. */
   assert.equal(gateWrite(pick('CLEAN'), undefined, state, NOW + B.cleanForMs, B, new Set()).outcome, 'waiting');
+  /* ★ A coin found unbought (Policy.oneCoin.unbought): no new pick, no held pick, and never a pick taken from the coin that holds it. */
+  state.unbought.set('THIN', { reason: 'few_holders', untilMs: NOW + MIN, times: 1 });
+  assert.equal(gateWrite(pick('THIN'), undefined, state, NOW, B, new Set()).evidence['reason'], 'few_holders');
+  assert.equal(gateWrite(pick('THIN'), prevOn('THIN'), state, NOW, B, new Set()).outcome, 'waiting', 'held before it was read, it is let go once it is');
+  const kept = gateWrite(pick('THIN'), prevOn('CLEAN'), state, NOW, B, back);
+  assert.deepEqual([kept.address, kept.outcome, kept.decidedAtMs], ['CLEAN', 'picked', NOW - MIN]);
+  assert.equal(gateWrite(pick('THIN'), prevOn('BAD'), state, NOW, B, new Set()).outcome, 'waiting', 'a bundle keeps nothing');
+  assert.equal(gateWrite(pick('THIN'), undefined, state, NOW + 2 * MIN, B, new Set()).evidence['reason'], 'few_holders', 'past its wait and not yet read again: still not picked');
 });
 
 test('★ a held coin\'s rug grace is stored with the pick and read back as the holder, so a restart does not restart it', () => {

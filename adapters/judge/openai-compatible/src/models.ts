@@ -16,6 +16,18 @@
 
 import { messageOf } from '@insidor/vendor-kit/http.ts';
 
+/**
+ * ★ A ROLE THE POLICY NAMES, AND THE ROUTER MODEL THAT PLAYS IT. The policy may not name a vendor (the vocabulary
+ * check), so a question that needs a particular model names a role, and this list says which model plays it.
+ * `strong-vision` (policy.v269, Policy.narrative.archive.character.model): Gemini 3.8 Flash, chosen 2026-11-28 on the
+ * 120 eye-checked same-character pairs (94% of its yeses right; Gemini 3.5 Flash Lite 89%, GPT-5.6 Luna 87%,
+ * Qwen3-VL 83%, Nemotron about 80%). A name not listed here is taken as the router's own model id.
+ */
+export const MODEL_ROLES: Readonly<Record<string, string>> = Object.freeze({ 'strong-vision': 'google/gemini-3.8-flash' });
+
+/** The router model id for a policy's model name: its role's model, or the name itself. */
+export const routerModelFor = (name: string): string => MODEL_ROLES[name] ?? name;
+
 export interface HostModel {
   readonly id: string;
   /** The host lists "image" among the model's inputs. */

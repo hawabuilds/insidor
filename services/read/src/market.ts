@@ -186,6 +186,31 @@ function readAhead(source: Pick<MarketData, 'coin'>, mint: string, asked: Timefr
   })();
 }
 
+/** Each view's candle length, for `staleCandles`. */
+const VIEW_MS: Readonly<Record<Timeframe, number>> = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '6h': 21_600_000, '1D': 86_400_000 };
+/** The source's newest candle counts as stale past this many of the view's candles, and never under an hour. */
+const STALE_CANDLES = 2;
+const STALE_MIN_MS = 3_600_000;
+
+/** Whether the newest candle is older than two of the view's candles (an hour at least) at `nowMs`. Pure. */
+export function staleCandles(candles: readonly { readonly t: number }[], timeframe: Timeframe, nowMs: number): boolean {
+  const newest = candles[candles.length - 1];
+  return newest !== undefined && nowMs - newest.t > Math.max(STALE_CANDLES * VIEW_MS[timeframe], STALE_MIN_MS);
+}
+
+/**
+ * The source's candles before our first one, then ours, when our newest candle is newer than the
+ * source's newest (the source stopped charting the coin; see marketOf); null when the source is as
+ * current as we are, or we hold no candles, and its answer stands as it is. Pure.
+ */
+export function joinStaleSource<C extends { readonly t: number }>(source: readonly C[], own: readonly C[] | null): C[] | null {
+  const ownFirst = own?.[0];
+  const ownLast = own?.[own.length - 1];
+  const sourceLast = source[source.length - 1];
+  if (own === null || ownFirst === undefined || ownLast === undefined || sourceLast === undefined || ownLast.t <= sourceLast.t) return null;
+  return [...source.filter((c) => c.t < ownFirst.t), ...own];
+}
+
 async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): Promise<CoinMarket & { readonly chartFromMs?: number | null }> {
   const heldTrades = deps.heldTrades ?? null;
   let own: Awaited<ReturnType<typeof ownMarket>> = null;
@@ -199,7 +224,28 @@ async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): P
   const older = deps.olderCoins ?? deps.market;
   if (deps.readAhead === true && (own === null || own.fromMs !== null)) readAhead(older, mint, timeframe);
   if (own === null) {
-    const source = await older.coin(mint, timeframe);
+    /* ★ A SOURCE THAT REFUSES (429s while its minute is spent) is not the end for a coin we recorded in
+       a token quote (2026-11-24: TRENCHER's page read "unavailable" on every view while we held its
+       chart): our recording in any quote answers, labelled where it starts; with none, the refusal stands. */
+    let source: Awaited<ReturnType<typeof older.coin>>;
+    try {
+      source = await older.coin(mint, timeframe);
+    } catch (e) {
+      if (heldTrades === null) throw e;
+      const mine = await ownMarket(mint, timeframe, { db: deps.db, heldTrades, pool: async () => null, now: Date.now }, { anyQuote: true }).catch(() => null);
+      if (mine === null) throw e;
+      return { pool: mine.pool, candles: mine.candles, trades: mine.trades, chartFromMs: mine.fromMs };
+    }
+    /* ★ A SOURCE THAT STOPPED CHARTING THE COIN, on this path too (2026-11-24): a coin quoted in a token
+       (TRENCHER in TTWO) has no own chart here, so the source's one candle from its launch curve stood
+       whenever the source answered. When the source's newest candle is stale, our recording in any
+       quote is read and, if it runs later, joined on (joinStaleSource). A coin the source charts up
+       to now costs no extra read. */
+    if (heldTrades !== null && source.candles !== null && source.candles.length > 0 && staleCandles(source.candles, timeframe, Date.now())) {
+      const mine = await ownMarket(mint, timeframe, { db: deps.db, heldTrades, pool: async () => source.pool, now: Date.now }, { anyQuote: true }).catch(() => null);
+      const joined = mine === null ? null : joinStaleSource(source.candles, mine.candles);
+      if (mine !== null && joined !== null) return { pool: mine.pool ?? source.pool, candles: joined, trades: mine.trades ?? source.trades };
+    }
     /* ★ THE MARKET SOURCE HAS NOTHING FOR THE COIN (a pool quoted in a token it does not price: DOOM in
        AMC, 2026-11-14). "No trades yet" would be false for a coin trading hundreds of times a day: our
        own recording answers instead, labelled where it starts (own-market.ts `anyQuote`). */
@@ -213,11 +259,21 @@ async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): P
     return source;
   }
   /* ★ RECORDED MID-LIFE (an older coin): the market source's whole history if it answers within
-     PARTIAL_WAIT_MS, else our own chart, labelled with where it starts (`fromMs`), and our latest trades. */
+     PARTIAL_WAIT_MS, else our own chart, labelled with where it starts (`fromMs`), and our latest trades.
+     ★ AND NEVER A SOURCE THAT STOPPED BEFORE OUR RECORDING DID (2026-11-24): a coin that left its
+     launch curve for a pool the source does not chart (TRENCHER, paired with a stock token) got the
+     curve's one 19 Nov candle on 1h while 1D drew our recording up to today, so each view told a
+     different price and the phone's chart, scaled by the cap now, drew today's price as a flat line
+     at 0. When our newest candle is newer than the source's, the source's history up to our first
+     candle is joined to ours: the whole life, ending now, on the pool that trades. */
   if (own.fromMs !== null) {
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), PARTIAL_WAIT_MS).unref());
     const source = await Promise.race([older.coin(mint, timeframe).catch(() => null), timeout]);
-    if (source !== null && source.candles !== null && source.candles.length > 0) return source;
+    if (source !== null && source.candles !== null && source.candles.length > 0) {
+      const joined = joinStaleSource(source.candles, own.candles);
+      if (joined === null) return source;
+      return { pool: own.pool ?? source.pool, candles: joined, trades: own.trades ?? source.trades };
+    }
     return { pool: source?.pool ?? own.pool, candles: own.candles, trades: own.trades ?? source?.trades ?? null, chartFromMs: own.fromMs };
   }
   if (own.trades !== null) return { pool: own.pool, candles: own.candles, trades: own.trades };

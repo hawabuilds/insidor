@@ -42,6 +42,10 @@ test('★ a launch\'s first second: buys, distinct buyers and the creator\'s ope
       blockShare: 102_000_000 / P.supplyTokens,
       firstBuyers: ['dev', 'w1', 'w2'],
       devSold: false,
+      /* The bundle: w1 bought twice inside the block, the creator never counts. */
+      blockBuyers: ['w1'],
+      bundleTokens: 2_000_000,
+      dev: 'dev',
     },
   ]);
   assert.deepEqual(o.take(T0 + MINUTE + 3_000), [], 'two rows a launch, never more');
@@ -80,7 +84,7 @@ test('an absence is not a zero: no opening buy is no dev to watch, and no trade 
   o.trade({ ...sell('someone', T0), coin: 'D' }, T0);
   o.trade({ coin: 'OTHER', side: 'buy', maker: 'x', usd: 1, sol: 1, tokens: 1, pool: 'pump', atMs: T0 }, T0);
   const rows = finals(o.take(T0 + MINUTE + 10_000));
-  assert.deepEqual(rows.find((r) => r.address === 'C'), { address: 'C', launchedAtMs: T0, buyers: 0, buys: 0, devBuyUsd: null, devBuySol: null, pool: null, blockShare: null, firstBuyers: [], devSold: null });
+  assert.deepEqual(rows.find((r) => r.address === 'C'), { address: 'C', launchedAtMs: T0, buyers: 0, buys: 0, devBuyUsd: null, devBuySol: null, pool: null, blockShare: null, firstBuyers: [], devSold: null, blockBuyers: null, bundleTokens: null, dev: null });
   const d = rows.find((r) => r.address === 'D');
   assert.equal(d?.devSold, null);
   assert.equal(d?.blockShare, 0);
@@ -94,4 +98,28 @@ test('a quote in another token leaves the SOL buy unknown, and a share over the 
   const [row] = o.take(T0 + MINUTE + 10_000);
   assert.equal(row?.devBuySol, null);
   assert.equal(row?.blockShare, null);
+});
+
+test('★ the bundle (0194): launch-block buyers other than the creator, their block tokens, capped at blockBuyersKept', () => {
+  const o = new LaunchOpens({ ...P, blockBuyersKept: 2 });
+  o.launched('C', T0, T0);
+  o.trade(buy('dev', T0, 400, 100_000_000, 3), T0);
+  o.trade(buy('b1', T0 + 50, 10, 30_000_000), T0);
+  o.trade(buy('b2', T0 + 60, 10, 20_000_000), T0);
+  o.trade(buy('b3', T0 + 70, 10, 10_000_000), T0);
+  o.trade(buy('b1', T0 + 80, 10, 5_000_000), T0);
+  o.trade(buy('late', T0 + P.blockWindowMs + 1, 10, 9_000_000), T0);
+  const row = o.take(T0 + 2_000)[0];
+  assert.deepEqual(row?.blockBuyers, ['b1', 'b2'], 'in buying order, at most blockBuyersKept; the creator and a buyer after the block are not the bundle');
+  assert.equal(row?.bundleTokens, 55_000_000, 'every block buy of the kept wallets, b3 past the cap left out');
+});
+
+test('a launch block with no buyer but the creator: an empty bundle, not an unknown one', () => {
+  const o = new LaunchOpens();
+  o.launched('C', T0, T0);
+  o.trade(buy('dev', T0, 400, 100_000_000, 3), T0);
+  o.trade(buy('w1', T0 + P.blockWindowMs + 50), T0);
+  const row = o.take(T0 + 2_000)[0];
+  assert.deepEqual(row?.blockBuyers, []);
+  assert.equal(row?.bundleTokens, 0);
 });

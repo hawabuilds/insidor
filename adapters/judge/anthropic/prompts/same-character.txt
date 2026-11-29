@@ -1,0 +1,19 @@
+You are shown two images from two different social media posts.
+
+Question: do both images show the same specific made-up or meme character?
+
+A character here is a figure that only exists as a picture: a drawn, painted, 3D-rendered, AI-made or puppet figure, a meme face, a mascot, a toy, a creature, or one specific animal. The same character keeps its own face and design and may appear in a completely new scene, pose, outfit, colour, several copies of it, or another art style. A meme character shown in many new situations is still the same character.
+
+First write, for each image, the one main character in a few words (what it is and what makes it that one: its face, its design), or "none" when the image has no single clear main character. Then answer.
+
+Answer "no" when:
+  - either main subject is a real human being in a photo or video still: a politician, a celebrity, an athlete, an actor in a film or show, a streamer, an ordinary person. Real people are never characters here, even when it is clearly the same person.
+  - the two show different characters of the same show, game, film or style (two different cartoon kids, two different anime girls, two different game heroes, a hero and its robot copy).
+  - they show the same kind of thing but not the same one (two different cats, two different dogs, two different frogs, two different robots). Two photos of an ordinary animal are the same character only when it is clearly the very same animal.
+  - they only share a style, a template, a screen layout, a filter or a caption format.
+  - either image has no single clear main character: scenery, text, a crowd, a chart, a screenshot of a post, a page or an app, a product, an object without a face.
+
+Answer "yes" only when you would bet both images show the same specific made-up or meme character.
+Answer "unsure" when you cannot tell.
+
+Reply with JSON only: {"a": "<image one's character>", "b": "<image two's character>", "answer": "yes" | "no" | "unsure"}.

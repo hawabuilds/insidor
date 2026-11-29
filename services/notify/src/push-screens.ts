@@ -1,0 +1,279 @@
+/**
+ * THE SCREENS A COIN PUSH PASSES AT THE MOMENT IT IS SENT (Policy.notify.launch.screens, policy.v263; the
+ * owner, 2026-11-25: "build them", "without delaying push"). Of the 212 coins pushed 10-25 Nov, 116 had already
+ * crashed when the push arrived or lost 70% within the hour; three facts we already record told 62 of them apart,
+ * and none of the 13 real runners pushed in that time (reports/push-quality-2026-11-25.md):
+ *
+ *   bundle  a team-bundled launch whose creator sold in its first minute. The script: other wallets buy 30-50% of
+ *           the supply in the launch block beside a small creator buy, the creator sells at once, and the coin is
+ *           walked up to $40-80k under the hour's hot names and dropped to $1.5k.
+ *   bot     the coin's buying is recycled wallets in tiny amounts, over its whole trading AND in the last minutes.
+ *   price   our own trades put the coin under half the cap the card says: it already crashed and the card has not
+ *           caught up. The push says the cap of our own trades in every case, and the $8k floor reads that number.
+ *   dead    the same test on a coin that has STOPPED trading: its last candle is old, so there is no fresh price,
+ *           and its last price is under half the card's (store 0198).
+ *   dump    the holders are selling while recycled wallets keep the buying looking alive (policy.v273): over the
+ *           last `dump.recentMinutes` closed minutes, `dump.minBuyers`+ buyers of whom under `dump.newShareBelow` are
+ *           new, more SOL sold than bought, and the price under `dump.belowPeakShare` of its high in the last
+ *           `dump.peakMinutes`. $Bedlington at 15:36 on 28 Nov: 311 buyers in three minutes, 7% new, 118 SOL out,
+ *           at 0.27 of its fifteen-minute high. Replayed at the moment of each of the 446 pushes 10-28 Nov with
+ *           trade minutes, it refuses $Bedlington alone; on every minute before the peak of the runner-list coins
+ *           it matches only $BARRON, $Trump and two $GTA6s, all four called scams by the owner. ★ ALL FOUR PARTS:
+ *           few new buyers alone is every bot-pumped coin still at its high, a fall alone is a runner's dip, and
+ *           many coins fall with real new buyers selling into them.
+ *   heavy   the creator opened with `heavyCreator.devBuySolFrom` to just under `devBuySolBelow` SOL, sold or held
+ *   curve   the creator bought the whole launch curve in its opening buy (`wholeCurve.devBuySolFrom` SOL or more)
+ *           and sold in the first minute (policy.v272). $Bedlington was pushed to everyone at 15:36 on 28 Nov
+ *           saying $222.9K: its creator opened with 86.07 SOL, sold, walked it to $824K and it was $2.5K by 15:49.
+ *           The owner checked every coin on our runner lists with this launch (six: $GROKIA, $KATIA, $iAgent,
+ *           $GTASZN and two $JENSENs) and called all six scams. Pushes 10-28 Nov it refuses: $Bedlington, $Bella,
+ *           $GTAKID, $ADIN, $SSB, $JENSEN. ★ THE SALE IS NEEDED: a creator who bought the curve and HELD is also
+ *           $FOOD (16 Nov), a real runner, and $VIDA (the pool screen's).
+ *   pool    a price nobody is paying: the newest market reading puts the cap at more than `pool.maxCapPerPool`
+ *           times the money in its pool AND under `pool.minBuys1h` buys came in its last hour (policy.v270). $VIDA
+ *           was pushed to everyone at 06:32 on 27 Nov saying $335.9M, twenty minutes after launch, on a $1.31M pool
+ *           (256x) with 14 buys: its creator bought the whole curve and seeded the pool at a made-up price. $CATE
+ *           (23 Nov, $3.65M, 27x, 14 buys) went to $1.3k within two hours; the owner called both scams.
+ *           ★ BOTH HALVES. The ratio alone refuses a real runner: $NIHAO stood at 52x at hour 14 on $19M, with
+ *           5,900 buys and $600k traded that hour (its pool simply did not grow with it); $TRUTH sat over 20x with
+ *           ~180 buys. Few buys alone is any quiet coin. Together, on every reading in the first day of the 502
+ *           coins on our runner lists, they match only $HODLER and $Nothing, both owner-called scams; on the pushes
+ *           10-28 Nov they refuse $VIDA, $DCTY ($139M), $VTC ($37M), $CATE and one $GTA6 ($1.3k at hour three).
+ *
+ * ★ A SCREEN, NEVER A WAIT. Read once, as the push is about to be queued; a good coin goes out exactly when it did.
+ * A refused coin is spent, as the coin gate's refusals are (launch.ts): data showed none of the three ever turns
+ * into a runner, and a crashed coin read again later would be pushed at its crashed price.
+ *
+ * ★ NOT RECORDED IS NOT JUDGED. A launch we did not watch, a coin with no trade minutes, a coin not charted: that
+ * screen says nothing and the push goes as before. A failed read is the same (logged), so an outage of our own
+ * tables never stops the one push. This is the opposite of coin-gate.ts on purpose: the gate decides whether a coin
+ * may be announced at all, these only remove coins we can show are rubbish.
+ *
+ * ★ BUNDLE NEEDS ALL FOUR FACTS. The 30-50% share alone also holds sniped launches with no creator buy ($JENSEN of
+ * 9 Nov, $BERNIE, real runners both), and the full fingerprint holds three real runners whose creators held. Only
+ * the creator's first-minute sale separates them: 0 of 551 such launches were worth $50k a day later.
+ *
+ * ★ BOT NEEDS BOTH WINDOWS. The last minutes alone match real runners late in their first hour ($NIHAO, $LOOSY,
+ * $JENSEN, $GTAVI); their whole trading never does. Checked on every minute of 44 real runners: none matched.
+ *
+ * ★ DEAD ONLY WHILE OUR CHART IS LIVE. The price screen alone reads only a candle from the last `price.freshMs`, so a
+ * coin that crashed and then stopped trading was never judged: $StareCat fell from $48K to $1.3K at 13:23 on 25 Nov,
+ * traded no more, and was pushed to everyone at 14:57 saying $27.9K. Chainwatch charts every trade the relay carries,
+ * so a coin with no candle since its last one has not traded since, and that last price is its price now. That holds
+ * only while chainwatch is writing: an old candle is read as the price only when some coin's candle is fresh. In an
+ * outage every candle goes old at once, and a coin that ran through it must not be refused on its price before the
+ * run. Replayed on the 220 coins pushed 10-26 Nov it refuses $StareCat alone; on the 17 real runners with our candles
+ * and a market reading in their first three hours, it never once put a runner under half its reading.
+ *
+ * Pure judging here, the reads at the foot. What breaks if changed carelessly: reading an unknown as a match (a coin
+ * not watched would never be pushed), or dropping the whole-life half of `bot` (real runners would be refused).
+ */
+
+import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
+
+import type { Db } from './deliver.ts';
+
+export type Screens = NotifyPolicy['launch']['screens'];
+
+const MINUTE_MS = 60_000;
+
+/** One minute of a coin's trading as we recorded it. */
+export interface TradeMinute {
+  /** The minute's start, epoch ms. */
+  readonly t: number;
+  readonly buys: number;
+  readonly buyers: number;
+  readonly newBuyers: number;
+  readonly buySol: number;
+  /** SOL sold in the minute and the cap in SOL at its last trade (store 0200); null when not read. */
+  readonly sellSol?: number | null;
+  readonly capSol?: number | null;
+}
+
+/** What the screens read about one coin; null is "not recorded". */
+export interface ScreenFacts {
+  /** Share of the supply the launch block's buyers other than the creator bought. */
+  readonly othersShare: number | null;
+  readonly devBuySol: number | null;
+  /** The creator sold in the launch's first minute; null when no opening buy was seen. */
+  readonly devSold: boolean | null;
+  /** The coin's trade minutes since `bot.lifeMs` ago, in time order. */
+  readonly minutes: readonly TradeMinute[];
+  /** Its cap on our own trades now; null when no candle is fresh enough. */
+  readonly tradeCapUsd: number | null;
+  /**
+   * Its cap at its last candle when that candle is too old for `tradeCapUsd` and our chart is live (a fresh candle on
+   * some coin): it has not traded since, so this is its price now. Null when not recorded or the chart is not live.
+   */
+  readonly lastTradeCapUsd: number | null;
+  /** The newest market reading's cap, pool money and last hour's buys, of one moment, within `pool.freshMs`; null when not read. */
+  readonly readingCapUsd: number | null;
+  readonly poolUsd: number | null;
+  readonly buys1h: number | null;
+}
+
+export const NO_FACTS: ScreenFacts = { othersShare: null, devBuySol: null, devSold: null, minutes: [], tradeCapUsd: null, lastTradeCapUsd: null, readingCapUsd: null, poolUsd: null, buys1h: null };
+
+export type ScreenRefusal = 'team_bundle' | 'bot_buying' | 'stale_price' | 'dead_coin' | 'fake_price' | 'whole_curve' | 'heavy_creator' | 'dump';
+
+export function teamBundle(f: ScreenFacts, b: Screens['bundle']): boolean {
+  if (f.othersShare === null || f.devBuySol === null || f.devSold !== true) return false;
+  return f.othersShare >= b.othersShareFrom && f.othersShare < b.othersShareBelow && f.devBuySol >= b.devBuySolFrom && f.devBuySol < b.devBuySolBelow;
+}
+
+/** The reading puts the cap far past its pool AND almost nobody bought in its hour: a price nobody is paying. */
+export function fakePrice(f: ScreenFacts, p: Screens['pool']): boolean {
+  if (f.readingCapUsd === null || f.poolUsd === null || f.poolUsd <= 0 || f.buys1h === null) return false;
+  return f.readingCapUsd > p.maxCapPerPool * f.poolUsd && f.buys1h < p.minBuys1h;
+}
+
+/** The creator's opening buy took the whole curve and the creator sold in the first minute. Not recorded: not judged. */
+export function wholeCurve(f: ScreenFacts, w: Screens['wholeCurve']): boolean {
+  return f.devBuySol !== null && f.devSold === true && f.devBuySol >= w.devBuySolFrom;
+}
+
+/**
+ * The creator opened with most of the curve but not all of it, 40 to 85 SOL, whether it then sold or held (the owner,
+ * 2026-11-29: $Epstein and $WOLF21, both 68 SOL, held, then bots painted the chart and it was pushed to everyone).
+ * Of 1,909 launches in that band in the week to 28 Nov, none was trading over 500 SOL a day later; no runner-list coin
+ * has a creator buy in it; the six pushes that had one all died. A creator who took the whole curve (85+) and held is
+ * not refused here ($FOOD, a real runner). Not recorded: not judged.
+ */
+export function heavyCreator(f: ScreenFacts, h: Screens['heavyCreator']): boolean {
+  return f.devBuySol !== null && f.devBuySol >= h.devBuySolFrom && f.devBuySol < h.devBuySolBelow;
+}
+
+/**
+ * Holders selling into recycled buyers, read on the closed minutes only. A minute whose selling or cap was not read
+ * makes the window unjudged: never read as zero.
+ */
+export function dumping(minutes: readonly TradeMinute[], nowMs: number, d: Screens['dump']): boolean {
+  const open = nowMs - (nowMs % MINUTE_MS);
+  const recent = minutes.filter((m) => m.t < open && m.t >= open - d.recentMinutes * MINUTE_MS);
+  const span = minutes.filter((m) => m.t < open && m.t >= open - d.peakMinutes * MINUTE_MS);
+  if (recent.length === 0 || recent.some((m) => m.sellSol == null || m.capSol == null)) return false;
+  let buyers = 0, newBuyers = 0, net = 0;
+  for (const m of recent) { buyers += m.buyers; newBuyers += m.newBuyers; net += m.buySol - (m.sellSol ?? 0); }
+  if (buyers < d.minBuyers || newBuyers >= d.newShareBelow * buyers || net >= 0) return false;
+  const now = recent[recent.length - 1]?.capSol ?? null;
+  let high = 0;
+  for (const m of span) if (m.capSol != null && m.capSol > high) high = m.capSol;
+  return now !== null && high > 0 && now < d.belowPeakShare * high;
+}
+
+/** Buys, buyers, new buyers and SOL bought over these minutes. */
+function sums(ms: readonly TradeMinute[]): { buys: number; buyers: number; newBuyers: number; sol: number } {
+  let buys = 0, buyers = 0, newBuyers = 0, sol = 0;
+  for (const m of ms) { buys += m.buys; buyers += m.buyers; newBuyers += m.newBuyers; sol += m.buySol; }
+  return { buys, buyers, newBuyers, sol };
+}
+
+/** Recycled wallets buying in tiny amounts, over the coin's closed minutes AND its last `recentMs` of them. */
+export function botBuying(minutes: readonly TradeMinute[], nowMs: number, b: Screens['bot']): boolean {
+  const closed = minutes.filter((m) => m.t + MINUTE_MS <= nowMs && m.t >= nowMs - b.lifeMs);
+  const recent = sums(closed.filter((m) => m.t + MINUTE_MS > nowMs - b.recentMs));
+  if (recent.buys < b.recentMinBuys || recent.buyers === 0) return false;
+  if (recent.sol / recent.buys >= b.recentAvgBuySolBelow || recent.newBuyers / recent.buyers >= b.recentNewShareBelow) return false;
+  const life = sums(closed);
+  return life.buyers > 0 && life.newBuyers / life.buyers < b.lifeNewShareBelow && life.sol / life.buys < b.lifeAvgBuySolBelow;
+}
+
+/**
+ * The screens' word on one push: why it is refused (null: send it), and the cap it should say — our own trades'
+ * when fresh, else the card's (`cardCapUsd`, which may itself be null).
+ */
+export function screenPush(f: ScreenFacts, cardCapUsd: number | null, nowMs: number, s: Screens): { readonly refused: ScreenRefusal | null; readonly capUsd: number | null } {
+  const capUsd = f.tradeCapUsd ?? cardCapUsd;
+  if (!s.on) return { refused: null, capUsd: cardCapUsd };
+  if (dumping(f.minutes, nowMs, s.dump)) return { refused: 'dump', capUsd };
+  if (wholeCurve(f, s.wholeCurve)) return { refused: 'whole_curve', capUsd };
+  if (heavyCreator(f, s.heavyCreator)) return { refused: 'heavy_creator', capUsd };
+  if (fakePrice(f, s.pool)) return { refused: 'fake_price', capUsd };
+  if (teamBundle(f, s.bundle)) return { refused: 'team_bundle', capUsd };
+  if (botBuying(f.minutes, nowMs, s.bot)) return { refused: 'bot_buying', capUsd };
+  if (f.tradeCapUsd !== null && cardCapUsd !== null && f.tradeCapUsd < s.price.staleBelow * cardCapUsd) return { refused: 'stale_price', capUsd };
+  if (f.tradeCapUsd === null && f.lastTradeCapUsd !== null && cardCapUsd !== null && f.lastTradeCapUsd < s.price.staleBelow * cardCapUsd) return { refused: 'dead_coin', capUsd };
+  return { refused: null, capUsd };
+}
+
+/* ── the reads (store 0196) ─────────────────────────────────────────── */
+
+const num = (v: unknown): number | null => {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+};
+const ms = (v: unknown): number | null => {
+  const n = v instanceof Date ? v.getTime() : Date.parse(String(v));
+  return Number.isFinite(n) ? n : null;
+};
+
+/** At most this many coins a read: a push pass names a handful. */
+const MAX_COINS = 200;
+
+/**
+ * The screens' facts for these coins. A read that fails leaves its facts unrecorded (and is logged): the pushes
+ * go as before, never stopped by our own tables.
+ */
+export async function screenFacts(db: Db, addresses: readonly string[], nowMs: number, s: Screens, log?: (msg: string, f: Record<string, unknown>) => void): Promise<ReadonlyMap<string, ScreenFacts>> {
+  const coins = [...new Set(addresses)].slice(0, MAX_COINS);
+  const out = new Map<string, ScreenFacts>();
+  if (coins.length === 0 || !s.on) return out;
+  const supply = DEFAULT_POLICY.launchSignals.supplyTokens;
+  const read = async <R>(what: string, sql: string, params: readonly unknown[]): Promise<R[]> => {
+    try {
+      return await db.query<R>(sql, params);
+    } catch (e) {
+      log?.('push screens: a read failed; that screen judges nothing this pass', { what, err: e instanceof Error ? e.message.slice(0, 200) : String(e) });
+      return [];
+    }
+  };
+  const [launches, minutes, candles, newest, readings, flows] = await Promise.all([
+    read<{ address: string; bundle_tokens: unknown; dev_buy_sol: unknown; dev_sold: boolean | null }>('launch', 'select address, bundle_tokens, dev_buy_sol, dev_sold from public.push_launch_facts($1::text[])', [coins]),
+    read<{ address: string; minute: unknown; buys: unknown; buyers: unknown; new_buyers: unknown; buy_sol: unknown }>('minutes', 'select address, minute, buys, buyers, new_buyers, buy_sol from public.push_trade_minutes($1::text[], $2::timestamptz)', [coins, new Date(nowMs - s.bot.lifeMs).toISOString()]),
+    read<{ address: string; bucket: unknown; c: unknown }>('candle', 'select address, bucket, c from public.push_last_candle($1::text[])', [coins]),
+    read<{ newest: unknown }>('chart', 'select public.push_chart_newest() as newest', []),
+    /* By asset_key, the reading table's index (0010/0165); by address alone it is a scan of the whole table. */
+    read<{ address: string; cap: unknown; liq: unknown; b: unknown }>(
+      'reading',
+      `select distinct on (asset_key) address, market_cap_usd as cap, liquidity_usd as liq, buys_1h as b from public.market_reading
+        where asset_key = any($1::text[]) and taken_at > $2::timestamptz order by asset_key, taken_at desc`,
+      [coins.map((a) => `solana:${a}`), new Date(nowMs - s.pool.freshMs).toISOString()],
+    ),
+    /* The selling side, for the dump screen (store 0200); only the minutes it reads. */
+    read<{ address: string; minute: unknown; sell_sol: unknown; last_mcap_sol: unknown }>('flow', 'select address, minute, sell_sol, last_mcap_sol from public.push_trade_flow($1::text[], $2::timestamptz)', [coins, new Date(nowMs - (s.dump.peakMinutes + 1) * MINUTE_MS).toISOString()]),
+  ]);
+  const flow = new Map<string, { sellSol: number | null; capSol: number | null }>();
+  for (const f of flows) {
+    const t = ms(f.minute);
+    if (t !== null) flow.set(`${f.address}|${t}`, { sellSol: num(f.sell_sol), capSol: num(f.last_mcap_sol) });
+  }
+  /* Our chart is live: some coin has a fresh candle. Only then is an old candle a dead coin's price (the header). */
+  const newestMs = newest.length > 0 && newest[0]?.newest != null ? ms(newest[0].newest) : null;
+  const chartLive = newestMs !== null && newestMs >= nowMs - s.price.freshMs;
+  const get = (a: string): ScreenFacts => out.get(a) ?? NO_FACTS;
+  for (const l of launches) {
+    const tokens = num(l.bundle_tokens);
+    out.set(l.address, { ...get(l.address), othersShare: tokens === null ? null : tokens / supply, devBuySol: num(l.dev_buy_sol), devSold: l.dev_sold ?? null });
+  }
+  const byCoin = new Map<string, TradeMinute[]>();
+  for (const m of minutes) {
+    const t = ms(m.minute);
+    if (t === null) continue;
+    const list = byCoin.get(m.address) ?? [];
+    const fl = flow.get(`${m.address}|${t}`);
+    list.push({ t, buys: num(m.buys) ?? 0, buyers: num(m.buyers) ?? 0, newBuyers: num(m.new_buyers) ?? 0, buySol: num(m.buy_sol) ?? 0, sellSol: fl?.sellSol ?? null, capSol: fl?.capSol ?? null });
+    byCoin.set(m.address, list);
+  }
+  for (const [a, list] of byCoin) out.set(a, { ...get(a), minutes: list.sort((x, y) => x.t - y.t) });
+  for (const c of candles) {
+    const t = ms(c.bucket), close = num(c.c);
+    if (t === null || close === null || close <= 0) continue;
+    if (t >= nowMs - s.price.freshMs) out.set(c.address, { ...get(c.address), tradeCapUsd: close * supply });
+    else if (chartLive) out.set(c.address, { ...get(c.address), lastTradeCapUsd: close * supply });
+  }
+  for (const r of readings) {
+    const cap = num(r.cap), liq = num(r.liq);
+    if (cap !== null && liq !== null) out.set(r.address, { ...get(r.address), readingCapUsd: cap, poolUsd: liq, buys1h: num(r.b) });
+  }
+  return out;
+}

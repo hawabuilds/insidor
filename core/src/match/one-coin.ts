@@ -173,7 +173,12 @@ export interface MatchPost {
   readonly text?: string | null;
 }
 
-export type MatchEvidence = 'link' | 'name_judge' | 'name_guess' | 'name_text' | 'name_stated' | 'picture' | 'existing' | 'missed_runner';
+/**
+ * `character` (policy.v264): the post joined a narrative because the open model said it shows that
+ * narrative's made-up character, and the coin is one the narrative's other posts are tied to by a link or a
+ * picture (services/runner work/character-coins.ts). Always beside `existing`: it is judged as an older coin.
+ */
+export type MatchEvidence = 'link' | 'name_judge' | 'name_guess' | 'name_text' | 'name_stated' | 'picture' | 'existing' | 'missed_runner' | 'character';
 
 export interface LaunchMatch {
   readonly itemId: string;

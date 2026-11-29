@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { embeddedWallet, emailErrorOf, tokenExpiresAt, type Broadcast } from './store.ts';
+import { embeddedWallet, emailErrorOf, NotOwnWallet, providerWallets, tokenExpiresAt, type Actions, type Broadcast } from './store.ts';
 
 function setup(opts: { broadcast?: Broadcast; sign?: (p: Uint8Array) => Promise<Uint8Array>; exportWindow?: () => Promise<unknown>; email?: { send?: () => Promise<void>; login?: () => Promise<void> }; renew?: () => Promise<string | null>; now?: () => number } = {}) {
   const { wallet, bridge } = embeddedWallet({ ...(opts.broadcast === undefined ? {} : { broadcast: opts.broadcast }), ...(opts.now === undefined ? {} : { now: opts.now }) });
@@ -272,4 +272,64 @@ test('with no sign-in configured, the email calls answer unavailable', async () 
   const { wallet } = embeddedWallet();
   assert.equal(await wallet.sendEmailCode('a@b.co'), 'unavailable');
   assert.equal(await wallet.signInWithEmailCode('123456'), 'unavailable');
+});
+
+/* ── the pot ─────────────────────────────────────────────────────────── */
+
+const privy = (address: string, walletIndex: number | null, imported = false) => ({ type: 'wallet', chainType: 'solana', walletClientType: 'privy', address, walletIndex, imported });
+
+test('★ the pot is never the primary wallet, whichever order the vendor lists them in', () => {
+  assert.deepEqual(providerWallets([privy('Main', 0)]), { primary: 'Main', pots: [] });
+  assert.deepEqual(providerWallets([privy('Pot', 1), privy('Main', 0)]), { primary: 'Main', pots: ['Pot'] });
+  assert.deepEqual(providerWallets([privy('Main', 0), privy('Pot', 1)]), { primary: 'Main', pots: ['Pot'] });
+  /* An index the vendor did not report: the old rule, the first one listed. */
+  assert.deepEqual(providerWallets([privy('Old', null)]), { primary: 'Old', pots: [] });
+  /* An imported wallet is the person's own, never taken for a pot. */
+  assert.deepEqual(providerWallets([privy('Imp', 1, true), privy('Pot', 2)]), { primary: 'Imp', pots: ['Pot'] });
+  /* Outside wallets and other chains are neither. */
+  assert.deepEqual(providerWallets([{ type: 'wallet', chainType: 'solana', walletClientType: 'phantom', address: 'Ph', walletIndex: null }, { type: 'wallet', chainType: 'ethereum', walletClientType: 'privy', address: '0x', walletIndex: 0 }]), { primary: null, pots: [] });
+  /* Only a pot: no primary is invented from it. */
+  assert.deepEqual(providerWallets([privy('Pot', 1)]), { primary: null, pots: ['Pot'] });
+});
+
+function potSetup(extra: Partial<Actions>, broadcast: Broadcast = async () => ({ ok: true, ref: 'sig' })) {
+  const { wallet, bridge } = embeddedWallet({ broadcast });
+  bridge.actions({
+    signIn: () => undefined, signOut: async () => undefined, showExport: async () => undefined, linkWallet: () => undefined,
+    sendEmailCode: async () => undefined, loginWithEmailCode: async () => undefined,
+    signTransaction: async (p) => p, renewToken: async () => null,
+    ...extra,
+  });
+  bridge.snapshot({ ready: true, signedIn: true, address: 'Main' });
+  return wallet;
+}
+
+test('★ creating the pot answers its address, a closed prompt is refused, and the main wallet is never handed back as the pot', async () => {
+  const grants: unknown[] = [];
+  const made = potSetup({ createPot: async (g) => { grants.push(g); return 'Pot'; } });
+  assert.deepEqual(await made.createPot?.({ signerId: 's1', limitsId: 'l1' }), { kind: 'created', account: 'Pot' });
+  assert.deepEqual(grants, [{ signerId: 's1', limitsId: 'l1' }]);
+  assert.deepEqual(made.state(), { kind: 'connected', account: 'Main', network: 'solana:mainnet' }, 'the connected account is still the first wallet');
+  const same = potSetup({ createPot: async () => 'Main' });
+  assert.deepEqual(await same.createPot?.({ signerId: 's', limitsId: 'l' }), { kind: 'failed', code: 'internal' });
+  const closed = potSetup({ createPot: async () => Promise.reject(new Error('User exited the flow')) });
+  assert.deepEqual(await closed.createPot?.({ signerId: 's', limitsId: 'l' }), { kind: 'refused' });
+  const none = potSetup({});
+  assert.deepEqual(await none.createPot?.({ signerId: 's', limitsId: 'l' }), { kind: 'unavailable' });
+});
+
+test('★ a withdrawal is signed by the named wallet and sent; a wallet that is not the person\'s is unavailable, never signed', async () => {
+  const signedBy: string[] = [];
+  const w = potSetup({
+    signTransactionWith: async (from, p) => {
+      if (from !== 'Pot') throw new NotOwnWallet();
+      signedBy.push(from);
+      return p;
+    },
+  });
+  assert.deepEqual(await w.signAndSendTransactionFrom?.('Pot', new Uint8Array([1])), { kind: 'sent', ref: 'sig' });
+  assert.deepEqual(await w.signAndSendTransactionFrom?.('Stranger', new Uint8Array([1])), { kind: 'unavailable' });
+  assert.deepEqual(signedBy, ['Pot']);
+  const declined = potSetup({ signTransactionWith: async () => Promise.reject(new Error('User rejected the request')) });
+  assert.deepEqual(await declined.signAndSendTransactionFrom?.('Pot', new Uint8Array([1])), { kind: 'refused' });
 });

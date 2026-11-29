@@ -83,6 +83,12 @@ export function readMetadata(raw: unknown, gateway: string): CoinMetadata {
 
 export interface MetadataFetchConfig {
   readonly gateway: string;
+  /**
+   * The gateway the document's picture link is written on, when not `gateway`. The picture readers (the
+   * logo mirror, the phone) try the host a link names first, so a document read through a backup gateway
+   * keeps its picture on a host those readers already know, never on whichever gateway served the text.
+   */
+  readonly pictureGateway?: string;
   readonly fetch: typeof globalThis.fetch;
   readonly timeoutMs: number;
   readonly maxBytes: number;
@@ -105,7 +111,7 @@ export async function fetchMetadata(uri: string | null, config: MetadataFetchCon
   } catch {
     throw new VendorShapeError(VENDOR, 'body', 'is not JSON');
   }
-  return { kind: 'read', cid, metadata: readMetadata(parsed, config.gateway) };
+  return { kind: 'read', cid, metadata: readMetadata(parsed, config.pictureGateway ?? config.gateway) };
 }
 
 async function readCapped(response: Response, maxBytes: number): Promise<string> {

@@ -27,6 +27,11 @@ export interface LaunchOpenWrite {
   readonly blockShare: number | null;
   readonly firstBuyers: readonly string[];
   readonly devSold: boolean | null;
+  /** The launch block's buyers other than the creator, and their tokens (0194); null or absent: not watched, left NULL. */
+  readonly blockBuyers?: readonly string[] | null;
+  readonly bundleTokens?: number | null;
+  /** The opening buy's maker (0195); null or absent: not seen, left NULL. */
+  readonly dev?: string | null;
 }
 
 /** Postgres's undefined_column: a column a later migration adds is not there yet. */
@@ -87,6 +92,53 @@ export class PgChartRepo {
   readonly #listed: ListedState = { watchSince: new Map(), picks: new Map(), watchNewestMs: null, pickNewestMs: null };
   /** Set once an insert named a column 0154 adds and Postgres had none: write 0150's columns until restart. */
   #before0154 = false;
+  #before0194 = false;
+
+  /**
+   * ★ EACH LAUNCH'S BUNDLE (0194): the launch block's buyers and their tokens, filled in once (the first
+   * row that carries them; a launch's block is over well before its first-second row). Before 0194 is
+   * applied, skipped, as 0154's columns are above. Empty lists stay empty, never NULL: NULL means the
+   * block was not watched.
+   */
+  async #writeBundles(rows: readonly LaunchOpenWrite[]): Promise<void> {
+    const kept = rows.filter((r) => r.blockBuyers !== undefined && r.blockBuyers !== null && r.bundleTokens !== undefined && r.bundleTokens !== null);
+    if (kept.length === 0 || this.#before0194) {
+      await this.#writeDevs(rows);
+      return;
+    }
+    try {
+      await this.#db.query(
+        `update internal.launch_open o
+            set block_buyers = case when x.f = '' then '{}'::text[] else string_to_array(x.f, ' ') end, bundle_tokens = x.t
+           from unnest($1::text[], $2::text[], $3::float8[]) as x(a, f, t)
+          where o.address = x.a and o.block_buyers is null`,
+        [kept.map((r) => r.address), kept.map((r) => (r.blockBuyers ?? []).join(' ')), kept.map((r) => r.bundleTokens ?? 0)],
+      );
+    } catch (e) {
+      if (!missingColumn(e)) throw e;
+      this.#before0194 = true;
+    }
+    await this.#writeDevs(rows);
+  }
+
+  #before0195 = false;
+
+  /** Each launch's creator wallet (0195), filled in once; skipped before 0195, as 0194's columns are. */
+  async #writeDevs(rows: readonly LaunchOpenWrite[]): Promise<void> {
+    const kept = rows.filter((r) => typeof r.dev === 'string' && r.dev !== '');
+    if (kept.length === 0 || this.#before0195) return;
+    try {
+      await this.#db.query(
+        `update internal.launch_open o set dev = x.d
+           from unnest($1::text[], $2::text[]) as x(a, d)
+          where o.address = x.a and o.dev is null`,
+        [kept.map((r) => r.address), kept.map((r) => r.dev as string)],
+      );
+    } catch (e) {
+      if (!missingColumn(e)) throw e;
+      this.#before0195 = true;
+    }
+  }
 
   constructor(db: Db) {
     this.#db = db;
@@ -228,6 +280,7 @@ export class PgChartRepo {
             where excluded.dev_sold is not null and internal.launch_open.dev_sold is distinct from excluded.dev_sold`,
           [...first, rows.map((r) => r.devBuySol), rows.map((r) => r.pool), rows.map((r) => r.blockShare), rows.map((r) => r.firstBuyers.join(' ')), rows.map((r) => r.devSold)],
         );
+        await this.#writeBundles(rows);
         return;
       } catch (e) {
         if (!missingColumn(e)) throw e;

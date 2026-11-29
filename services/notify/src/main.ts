@@ -17,6 +17,8 @@ import pg from 'pg';
 import { DEFAULT_POLICY } from '@insidor/contracts';
 import { portfolioReader, positionsFrom, tradesFromTx } from '@insidor/chain-portfolio';
 import { privyIdentity } from '@insidor/identity-privy';
+import { walletApi } from '@insidor/identity-privy/wallets.ts';
+import { chainClient } from '@insidor/venue-solana-pumpfun';
 import { dexscreenerQuotes } from '@insidor/market-dexscreener';
 import { webPushSender } from '@insidor/push-webpush';
 import { curveOf } from '@insidor/venue-solana-pumpfun/curve-facts.ts';
@@ -25,6 +27,7 @@ import { ALARM_LOOP_MS, alarmMemory, checkAlarms, JUDGE_VENDOR_OF_ROLE } from '.
 import { checkHealth, HEALTH_LOOP_MS, healthMemory } from './health-alarm.ts';
 import { checkJunk, JUNK_LOOP_MS, junkMemory } from './junk.ts';
 import { checkLaunches, queuePicks } from './launch.ts';
+import { claimPotBuys, NO_POT, runPotBuys, runPotSells, type PotEnv } from './pot.ts';
 import { loadNotifyConfig } from './config.ts';
 import { checkBlowingUp } from './blowing-up.ts';
 import { checkCreatorBuyers, type CreatorState } from './creator-buyers.ts';
@@ -78,8 +81,40 @@ const fetchText = async (url: string): Promise<string | null> => {
   return text.slice(0, METADATA_MAX_BYTES);
 };
 
+/* ★ The pot (pot.ts): the provider's wallet list (app secret only, no signing key here) and the chain's balance read. */
+const potChain = cfg.rpcUrl === null ? null : chainClient({ launchpadBaseUrl: '', rpcUrl: cfg.rpcUrl, fetch: globalThis.fetch });
+const potWallets = cfg.pot.appSecret === null ? null : walletApi({ appId: cfg.appId, appSecret: cfg.pot.appSecret, fetch: globalThis.fetch });
+const potEnv: PotEnv = {
+  ...NO_POT,
+  tradeUrl: cfg.pot.tradeUrl,
+  secret: cfg.pot.secret,
+  signerId: cfg.pot.signerId,
+  policyId: cfg.pot.policyId,
+  userWallets: potWallets === null ? null : (userId) => potWallets.userWallets(userId),
+  tokenBalance: potChain === null ? null : async (owner, mint) => {
+    const b = await potChain.tokenBalance(owner, mint);
+    return /^\d+$/.test(b.amount) ? BigInt(b.amount) : null;
+  },
+  log: (msg, f) => log('info', msg, f),
+};
+/* A coin push queued: every pot that is on claims its buy in the same pass (pot.ts claimPotBuys). */
+const onPushed = async (c: { address: string; symbol: string; itemId: string | null; capUsd: number | null; everyPickOnly: boolean }): Promise<void> => {
+  try {
+    const n = await claimPotBuys(db, P.pot, c);
+    if (n > 0) {
+      log('info', 'pot buys claimed', { address: c.address, pots: n });
+      /* ★ Bought the moment the push is queued, not at the next buy pass: not awaited, so the push pass goes on.
+         The pass below stays as the net; only one of them can move a claim to sent (pot.ts runPotBuys). */
+      void runPotBuys(db, P.pot, potEnv, Date.now()).catch((e: unknown) => log('error', 'pot buys failed', { err: e instanceof Error ? e.message.slice(0, 200) : String(e) }));
+    }
+  } catch (e) {
+    log('error', 'pot claim failed', { address: c.address, err: e instanceof Error ? e.message.slice(0, 200) : String(e) });
+  }
+};
+
 const deps = {
   db,
+  pot: potEnv,
   identity: privyIdentity({ appId: cfg.appId }),
   push,
   pushOn: cfg.notifyOn,
@@ -123,9 +158,17 @@ if (cfg.notifyOn) {
   /* New followers and likes, pushed as one group (deliver.ts `deliverGroups`). */
   every(P.deliverLoopMs, 'grouped pushes', async () => (await deliverGroups(deps)).length);
   /* THE ONE PUSH (2026-10-20, launch.ts): a coin just launched and picked for a For You post, to everyone. Every other kind below is listed only. */
-  every(P.pipelineLoopMs, 'launch alerts', () => checkLaunches(db, { policy: P, now: Date.now, quotes }));
+  every(P.pipelineLoopMs, 'launch alerts', () => checkLaunches(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f), onPushed }));
   /* Every pick (launch.ts queuePicks), only to the people who switched it on. */
-  every(P.pipelineLoopMs, 'every pick alerts', () => queuePicks(db, { policy: P, now: Date.now, quotes }));
+  every(P.pipelineLoopMs, 'every pick alerts', () => queuePicks(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f), onPushed }));
+  /* The pot (pot.ts): claimed buys sent at once, held coins measured against their take-profit rules. */
+  /* Not awaited: a buy waiting on the chain must not hold the next push's buy. Two passes over one claim are safe —
+     only one can move it from claimed to sent (pot.ts runPotBuys). */
+  every(P.pot.buyLoopMs, 'pot buys', async () => {
+    void runPotBuys(db, P.pot, potEnv, Date.now()).then((n) => n > 0 && log('info', 'pot buys sent', { n }), (e: unknown) => log('error', 'pot buys failed', { err: e instanceof Error ? e.message.slice(0, 200) : String(e) }));
+    return 0;
+  });
+  every(P.pot.sellLoopMs, 'pot sells', () => runPotSells(db, P.pot, potEnv, Date.now()));
   /* The notification design (2026-10-18): For You posts and new narratives blowing up, starred narratives' speed and big accounts. */
   every(P.pipelineLoopMs, 'blowing up alerts', () => checkBlowingUp(db, DEFAULT_POLICY, Date.now()));
   every(P.pipelineLoopMs, 'starred narrative alerts', () => checkStarred(db, P, Date.now()));

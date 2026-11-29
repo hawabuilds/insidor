@@ -30,6 +30,13 @@
  * per place, so the next post takes its place. Memory, not a table: a restart asks each once more,
  * which costs nothing (a refused request is not billed) and lets a cover that came back be read.
  *
+ * ★ THE CHARACTER MODEL RIDES ALONG, LOG-ONLY (2026-11-23). The pictures this step has just embedded
+ * are also sent to our embedding service's /characters route, and its names stored (0186
+ * internal.picture_character) for comparison with the judge and the owner. Nothing reads them. It runs
+ * after the vectors are recorded and any failure — no model loaded, an outage, a bad reply — is one log
+ * line: the vectors of the pass are never at stake. Only pictures this step embedded are named, so it
+ * asks for no picture the step would not have fetched anyway and reads nothing from the database.
+ *
  * What breaks if changed carelessly: an image is embedded once per space. Re-embedding on
  * every pass would spend the embeddings line on pictures we already hold.
  */
@@ -37,7 +44,8 @@
 import type { Millis } from '@insidor/contracts';
 import type { EmbedPort } from '@insidor/contracts/ports/embed.ts';
 import type { Policy } from '@insidor/contracts/policy.ts';
-import type { PgImageEmbeddingRepo } from '@insidor/store';
+import type { CharactersClient } from '@insidor/embed-selfhost';
+import type { PgImageEmbeddingRepo, PgPictureCharacterRepo } from '@insidor/store';
 import { BudgetRefused } from '@insidor/vendor-kit';
 
 import { errorText, type Logger } from '../log.ts';
@@ -53,6 +61,26 @@ export interface EmbeddingDeps {
   readonly now: () => Millis;
   /** Pictures the vendor gave no vector for, by post and address; skipped while remembered. Defaults to this process's own. */
   readonly unread?: Set<string>;
+  /** The log-only character model (see the header); absent: no names are asked for. */
+  readonly characters?: { readonly client: CharactersClient; readonly repo: Pick<PgPictureCharacterRepo, 'record'> };
+}
+
+/** The pictures just embedded, named by the character model and stored; any failure is one log line. */
+async function nameCharacters(deps: EmbeddingDeps, done: readonly { readonly itemId: string; readonly uri: string }[], now: Millis): Promise<void> {
+  if (deps.characters === undefined || done.length === 0) return;
+  try {
+    const reply = await deps.characters.client.name(done.map((d) => d.uri));
+    if (reply === null) return;
+    const rows = done.flatMap((d, i) => {
+      const n = reply.names[i];
+      return n == null ? [] : [{ itemId: d.itemId, uri: d.uri, model: reply.model, name: n.name, p: n.p, second: n.second, secondP: n.secondP }];
+    });
+    const stored = await deps.characters.repo.record(rows, now);
+    const named = rows.filter((r) => r.name !== 'none');
+    deps.log.info('pictures named by the character model (log only)', { model: reply.model, asked: done.length, stored, named: named.length, names: named.map((r) => `${r.name} ${r.p.toFixed(2)}`).slice(0, 10) });
+  } catch (e) {
+    deps.log.warn('character naming failed; the vectors are kept, these pictures go unnamed', { pictures: done.length, err: errorText(e) });
+  }
 }
 
 /* This process's memory of unread pictures, bounded: past the bound it starts again, which only
@@ -97,6 +125,7 @@ export async function embedImages(deps: EmbeddingDeps): Promise<{ readonly queue
     );
     let embedded = 0;
     let unreadNow = 0;
+    const done: { itemId: string; uri: string }[] = [];
     if (unread.size > UNREAD_BOUND) unread.clear();
     for (const [index, embedding] of result.value.entries()) {
       const q = queue[index];
@@ -108,8 +137,10 @@ export async function embedImages(deps: EmbeddingDeps): Promise<{ readonly queue
       }
       await deps.images.record('item', q.itemId, q.uri, embedding.space, embedding.values, now);
       embedded += 1;
+      done.push({ itemId: q.itemId, uri: q.uri });
     }
     deps.log.info('images embedded', { queued: queue.length, embedded, unread: unreadNow, usd: result.spend.usd });
+    await nameCharacters(deps, done, now);
     return { queued: queue.length, embedded };
   } catch (e) {
     if (e instanceof BudgetRefused) {

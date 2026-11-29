@@ -45,9 +45,11 @@ import { oneCoinLoop } from './loops/one-coin.ts';
 import { coinPostCheckLoop } from './loops/coin-post-check.ts';
 import { middleLoop } from './loops/middle.ts';
 import { readingsLoop } from './loops/readings.ts';
+import { linkedRereadLoop } from './loops/linked-reread.ts';
 import { nameSearchLoop } from './loops/name-search.ts';
 import { quotesLoop } from './loops/quotes.ts';
 import { accountWatchLoop } from './loops/account-watch.ts';
+import { keyPeopleLoop } from './loops/key-people.ts';
 import { earlyLoop } from './loops/early.ts';
 import { groupLoop } from './loops/group.ts';
 import { qualifyLoop } from './loops/qualify.ts';
@@ -246,6 +248,9 @@ async function main(): Promise<void> {
          cost): its own loop, deadline and daily cap, so it can never hold up discovery, the judge or
          TRACK (loops/readings.ts). */
       readingsLoop(runtime.loopDeps.policy.feed.readings.everyMs, runtime.readings),
+      /* The post each looked-at coin links, read again (`feed.linkedReread`): its own loop and daily cap,
+         so the token page's view count is current without holding up anything else (loops/linked-reread.ts). */
+      linkedRereadLoop(runtime.loopDeps.policy.feed.linkedReread.everyMs, runtime.linkedReread),
       /* The narrative-name and quote searches (`feed.narrativeNames`, `feed.reproductions`, the owner 2026-10-18):
          each its own loop, deadline and daily cap, so neither can hold up discovery or the judge. */
       /* Turns at the faster of the name search's cadence and the meme-war word search's (`feed.fightWords`). */
@@ -254,6 +259,9 @@ async function main(): Promise<void> {
       /* The account watch (`feed.accountWatch`): the accounts whose posts get coined again and again,
          asked by name every few minutes, its own loop, deadline and daily cap (loops/account-watch.ts). */
       accountWatchLoop(runtime.loopDeps.policy.feed.accountWatch.everyMs, runtime.accountWatch),
+      /* The key people (`feed.keyPeople`, the owner 2026-11-24): their own posts every minute, judged at
+         once, tied to a running coin and pushed; its own loop, deadline and daily cap (loops/key-people.ts). */
+      keyPeopleLoop(runtime.loopDeps.policy.feed.keyPeople.everyMs, runtime.keyPeople),
       /* Early judging (`judge.early`, work/early-judge.ts): the likeliest catch-all posts judged before
          their views clear For You's bar. Its own loop, cadence and daily cap, never in the discovery
          pass, so a slow judge here cannot hold up the normal judging or the feed. */

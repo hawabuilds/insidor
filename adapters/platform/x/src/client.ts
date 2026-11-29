@@ -30,6 +30,12 @@
  * to recover an expired token; there are no tokens here, so there is nothing to
  * recover and no reason to spend twice.
  *
+ * ★ ONE FAILURE IS FREE, AND IT IS SAID AS SUCH RATHER THAN RETRIED HERE. A 5xx whose
+ * body carries the vendor's own "not charged" is raised as `NotCharged` (vendor-kit
+ * not-charged.ts). The meter books nothing for it, and the caller — which can see its
+ * deadline and the other languages waiting — decides whether to ask again. This file
+ * still asks exactly once.
+ *
  * ── ★ THE PATH THAT MUST NOT EXIST ────────────────────────────────────────
  *
  * There is no branch anywhere below that turns a refusal into an empty result.
@@ -42,7 +48,7 @@
  * payload is decoded, on every response, and it raises unavailability.
  */
 
-import { arr, outOfCredit, rec, str, vendorAnswered, VendorShapeError, VendorUnavailable } from '@insidor/vendor-kit';
+import { arr, NotCharged, outOfCredit, rec, str, vendorAnswered, VendorShapeError, VendorUnavailable } from '@insidor/vendor-kit';
 /* The transport half of the kit, imported by its own path rather than through the
    barrel. Two vendors need these predicates and neither may own a private copy —
    `Number('')` being 0 is a bug that was paid for once already. */
@@ -186,6 +192,16 @@ export function billingReason(status: number, text: string): string | null {
   return /insufficient (credit|balance|fund)|credits? (are |is )?(exhausted|used up|depleted|run out)|out of credits?|(low|no|zero|negative) (credit|balance)|balance (is )?(too low|insufficient|exhausted)|recharge|top ?up/i.test(text.slice(0, 2000))
     ? 'credits used up'
     : null;
+}
+
+/**
+ * ★ THE VENDOR'S OWN WORD THAT A FAILED CALL WAS NOT CHARGED, read off a failure's body. From
+ * 2026-11-21 its search answers, for hours at a time and after about seventeen seconds each, a 503
+ * reading "This search couldn't be completed right now. Please retry in a few seconds. You were not
+ * charged." Matched on the phrase alone and never quoted, as `billingReason` is.
+ */
+export function saysNotCharged(text: string): boolean {
+  return /\bnot (be(en)? )?charged\b/i.test(text.slice(0, 2000));
 }
 
 const QUOTA_HEADERS = {
@@ -466,6 +482,12 @@ export function httpClient(config: XClientConfig): XClient {
          endpoint, and a gateway with no route all arrive here, and none of them is
          "this query matched nothing". */
       throw new VendorUnavailable(VENDOR, endpoint, 'responded 404 — no such endpoint, or it moved', 404);
+    }
+
+    /* ★ A FAILURE THE VENDOR SAYS IT DID NOT CHARGE FOR, as its own error (see the header). Only a 5xx is
+       read for the words: a 2xx body is the posts themselves, and a post may say anything. */
+    if (response.status >= 500 && saysNotCharged(response.text)) {
+      throw new NotCharged(VENDOR, endpoint, `responded ${response.status}`, response.status);
     }
 
     if (response.status < 200 || response.status >= 300) {

@@ -8,12 +8,15 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
 import type { Policy } from '@insidor/contracts';
-import type { DiscoveryQuery } from '@insidor/contracts/ports/platform.ts';
+import type { Millis } from '@insidor/contracts';
+import type { DiscoveryQuery, PlatformAdapter } from '@insidor/contracts/ports/platform.ts';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { WatchAccount } from '@insidor/store';
+import { NotCharged } from '@insidor/vendor-kit';
 
 import type { Logger } from '../log.ts';
-import { accountWatchPass, accountWatchState, groupSince, turnedGroups, type AccountWatchDeps } from './account-watch.ts';
+import { accountWatchPass, accountWatchState, groupSince, longestWaitingFirst, turnedGroups, type AccountWatchDeps } from './account-watch.ts';
+import { FREE_REASKS } from './free-refusals.ts';
 import { memoryLaneLedger } from './lane-ledger.ts';
 import { NOW, openMeter, pagingSource } from './lane-search-fakes.ts';
 
@@ -113,4 +116,47 @@ test('a spent day asks nothing, and off reads and asks nothing at all', async ()
   assert.equal(r.asked, 0);
   assert.equal(reads.length, 0);
   assert.equal(seen.length, 0);
+});
+
+test('the group asked longest ago goes first; a group never asked before any; ties keep the list order', () => {
+  const g = [['a', 'b'], ['c', 'd'], ['e']];
+  assert.deepEqual(longestWaitingFirst(g, new Map()), g);
+  const asked = new Map([['a', NOW], ['b', NOW], ['c', NOW - 60_000], ['d', NOW], ['e', NOW + 1]]);
+  assert.deepEqual(longestWaitingFirst(g, asked), [['c', 'd'], ['a', 'b'], ['e']]);
+  /* One account of a group never asked (a new one after the list was read again): the group goes first. */
+  assert.deepEqual(longestWaitingFirst(g, new Map([['a', NOW], ['b', NOW], ['c', NOW], ['d', NOW]])), [['e'], ['a', 'b'], ['c', 'd']]);
+});
+
+test('★ while the supplier refuses for nothing, the group a pass left unasked is asked first on the next', async () => {
+  let clock = NOW as number;
+  const seen: DiscoveryQuery[] = [];
+  const answering = pagingSource(seen, () => 2, { discovery: ['keyword', 'catchall', 'account'] });
+  let refusing = true;
+  /* Each refusal takes seventeen seconds of the clock, as the supplier's did on 22 and 23 Nov. */
+  const source: PlatformAdapter = {
+    ...answering,
+    discover: async (q, b) => {
+      if (!refusing) return answering.discover(q, b);
+      seen.push(q);
+      clock += 17_000;
+      throw new NotCharged('x', 'GET /search', 'responded 503', 503);
+    },
+  };
+  const state = accountWatchState();
+  const d = deps(seen, [], { sources: () => [source], now: () => clock as Millis });
+  const groups = turnedGroups(list(32).map((a) => a.handle), P.accountsPerAsk, P.everyMs, NOW);
+  const groupOf = (q: DiscoveryQuery): number => groups.findIndex((g) => g.includes(q.terms?.[0] ?? ''));
+
+  const first = await accountWatchPass(d, state);
+  assert.equal(first.stopped, 'deadline');
+  /* The first group is asked and asked again; the deadline closes on the second; the third is never asked. */
+  assert.deepEqual(seen.map(groupOf), [...Array.from({ length: 1 + FREE_REASKS }, () => 0), 1, 1]);
+  assert.equal(state.since.size, 0, 'nothing answered: every window stays open');
+
+  seen.length = 0;
+  refusing = false;
+  clock = NOW + P.everyMs;
+  const second = await accountWatchPass(d, state);
+  assert.equal(second.asked, 3);
+  assert.deepEqual(seen.map(groupOf), [2, 0, 1], 'the one never asked first, then in the order they were asked');
 });

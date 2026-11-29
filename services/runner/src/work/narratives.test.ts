@@ -21,7 +21,7 @@ import type { NarrativeCallRow } from '@insidor/core';
 import type { NarrativePass, NarrativePostRow, StoredNarrative } from '@insidor/store';
 
 import { createLogger } from '../log.ts';
-import { narrativeGrouper } from './narratives.ts';
+import { narrativeGrouper, type NarrativeDeps } from './narratives.ts';
 
 const NOW = 1_800_000_000_000;
 const meter = { line: () => ({ capUsd: 1, spentUsd: 0 }) } as unknown as Meter;
@@ -49,7 +49,7 @@ const row = (itemId: string, extra: Partial<NarrativePostRow> = {}): NarrativePo
 
 const unit = (angle: number) => Float32Array.from([Math.cos(angle), Math.sin(angle)]);
 
-function setup(rows: readonly NarrativePostRow[], vectors: Record<string, Float32Array>, mode: 'live' | 'dry' = 'live', calls: readonly NarrativeCallRow[] = [], older: readonly NarrativePostRow[] = [], open: () => readonly StoredNarrative[] = () => [], policy = DEFAULT_POLICY, more: Record<string, unknown> = {}) {
+function setup(rows: readonly NarrativePostRow[], vectors: Record<string, Float32Array>, mode: 'live' | 'dry' = 'live', calls: readonly NarrativeCallRow[] = [], older: readonly NarrativePostRow[] = [], open: () => readonly StoredNarrative[] = () => [], policy = DEFAULT_POLICY, more: Record<string, unknown> = {}, character?: NarrativeDeps['character']) {
   const saved: NarrativePass[] = [];
   const reads: string[][] = [];
   const titles: [string, string][] = [];
@@ -77,6 +77,7 @@ function setup(rows: readonly NarrativePostRow[], vectors: Record<string, Float3
   const grouper = narrativeGrouper({
     repo, save: async (p) => (saved.push(p), true), block: async () => ({ cutoff: null, chosenOn: null }), titler, embed: null, keepVectors: async () => false,
     meter, mode, policy: { ...policy, judge: { ...policy.judge, cutoffs: { primary: 0.7, fallback: 0.95 } } }, postSpace: 'post-space', log, now: () => NOW as Millis,
+    ...(character === undefined ? {} : { character }),
   });
   return { grouper, saved, reads, titles };
 }
@@ -468,4 +469,64 @@ test('★ every narrative, any age: a lone post carrying a 40-day-old narrative\
   assert.deepEqual(grown?.added, ['same']);
   assert.deepEqual([...(grown?.members ?? [])].sort(), ['oct1', 'same']);
   assert.ok(!s.saved[0]?.narratives.some((x) => x.members.includes('other') || x.members.includes('removed')));
+});
+
+/* The join's own rule, switched on, and off (the live policy was off from v265 to v268). */
+const CHARACTER_OFF = { ...DEFAULT_POLICY, narrative: { ...DEFAULT_POLICY.narrative, archive: { ...DEFAULT_POLICY.narrative.archive, character: { ...DEFAULT_POLICY.narrative.archive.character, on: false } } } };
+const CHARACTER_ON = { ...DEFAULT_POLICY, narrative: { ...DEFAULT_POLICY.narrative, archive: { ...DEFAULT_POLICY.narrative.archive, character: { ...DEFAULT_POLICY.narrative.archive.character, on: true } } } };
+
+test('★ the same character in a new scene: the $hello man by a river joins the Meme Man narrative on the model\'s yes and takes its coins; a no, and a picture under the floor, join nothing', async () => {
+  const man: StoredNarrative = { id: 'n-man', members: ['anchor'], anchor: 'anchor', shown: true, firstShownAtMs: NOW - 4 * DAY, postsChangedAtMs: NOW - 4 * DAY, title: 'Meme Man Goes Viral on Japanese X', titlePosts: 1, newestPostAtMs: NOW - 4 * DAY, early: [] };
+  /* cos(0.5) ≈ 0.88: under the archive's same-picture bar, over the character floor. cos(2.5) is far under the floor, from the swimmer too once it is the narrative's. */
+  const pictures: Record<string, Float32Array> = { anchor: unit(0), swimmer: unit(0.5), kitchen: unit(-0.5), dog: unit(2.5) };
+  const rows = [row('swimmer', { body: 'あの、いや死ねにちはじゃなくて ガチで死ぬ助けて', proposedName: 'SWIMMER' }), row('kitchen', { body: 'はい、あーんﾗｸｼ', proposedName: 'RAKUSHI' }), row('dog', { body: 'a dog on a skateboard', proposedName: 'SKATEDOG' })];
+  const asked: [string, string][] = [];
+  const inherited: { itemId: string; narrativeId: string }[] = [];
+  const character = {
+    ask: async (a: string, b: string) => (asked.push([a, b]), a.includes('swimmer') ? ('yes' as const) : ('no' as const)),
+    inherit: async (joins: readonly { itemId: string; narrativeId: string }[]) => (inherited.push(...joins), joins.length),
+  };
+  const s = setup(rows, { swimmer: unit(0), kitchen: unit(2), dog: unit(1) }, 'live', [], [], () => [man], CHARACTER_ON, {
+    vectors: async (ids: readonly string[], _space: string, kind: 'post' | 'picture') =>
+      new Map(ids.flatMap((id) => { const v = kind === 'picture' ? pictures[id] : ({ swimmer: unit(0), kitchen: unit(2), dog: unit(1) } as Record<string, Float32Array>)[id]; return v === undefined ? [] : [[id, v] as const]; })),
+    openMembers: async () => [{ narrativeId: 'n-man', itemId: 'anchor' }],
+    media: async (ids: readonly string[]) => new Map(ids.map((id) => [id, [{ kind: 'image', uri: `https://pics.invalid/${id}.jpg` }]] as const)),
+    pictureUris: async (ids: readonly string[]) => new Map(ids.map((id) => [id, `https://pics.invalid/${id}.jpg`] as const)),
+  }, character);
+  const r = await s.grouper.pass();
+  assert.deepEqual(asked.map(([a]) => a).sort(), ['https://pics.invalid/kitchen.jpg', 'https://pics.invalid/swimmer.jpg'], 'the two in the band are asked, the dog is not');
+  assert.ok(asked.every(([, b]) => b === 'https://pics.invalid/anchor.jpg'));
+  assert.equal(r.joinedCharacter, 1);
+  assert.deepEqual(s.saved[0]?.narratives.find((x) => x.id === 'n-man')?.added, ['swimmer']);
+  assert.deepEqual(inherited, [{ itemId: 'swimmer', narrativeId: 'n-man' }]);
+  /* The next pass asks nothing again: the no is settled, the yes is in the narrative. */
+  await s.grouper.pass();
+  assert.equal(asked.length, 2, JSON.stringify(asked));
+});
+
+test('★ off, nothing is asked and nothing joins', async () => {
+  const man: StoredNarrative = { id: 'n-man', members: ['anchor'], anchor: 'anchor', shown: true, firstShownAtMs: NOW - 4 * DAY, postsChangedAtMs: NOW - 4 * DAY, title: 'Meme Man', titlePosts: 1, newestPostAtMs: NOW - 4 * DAY, early: [] };
+  const pictures: Record<string, Float32Array> = { anchor: unit(0), swimmer: unit(0.5) };
+  const asked: string[] = [];
+  const r = await setup([row('swimmer', { proposedName: 'SWIMMER' })], { swimmer: unit(0) }, 'live', [], [], () => [man], CHARACTER_OFF, {
+    vectors: async (ids: readonly string[], _space: string, kind: 'post' | 'picture') => new Map(ids.flatMap((id) => { const v = kind === 'picture' ? pictures[id] : unit(0); return v === undefined ? [] : [[id, v] as const]; })),
+    openMembers: async () => [{ narrativeId: 'n-man', itemId: 'anchor' }],
+    media: async (ids: readonly string[]) => new Map(ids.map((id) => [id, [{ kind: 'image', uri: `https://pics.invalid/${id}.jpg` }]] as const)),
+    pictureUris: async (ids: readonly string[]) => new Map(ids.map((id) => [id, `https://pics.invalid/${id}.jpg`] as const)),
+  }, { ask: async (a: string) => (asked.push(a), 'yes' as const), inherit: async () => 0 }).grouper.pass();
+  assert.equal(r.joinedCharacter ?? 0, 0);
+  assert.equal(asked.length, 0);
+});
+
+test('a dry run, or no question wired, joins nothing on a character', async () => {
+  const man: StoredNarrative = { id: 'n-man', members: ['anchor'], anchor: 'anchor', shown: true, firstShownAtMs: NOW - 4 * DAY, postsChangedAtMs: NOW - 4 * DAY, title: 'Meme Man', titlePosts: 1, newestPostAtMs: NOW - 4 * DAY, early: [] };
+  const pictures: Record<string, Float32Array> = { anchor: unit(0), swimmer: unit(0.5) };
+  const more = {
+    vectors: async (ids: readonly string[], _space: string, kind: 'post' | 'picture') => new Map(ids.flatMap((id) => { const v = kind === 'picture' ? pictures[id] : unit(0); return v === undefined ? [] : [[id, v] as const]; })),
+    openMembers: async () => [{ narrativeId: 'n-man', itemId: 'anchor' }],
+    media: async (ids: readonly string[]) => new Map(ids.map((id) => [id, [{ kind: 'image', uri: `https://pics.invalid/${id}.jpg` }]] as const)),
+    pictureUris: async (ids: readonly string[]) => new Map(ids.map((id) => [id, `https://pics.invalid/${id}.jpg`] as const)),
+  };
+  const r = await setup([row('swimmer', { proposedName: 'SWIMMER' })], { swimmer: unit(0) }, 'live', [], [], () => [man], CHARACTER_ON, more).grouper.pass();
+  assert.equal(r.joinedCharacter ?? 0, 0);
 });

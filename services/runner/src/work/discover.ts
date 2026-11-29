@@ -73,10 +73,11 @@ import { FEED_LANES } from '@insidor/contracts/ports/platform.ts';
 import type { DiscoveryMode, DiscoveryQuery, FeedLane, PlatformAdapter } from '@insidor/contracts/ports/platform.ts';
 import { bandFloor, bandWindow, effectiveFloor, pacedDailyUsd, paceBetweenPages, langBandWindow, langEveryMs, langPostsPerDay, langSplitOn, langTarget, laneJudgeUsd, laneMayAsk, searchDayAllowanceUsd, searchDayMayAsk, searchDayMayFinish, laneTargets, laneWindowMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLangs, startFloors, type LaneFloors } from '@insidor/core';
 import type { PlatformRegistry } from '@insidor/platform-registry';
-import { BudgetRefused } from '@insidor/vendor-kit';
+import { BudgetRefused, costNothing, isNotCharged } from '@insidor/vendor-kit';
 
 import { errorText, type Logger } from '../log.ts';
 import type { FoundLane } from './arrivals.ts';
+import { FREE_REASKS, SIDE_BY_SIDE } from './free-refusals.ts';
 import type { CappedLane, LaneLedger } from './lane-ledger.ts';
 import { languageAsks, roundOrder, waitedLongestFirst, type LanguageAsk } from './languages.ts';
 
@@ -736,6 +737,12 @@ interface Thread {
   open: boolean;
   stop: Stop;
   error: string | null;
+  /** The supplier's free refusals of the page this language waits for (free-refusals.ts); 0 once it answers. */
+  refusals: number;
+  /** What the last of them said: the language's failure when the ask ends before the page answers. */
+  refusedWith: string | null;
+  /** Every page of this language asked again for nothing, for the log. */
+  reasked: number;
 }
 
 /**
@@ -1242,6 +1249,7 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
     const threads: Thread[] = waitedLongestFirst(plan.languages.length > 0 ? plan.languages : [{ lang: null, query }]).map((l) => ({
       lang: l.lang, query: l.query, clockKey: 'clockKey' in l ? l.clockKey : undefined,
       cursor: null, hasMore: false, items: [], authors: [], pages: 0, emptyRun: 0, open: true, stop: 'end', error: null,
+      refusals: 0, refusedWith: null, reasked: 0,
     }));
     /* What this ask's pages were billed, for its ledger (the middle lane's, or the search's own). */
     let laneUsd = 0;
@@ -1259,16 +1267,19 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
        line, the lane's own day (the middle lane's cap, or the search's `dailyUsd`), a shutdown and
        the deadline. The first was checked above, where a refusal is recorded as `paused`. */
     const pacedPages = paceBetweenPages(deps.policy);
-    const sharedStop = async (): Promise<Stop | null> => {
-      if (!deps.meter.mayspend(estimate.vendor, estimate.usd)) return 'meter';
+    /* `inFlight`: pages asked side by side and not back yet (free-refusals.ts). Each is counted at its
+       quote in every money check, since an approved page has not been billed until it answers. */
+    const sharedStop = async (inFlight: number): Promise<Stop | null> => {
+      const held = inFlight * estimate.usd;
+      if (!deps.meter.mayspend(estimate.vendor, estimate.usd + held)) return 'meter';
       /* ★ A PACE STARTS AN ASK AND DOES NOT END ONE (`feed.paging.paceBeforeAskOnly`): between pages the
          X day and a paced search are held to their hard totals; the pace was checked before the first
          page, and the next pass waits for it. Pages come newest first, so a pace closing here would
          leave the older rest of each open language's window unread for good. */
-      const bill = dayGated ? ((await dayBill(estimate.vendor)) ?? Number.NaN) : 0;
+      const bill = (dayGated ? ((await dayBill(estimate.vendor)) ?? Number.NaN) : 0) + held;
       if (dayGated && !(pacedPages ? searchDayMayAsk(bill, estimate.usd, deps.now(), deps.policy) : searchDayMayFinish(bill, estimate.usd, deps.policy))) return 'day';
-      if (middle && !laneMayAsk(laneSpent + laneUsd, estimate.usd, cap)) return 'cap';
-      if (rule.ledger !== null && rule.ledger.spentUsd + laneUsd + estimate.usd > (pacedPages ? rule.ledger.dailyUsd : rule.ledger.hardUsd)) return 'cap';
+      if (middle && !laneMayAsk(laneSpent + laneUsd + held, estimate.usd, cap)) return 'cap';
+      if (rule.ledger !== null && rule.ledger.spentUsd + laneUsd + held + estimate.usd > (pacedPages ? rule.ledger.dailyUsd : rule.ledger.hardUsd)) return 'cap';
       if (deps.signal.aborted) return 'aborted';
       /* ★ THE DEADLINE (`feed.middle.passDeadlineMs`, a search's `passDeadlineMs`): a slow or
          refusing supplier costs the ask its deeper pages this pass, never minutes. The next pass
@@ -1285,59 +1296,106 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
        paging, from when a short page meant the window was exhausted. Under `full` it does not
        (`feed.paging`): the supplier answers short pages with more to come, so only its own "no more"
        ends a language's window, or `maxEmptyRun` empty pages in a row, each billed. */
-    rounds: for (let round = 1; round <= rule.maxPages; round += 1) {
-      for (const t of roundOrder(threads, round - 1)) {
-        if (!t.open) continue;
-        if (round > 1) {
-          if (t.cursor === null || !t.hasMore) { t.open = false; t.stop = 'end'; continue; }
-          if (!rule.full && t.items.length < (round - 1) * t.query.limit) { t.open = false; t.stop = 'short'; continue; }
-          if (rule.full && t.emptyRun >= deps.policy.feed.paging.maxEmptyRun) { t.open = false; t.stop = 'empty'; continue; }
+    /* ★ A PAGE THE SUPPLIER REFUSED FOR NOTHING (free-refusals.ts) is asked again in its language's
+       next turn, and from the first such refusal the ask keeps `SIDE_BY_SIDE` pages in flight instead
+       of one. So a language's page count can fall behind the round: every rule below counts the
+       language's own pages, which is the round's number less one whenever nothing was refused. */
+    let wide = false;
+    const flying = new Set<Promise<void>>();
+    /* One page of one language, asked and booked. Never rejects: every outcome is written on the thread. */
+    const askPage = async (t: Thread): Promise<void> => {
+      try {
+        const page = await adapter.discover(t.cursor === null ? t.query : { ...t.query, cursor: t.cursor }, budget);
+        laneUsd += page.spend.usd;
+        if (dayGated) dayAdd(estimate.vendor, page.spend.usd);
+        estimatedUsd += estimate.usd;
+        t.pages += 1;
+        t.refusals = 0;
+        t.refusedWith = null;
+        t.items.push(...page.value.items);
+        t.authors.push(...(page.value.authors ?? []));
+        t.hasMore = page.value.hasMore;
+        t.cursor = page.value.cursor;
+        t.emptyRun = page.value.items.length === 0 ? t.emptyRun + 1 : 0;
+        if (t.pages >= rule.maxPages && t.hasMore && t.cursor !== null) { t.open = false; t.stop = 'pages'; }
+      } catch (e) {
+        /**
+         * ★ OUR OWN REFUSAL IS NOT A VENDOR FAILURE, AND IS CAUGHT SEPARATELY.
+         *
+         * `metered()` is the backstop behind the pre-check above, and it throws rather
+         * than returning — so it arrives here as an exception, on the same path as a
+         * timeout. It is a different fact. Recording it as `failed` would inflate the
+         * consecutive-failure count on a source that is working perfectly, and after
+         * three passes the board would call it broken because we could not afford it.
+         * It ends the whole ask: the line is every language's.
+         */
+        if (e instanceof BudgetRefused) {
+          refused = e.reason;
+          shared = 'meter';
+          return;
         }
-        if (calls > 0) {
-          shared = await sharedStop();
-          if (shared !== null) break rounds;
-        }
-        calls += 1;
-        try {
-          const page = await adapter.discover(t.cursor === null ? t.query : { ...t.query, cursor: t.cursor }, budget);
-          laneUsd += page.spend.usd;
-          if (dayGated) dayAdd(estimate.vendor, page.spend.usd);
-          estimatedUsd += estimate.usd;
-          t.pages = round;
-          t.items.push(...page.value.items);
-          t.authors.push(...(page.value.authors ?? []));
-          t.hasMore = page.value.hasMore;
-          t.cursor = page.value.cursor;
-          t.emptyRun = page.value.items.length === 0 ? t.emptyRun + 1 : 0;
-        } catch (e) {
-          /**
-           * ★ OUR OWN REFUSAL IS NOT A VENDOR FAILURE, AND IS CAUGHT SEPARATELY.
-           *
-           * `metered()` is the backstop behind the pre-check above, and it throws rather
-           * than returning — so it arrives here as an exception, on the same path as a
-           * timeout. It is a different fact. Recording it as `failed` would inflate the
-           * consecutive-failure count on a source that is working perfectly, and after
-           * three passes the board would call it broken because we could not afford it.
-           * It ends the whole ask: the line is every language's.
-           */
-          if (e instanceof BudgetRefused) {
-            refused = e.reason;
-            shared = 'meter';
-            break rounds;
+        /* ★ NOT CHARGED, AND ASKED AGAIN: the language stays open on the same page (free-refusals.ts). */
+        if (isNotCharged(e)) {
+          wide = true;
+          t.refusedWith = errorText(e);
+          if (t.refusals < FREE_REASKS) {
+            t.refusals += 1;
+            t.reasked += 1;
+            return;
           }
-          /* ★ A FAILED CALL STILL COST MONEY. The vendor bills on receipt, not on our ability
-             to parse the answer, so the pass's total and the lane's day say so. One language
-             failing ends that language only: the others are asked as if it had answered. */
+        }
+        /* ★ A FAILED CALL STILL COST MONEY. The vendor bills on receipt, not on our ability
+           to parse the answer, so the pass's total and the lane's day say so — unless the supplier
+           said it charged nothing, or refused the call for billing (vendor-kit `costNothing`). One
+           language failing ends that language only: the others are asked as if it had answered. */
+        if (!costNothing(e)) {
           laneUsd += estimate.usd;
           if (dayGated) dayAdd(estimate.vendor, estimate.usd);
           estimatedUsd += estimate.usd;
-          t.open = false;
-          t.stop = 'failed';
-          t.error = errorText(e);
-          continue;
         }
-        if (round === rule.maxPages && t.hasMore && t.cursor !== null) { t.open = false; t.stop = 'pages'; }
+        t.open = false;
+        t.stop = 'failed';
+        t.error = errorText(e);
       }
+    };
+    /* Read through a function: `shared` is also set by a page that comes back while others are asked. */
+    const stopped = (): Stop | null => shared;
+    for (let round = 1; round <= rule.maxPages + (wide ? FREE_REASKS : 0); round += 1) {
+      for (const t of roundOrder(threads, round - 1)) {
+        if (!t.open) continue;
+        if (t.pages > 0) {
+          if (t.cursor === null || !t.hasMore) { t.open = false; t.stop = 'end'; continue; }
+          if (!rule.full && t.items.length < t.pages * t.query.limit) { t.open = false; t.stop = 'short'; continue; }
+          if (rule.full && t.emptyRun >= deps.policy.feed.paging.maxEmptyRun) { t.open = false; t.stop = 'empty'; continue; }
+        }
+        if (calls > 0) {
+          const stop = await sharedStop(flying.size);
+          /* A page that came back meanwhile may have met the meter: that stop stands. */
+          if (stop !== null) shared = stopped() ?? stop;
+          if (stopped() !== null) break;
+        }
+        calls += 1;
+        const asked = askPage(t);
+        if (!wide) {
+          await asked;
+        } else {
+          flying.add(asked);
+          void asked.then(() => flying.delete(asked));
+          if (flying.size >= SIDE_BY_SIDE) await Promise.race(flying);
+        }
+        if (stopped() !== null) break;
+      }
+      /* A round ends when every page asked in it is back: the next round needs their cursors. */
+      await Promise.all(flying);
+      if (stopped() !== null) break;
+    }
+    /* A page still refused when the ask ended fails its language, as a refusal always did: its window
+       stays open and the next pass asks it again. Nothing was billed for it. */
+    for (const t of threads) {
+      if (!t.open || t.refusals === 0) continue;
+      t.open = false;
+      t.stop = 'failed';
+      t.error = t.refusedWith ?? 'refused';
     }
     for (const t of threads) {
       if (!t.open) continue;
@@ -1346,7 +1404,7 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
     const answeredThreads = threads.filter((t) => t.error === null && t.pages > 0);
     const failedThreads = threads.filter((t) => t.error !== null);
     const pages = threads.reduce((n, t) => n + t.pages, 0);
-    const byLang = Object.fromEntries(threads.map((t) => [t.lang ?? 'any', { pages: t.pages, returned: t.items.length, stop: t.stop }]));
+    const byLang = Object.fromEntries(threads.map((t) => [t.lang ?? 'any', { pages: t.pages, returned: t.items.length, stop: t.stop, ...(t.reasked === 0 ? {} : { reasked: t.reasked }) }]));
 
     if (answeredThreads.length === 0) {
       /* Nothing answered. A page that threw was still billed, and the lane's day says so too. */

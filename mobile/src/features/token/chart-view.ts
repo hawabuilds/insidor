@@ -5,7 +5,7 @@
  *
  *   All  the coin's whole life since launch, at the candle size that fits it in about
  *        `ALL_TARGET_BARS` candles: a coin an hour old in 1m candles, a week-old one in 1h. The
- *        first view for a coin on its curve or under a day old.
+ *        first view for every coin (from 2026-11-24; before, only on its curve or under a day old).
  *   1s   one-second candles built from the latest trades the page holds (the source serves 1m at
  *        its finest): for a coin minutes old, where a minute is a long time.
  *
@@ -25,8 +25,6 @@ export const VIEWS: readonly ChartView[] = ['1s', '1m', '5m', '1h', '1D', 'all']
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** A coin younger than this opens on All. */
-const YOUNG_MS = DAY;
 
 /** The candle size that fits a coin's life in about a hundred and twenty candles. */
 export function allTimeframe(ageMs: number | null): MarketTimeframe {
@@ -76,11 +74,15 @@ export function periodMs(view: ChartView, ageMs: number | null, step = 0): numbe
   return view === '1s' ? 1_000 : TIMEFRAME_MS[fetchTimeframe(view, ageMs, step)];
 }
 
-/** The first view: All for a coin on its curve or under a day old, else 1h. */
-export function defaultView(r: { readonly onCurve: boolean; readonly launchedAt: number | null; readonly now: number }): ChartView {
-  if (r.onCurve) return 'all';
-  if (r.launchedAt !== null && r.now - r.launchedAt >= 0 && r.now - r.launchedAt < YOUNG_MS) return 'all';
-  return '1h';
+/**
+ * The first view: All, the coin's whole life zoomed out, for every coin (the owner, 2026-11-24: "full
+ * zoomed out chart should load as the first pop up"). Until then only a coin on its curve or under a
+ * day old opened on All and the rest on 1h. The arguments stay so the page and the read ahead
+ * (shared/prefetch.ts) keep asking the one rule, and so the read ahead fetches All's own candles,
+ * which the page then opens on without a second read.
+ */
+export function defaultView(_r: { readonly onCurve: boolean; readonly launchedAt: number | null; readonly now: number }): ChartView {
+  return 'all';
 }
 
 export const viewLabel = (v: ChartView): string => (v === 'all' ? 'All' : v);

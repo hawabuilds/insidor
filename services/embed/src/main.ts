@@ -21,9 +21,10 @@
 import { createServer } from 'node:http';
 import process from 'node:process';
 
+import { characterModelId, ensureCharacterFile, readCharacterSettings } from './characters.ts';
 import { loadEmbedConfig } from './config.ts';
 import { loadEncoder, type Encoder } from './model.ts';
-import { handler } from './server.ts';
+import { handler, type Characters } from './server.ts';
 import { MODEL_ID, probeDistance, SPACE, WORDS_MODEL_ID, WORDS_PROBE } from './space.ts';
 
 const log = (line: Record<string, unknown>): void => console.log(JSON.stringify({ at: new Date().toISOString(), service: 'embed', ...line }));
@@ -31,6 +32,7 @@ const log = (line: Record<string, unknown>): void => console.log(JSON.stringify(
 const cfg = loadEmbedConfig(process.env);
 let encoder: Encoder | null = null;
 let wordsAgree = false;
+let characters: Characters | null = null;
 
 const server = createServer(
   handler({
@@ -45,6 +47,7 @@ const server = createServer(
     pictureCache: new Map(),
     log,
     rssBytes: () => process.memoryUsage().rss,
+    characters: () => characters,
   }),
 );
 server.listen(cfg.port, () => log({ msg: 'listening', port: cfg.port }));
@@ -68,6 +71,24 @@ try {
 } catch (error) {
   log({ msg: 'model failed to load', error: error instanceof Error ? error.message : 'unknown' });
   process.exit(1);
+}
+
+/* ★ THE CHARACTER MODEL LOADS AFTER THE LIVE ONES AND CANNOT STOP THE SERVICE (characters.ts): every
+   failure is one log line and /characters stays 503 while /embed answers as before. */
+const characterSettings = readCharacterSettings(process.env);
+if ('off' in characterSettings) {
+  log({ msg: 'character model off', reason: characterSettings.off });
+} else if (encoder !== null) {
+  const at = Date.now();
+  try {
+    const path = await ensureCharacterFile(characterSettings, cfg.modelDir);
+    if (encoder.loadCharacters === undefined) throw new Error('this encoder cannot load a character model');
+    const name = await encoder.loadCharacters(path);
+    characters = { model: characterModelId(characterSettings), classes: characterSettings.classes, name };
+    log({ msg: 'character model loaded', model: characters.model, classes: characters.classes.length, ms: Date.now() - at, rssMB: Math.round(process.memoryUsage().rss / 1e6) });
+  } catch (error) {
+    log({ msg: 'character model failed to load; /characters stays off', error: error instanceof Error ? error.message : 'unknown' });
+  }
 }
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => server.close(() => process.exit(0)));

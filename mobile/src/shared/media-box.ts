@@ -6,8 +6,8 @@
  *
  * Read off X's own site that day, not guessed: its page for a dozen posts was measured in a
  * phone-sized browser, and the rule and every number below are the ones its page runs. Pure and
- * apart from the components (shared/ui/PostRow.tsx `CardMedia`, shared/ui/MediaStrip.tsx) so the
- * rule is tested against what X drew (media-box.test.ts): a wrong number here is every card.
+ * apart from the components (shared/ui/PostRow.tsx `CardPictures`, shared/ui/MediaStrip.tsx) so
+ * the rule is tested against what X drew (media-box.test.ts): a wrong number here is every card.
  *
  * ★ ONE PICTURE OR VIDEO (`mediaBox`): the box is the media's own shape, whatever it is, and the
  * whole of it shows. A picture wider than it is tall, or square, takes the column's whole width. A
@@ -47,18 +47,14 @@ export interface BoxLimits {
 }
 
 /**
- * A For You card, and the narrative screen's card. 510px is X's own limit. 566px is the width of
- * X's own column on a computer: its boxes are never wider, and ours is a column twice that wide
- * there (tokens.css `--app-max`), where a square picture at the whole width would be taller than
- * the window. No phone's column reaches it.
+ * Every place a post's media is drawn: a For You card, the narrative screen's card and a post in a
+ * narrative's row on the Narratives tab (which had lower limits of its own until the owner asked
+ * for the same there, 2026-11-22). 510px is X's own limit. 566px is the width of X's own column on
+ * a computer: its boxes are never wider, and ours is a column twice that wide there (tokens.css
+ * `--app-max`), where a square picture at the whole width would be taller than the window. No
+ * phone's column reaches it.
  */
 export const CARD_BOX: BoxLimits = { tallestPx: 510, widestPx: 566 };
-
-/**
- * One post in a narrative's swipeable row (features/narratives/NarrativeRow.tsx): the same rule
- * with lower limits, so the next narrative still shows under the row.
- */
-export const SLIDE_BOX: BoxLimits = { tallestPx: 300, widestPx: 420 };
 
 /** The stand-in shape for a video we hold only the cover of, until the cover loads: upright, as nearly every one is. */
 export const UPRIGHT = 9 / 16;

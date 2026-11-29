@@ -46,6 +46,19 @@ function fakeDb(logos: Logo[], posts: Map<string, string>): { db: Db; logoRows: 
       if (sql.includes('from internal.image_hash where uri = any')) {
         return (params[0] as string[]).flatMap((uri) => (posts.has(uri) ? [{ uri, bits: toBits(posts.get(uri)!) }] : [])) as R[];
       }
+      if (sql.includes('with r as materialized')) {
+        /* An hour held nowhere: its rows and its digest in one pass (the digest as the check below computes it). */
+        digested = hoursOf(params);
+        const rows = logos.filter((l) => inRanges(l, params));
+        logoRows += rows.length;
+        const by = new Map<number, string[]>();
+        for (const l of rows) {
+          const h = Math.floor(l.at / H);
+          by.set(h, [...(by.get(h) ?? []), `${l.address} ${l.at} ${l.hex}`]);
+        }
+        const d = new Map([...by].map(([h, xs]) => [h, `${xs.length}/${xs.sort().join(',')}`] as const));
+        return rows.map((l) => ({ address: l.address, minted_at: new Date(l.at), bits: toBits(l.hex), d: d.get(Math.floor(l.at / H)) })) as R[];
+      }
       if (sql.includes('group by 1')) {
         digested = hoursOf(params);
         const by = new Map<number, string[]>();
@@ -167,4 +180,30 @@ test('★ with a hold file a new process starts from the held hours: no logo row
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('★ older hours take turns: at most eight are rechecked a frame, the longest unchecked first', async () => {
+  forgetHeldLogos();
+  /* Thirty hours of logos, one every two minutes, and a post whose window covers them all. */
+  const logos: Logo[] = Array.from({ length: 900 }, (_, i) => ({ address: `coin${i}`, at: T0 + i * 2 * MIN, hex: hex(i % 7) }));
+  const { db, digestedHours, logoRows } = fakeDb(logos, new Map([['pic', hex(0)]]));
+  const post = { itemId: 'p1', uri: 'pic', postedAt: (T0 + 15 * H) as Millis };
+  let now = T0 + 40 * H;
+  const ask = () => new PgImageHashRepo(db, { file: null, now: () => now }).neighbours([post], 15 * H, 15 * H, 3, 50, 'v-turns');
+  /* The first frame holds nothing: every hour is read in one pass with its digest. */
+  await ask();
+  const afterFirst = logoRows();
+  assert.equal(afterFirst, logos.length);
+  /* Twenty minutes on every hour is due, but only eight are digested, and no row is read again. */
+  now += 20 * MIN;
+  await ask();
+  const second = digestedHours();
+  assert.equal(second.length, 8);
+  assert.equal(logoRows(), afterFirst);
+  /* The next frame takes the next eight: the ones just checked wait their turn. */
+  now += 20 * MIN;
+  await ask();
+  const third = digestedHours();
+  assert.equal(third.length, 8);
+  assert.equal(third.filter((h) => second.includes(h)).length, 0);
 });

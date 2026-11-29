@@ -18,7 +18,7 @@
  *
  *   due     run only if today (UTC) has no report yet and it is past 01:00
  *   run     run now, replacing today's report
- *   dry     run everything but write nothing to the bucket and tell nobody
+ *   dry     run everything but write nothing to the bucket and tell nobody; prints the report
  *   report  print the latest report
  *
  * LAUNCH_INTEL_QUIET=1 on a by-hand re-run: everything as `run`, but no second summary to the owner.
@@ -38,7 +38,7 @@ import { archiveGet, archiveList, archivePut, readArchiveConfig, type ArchiveCon
 import { decodeGraduations, decodeLaunches, decodeOutcomes, encodeRecords, type LaunchRecord, type OutcomeRecord } from '../adapters/storage/supabase/src/launch-archive.ts';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
-  BOT_MAX_LAUNCHES, buildTeams, copyTestEarlyLine, copyTestPicks, copyTestRugHold, earlyWallets, peakTable, ran, rate, rugRisk, rugTable, smartWallets, tallyWallets,
+  BOT_MAX_LAUNCHES, BUNDLED_BLOCK_SHARE, TEAM_CREW_MIN_SHARED, TEAM_CREW_WALLET_MAX, TEAM_FUNDER_MAX_CREATORS, bundleOf, teamHistory, SMART_TEST_MS, WINNER_CAP_USD, WINNER_MIN_BUYS, WINNER_POOLS, buildTeams, copyTestEarlyLine, copyTestPicks, copyTestRugHold, earlyWallets, peakTable, ran, rate, rugRisk, rugTable, smartHoldout, smartWallets, tallyWallets,
   type Outcomes, type PickCase, type PushCase, type RugFacts, type TeamLaunch,
 } from './lib/launch-intel.ts';
 
@@ -179,7 +179,7 @@ async function readAll<T>(prefix: string, decode: (b: Uint8Array) => T[]): Promi
   return out;
 }
 
-interface Compact { a: string; t: number; creator: string | null; early: string[]; devSold: boolean | null; block: number | null; devSol: number | null; buyers: number }
+interface Compact { a: string; t: number; pool: string | null; creator: string | null; early: string[]; bundle: { w: string; sol: number | null; ms: number }[]; symbol: string | null; devSold: boolean | null; block: number | null; devSol: number | null; buyers: number }
 const launches = new Map<string, Compact>();
 for (const k of (await archiveList(A, fetch, 'launches/')).filter(inWindow)) {
   const b = await archiveGet(A, fetch, k);
@@ -187,7 +187,8 @@ for (const k of (await archiveList(A, fetch, 'launches/')).filter(inWindow)) {
   for (const l of decodeLaunches(b) as LaunchRecord[]) {
     const prev = launches.get(l.address);
     if (prev !== undefined && prev.creator !== null && l.creator === null) continue;
-    launches.set(l.address, { a: l.address, t: l.launchedAt, creator: l.creator, early: earlyWallets(l).slice(0, 8), devSold: l.devSold, block: l.blockShare, devSol: l.devBuySol, buyers: l.firstBuyers?.length ?? l.buyers });
+    /* The launch block's buyers (lib bundleOf): what the team links and profiles read. */
+    launches.set(l.address, { a: l.address, t: l.launchedAt, pool: l.pool, creator: l.creator, early: earlyWallets(l).slice(0, 8), bundle: bundleOf(l, P.launchSignals.blockWindowMs), symbol: l.symbol, devSold: l.devSold, block: l.blockShare, devSol: l.devBuySol, buyers: l.firstBuyers?.length ?? l.buyers });
   }
 }
 const outcomes = new Map<string, { h1?: OutcomeRecord; h24?: OutcomeRecord; d7?: OutcomeRecord }>();
@@ -219,7 +220,9 @@ log('archive read', { launches: launches.size, outcomes: outcomes.size, graduate
 /* ── 3. funders of the creators that matter, under the cap ── */
 
 const ows = (a: string): Outcomes => outcomes.get(a) ?? {};
-const winner = (a: string): boolean => ran(ows(a), graduated.has(a));
+/* null: the launchpad's caps are not read (lib WINNER_POOLS) or the run is not known yet. Graduation is no
+   longer a run (2026-11-23); `graduated` is still read for the report's count. */
+const winner = (a: string): boolean | null => ran(ows(a), launches.get(a)?.pool ?? null);
 let funderCalls = 0;
 let funderStopped: string | null = null;
 let funderSkipped = 0;
@@ -268,7 +271,7 @@ async function funderOf(wallet: string): Promise<{ f: string | null; at: number 
 }
 const pushedOrPicked = new Set(narrative.flatMap((r) => (r.kind === 'push' ? [r.address] : r.address !== null ? [r.address] : [])));
 const wantFunder = [...launches.values()]
-  .filter((l) => l.creator !== null && !firstSeen.has(l.creator) && (pushedOrPicked.has(l.a) || winner(l.a)))
+  .filter((l) => l.creator !== null && !firstSeen.has(l.creator) && (pushedOrPicked.has(l.a) || winner(l.a) === true))
   .sort((x, y) => Number(pushedOrPicked.has(y.a)) - Number(pushedOrPicked.has(x.a)) || y.t - x.t);
 const newFunders: Record<string, { f: string | null; at: number | null }> = {};
 if (heliusKey !== '' && write) {
@@ -286,26 +289,39 @@ log('funders', { wanted: wantFunder.length, found: Object.keys(newFunders).lengt
 /* ── 4. the numbers ── */
 
 const allLaunches = [...launches.values()];
-const walletCount = tallyWallets(allLaunches.map((l) => ({ early: l.early, won: winner(l.a) })));
+/* ★ LEARNED ON THE OLDER WEEKS, SCORED ON THE LAST ONE (2026-11-23): the list was scored on the very
+   launches that made it, so "a smart wallet early" read high by construction. The bot filter still sees the
+   whole window: a sniper is a sniper in either part. */
+const testFrom = Date.now() - SMART_TEST_MS;
+const inTest = (l: Compact): boolean => l.t >= testFrom;
+const walletAll = tallyWallets(allLaunches.map((l) => ({ early: l.early, won: winner(l.a) })));
+/* A bundled launch's early wallets are its own team (lib BUNDLED_BLOCK_SHARE): never taught, never scored. */
+const unbundled = (l: Compact): boolean => l.block === null || l.block < BUNDLED_BLOCK_SHARE;
+const walletCount = tallyWallets(allLaunches.filter((l) => !inTest(l) && unbundled(l)).map((l) => ({ early: l.early, won: winner(l.a) })));
 const smart = smartWallets(walletCount);
 const smartSet = new Set(smart.map((s) => s.wallet));
-const bots = new Set([...walletCount.tally].filter(([, v]) => v.launches > BOT_MAX_LAUNCHES).map(([w]) => w));
-const teamInput: TeamLaunch[] = allLaunches.map((l) => ({
-  address: l.a, creator: l.creator, funder: l.creator === null ? null : funders.get(l.creator) ?? null, early: l.early,
-  won: winner(l.a), rug: ows(l.a).h1?.complete === true ? ows(l.a).h1!.crashAt !== null : null, peakAt: ows(l.a).h24?.peakAt ?? null, launchedAt: l.t,
-}));
+const holdout = smartHoldout(allLaunches.filter((l) => inTest(l) && unbundled(l)).map((l) => ({ early: l.early, won: winner(l.a) })), smartSet);
+const bots = new Set([...walletAll.tally].filter(([, v]) => v.launches > BOT_MAX_LAUNCHES).map(([w]) => w));
+/* A team's record before a launch says something only with this many earlier launches known (as lib rugRisk). */
+const TEAM_HISTORY_MIN = 3;
+const sinceLaunch = (at: number | null | undefined, l: Compact): number | null => (at === null || at === undefined ? null : Math.max(0, at - l.t));
+const teamInput: TeamLaunch[] = allLaunches.map((l) => {
+  const h1 = ows(l.a).h1;
+  return {
+    address: l.a, creator: l.creator, funder: l.creator === null ? null : funders.get(l.creator) ?? null, bundle: l.bundle,
+    blockShare: l.block, devBuySol: l.devSol, symbol: l.symbol, won: winner(l.a), rug: h1?.complete === true ? h1.crashAt !== null : null, launchedAt: l.t,
+    devSellMs: sinceLaunch(h1?.devFirstSellAt, l), bundleSellMs: sinceLaunch(h1?.bundleFirstSellAt, l),
+  };
+});
 const teams = buildTeams(teamInput, bots);
-const teamOf = new Map<string, (typeof teams)[number]>();
-for (const t of teams) for (const a of t.launches) teamOf.set(a, t);
+/* What each launch's team did before it, never after (lib teamHistory). */
+const history = teamHistory(teams, new Map(teamInput.map((t) => [t.address, t] as const)));
 
 const factsOf = (l: Compact): { f: RugFacts; teamKnown: number } => {
-  const t = teamOf.get(l.a);
-  const own = ows(l.a).h1;
-  const ownKnown = own?.complete === true ? 1 : 0;
-  const ownRug = own?.complete === true && own.crashAt !== null ? 1 : 0;
-  const known = t === undefined ? 0 : t.rugKnown - ownKnown;
+  const h = history.get(l.a);
+  const known = h?.rugKnown ?? 0;
   return {
-    f: { devSoldEarly: l.devSold, blockShare: l.block, devBuySol: l.devSol, buyers: l.buyers, smart: l.early.filter((w) => smartSet.has(w)).length, teamRugShare: t === undefined || known <= 0 ? null : (t.rugs - ownRug) / known },
+    f: { devSoldEarly: l.devSold, blockShare: l.block, devBuySol: l.devSol, buyers: l.buyers, smart: inTest(l) ? l.early.filter((w) => smartSet.has(w)).length : null, teamRugShare: h === undefined || known < TEAM_HISTORY_MIN ? null : h.rugs / known },
     teamKnown: known,
   };
 };
@@ -314,7 +330,8 @@ const rugRows = allLaunches.flatMap((l) => { const o = ows(l.a).h1; return o?.co
 const peakRows = allLaunches.flatMap((l) => {
   const o = ows(l.a);
   const best = o.d7 ?? o.h24;
-  return best !== undefined && best.complete && best.peakAt !== null && (best.peakCapUsd ?? 0) >= 100_000 ? [{ launchedAt: l.t, peakAt: best.peakAt }] : [];
+  /* Only launchpads whose caps are read (WINNER_POOLS): a Meteora launch's $20M "peak" in its first minute is not a peak. */
+  return l.pool !== null && WINNER_POOLS.includes(l.pool) && best !== undefined && best.complete && best.peakAt !== null && (best.peakCapUsd ?? 0) >= WINNER_CAP_USD ? [{ launchedAt: l.t, peakAt: best.peakAt }] : [];
 });
 
 const lastWeek = Date.now() - 7 * DAY_MS;
@@ -348,8 +365,20 @@ const report = {
     withOutcome24h: [...outcomes.values()].filter((o) => o.h24 !== undefined).length, withOutcome7d: [...outcomes.values()].filter((o) => o.d7 !== undefined).length,
     graduated: graduated.size, funders: funders.size, narrativeRows: narrative.length,
   },
-  smartWallets: { count: smart.length, top: smart.slice(0, 20), winners: walletCount.wins, launchesCounted: walletCount.n },
-  teams: { count: teams.length, launchesInTeams: teams.reduce((s, t) => s + t.launches.length, 0), biggest: teams.slice(0, 10).map((t) => ({ launches: t.launches.length, wins: t.wins, rugs: t.rugs, rugKnown: t.rugKnown, via: t.via })) },
+  smartWallets: { count: smart.length, top: smart.slice(0, 20), winners: walletCount.wins, launchesCounted: walletCount.n, learnedBefore: new Date(testFrom).toISOString(), lastWeek: holdout, rule: { winnerCapUsd: WINNER_CAP_USD, winnerMinBuys: WINNER_MIN_BUYS, pools: WINNER_POOLS, bundledBlockShare: BUNDLED_BLOCK_SHARE } },
+  teams: (() => {
+    const sizes = teams.map((t) => t.launches.length);
+    const brief = (t: (typeof teams)[number]) => ({ id: t.id, launches: t.launches.length, creators: t.creators, wins: t.wins, winKnown: t.winKnown, rugs: t.rugs, rugKnown: t.rugKnown, via: t.via, firstAt: new Date(t.firstAt).toISOString(), lastAt: new Date(t.lastAt).toISOString(), profile: t.profile });
+    /* Teams that ran before, by their runs: what the owner most wants to recognise at the next launch. */
+    const winners = [...teams].filter((t) => t.wins >= 2).sort((a, b) => b.wins - a.wins || b.wins / Math.max(1, b.winKnown) - a.wins / Math.max(1, a.winKnown));
+    return {
+      count: teams.length, launchesInTeams: sizes.reduce((s, n) => s + n, 0),
+      sizes: { '2-4': sizes.filter((n) => n < 5).length, '5-19': sizes.filter((n) => n >= 5 && n < 20).length, '20-99': sizes.filter((n) => n >= 20 && n < 100).length, '100+': sizes.filter((n) => n >= 100).length },
+      rule: { crewMinShared: TEAM_CREW_MIN_SHARED, crewWalletMax: TEAM_CREW_WALLET_MAX, funderMaxCreators: TEAM_FUNDER_MAX_CREATORS },
+      biggest: teams.slice(0, 10).map(brief),
+      mostRuns: winners.slice(0, 10).map(brief),
+    };
+  })(),
   rugWithinHour: rugTable(rugRows),
   peakTime: peakTable(peakRows),
   copyTests: {
@@ -360,7 +389,7 @@ const report = {
   freshDeployers: (() => {
     const ages = allLaunches.flatMap((l) => { const at = l.creator === null ? undefined : firstSeen.get(l.creator); return at === undefined || at === null ? [] : [{ ageH: (l.t - at) / 3_600_000, rug: ows(l.a).h1?.complete === true ? ows(l.a).h1!.crashAt !== null : null, won: winner(l.a) }]; });
     const fresh = ages.filter((x) => x.ageH < 1);
-    return { lookedUp: ages.length, under1h: fresh.length, freshRug: rate(fresh.filter((x) => x.rug === true).length, fresh.filter((x) => x.rug !== null).length), freshWon: rate(fresh.filter((x) => x.won).length, fresh.length) };
+    return { lookedUp: ages.length, under1h: fresh.length, freshRug: rate(fresh.filter((x) => x.rug === true).length, fresh.filter((x) => x.rug !== null).length), freshWon: rate(fresh.filter((x) => x.won === true).length, fresh.filter((x) => x.won !== null).length) };
   })(),
   funderLookups: { calls: funderCalls, found: Object.keys(newFunders).length, skipped: funderSkipped, wanted: wantFunder.length, stopped: funderStopped },
 };
@@ -370,6 +399,8 @@ if (write) {
   await archivePut(A, fetch, 'smart-wallets/latest.json', gz({ day: today, wallets: smart }), 'application/gzip');
   await archivePut(A, fetch, 'teams/latest.json', gz({ day: today, teams }), 'application/gzip');
 }
+/* `dry` prints what it would have written, so a rule change is read on real data before it ships. */
+if (!write) console.log(JSON.stringify(report, null, 2));
 log('report', { day: today, smart: smart.length, teams: teams.length, rugRows: rugRows.length, peakRows: peakRows.length, pushCases: pushCases.length, pickCases: pickCases.length, written: write });
 
 /* ── 5. the owner's summary (LAUNCH_INTEL_QUIET=1 for a by-hand re-run the same day: no second summary) ── */
@@ -386,6 +417,7 @@ if (write && process.env['LAUNCH_INTEL_QUIET'] !== '1') {
           kind: 'launch_intel', subject: `launch_intel|${today}`, rung: 1, href: '/#/alerts',
           facts: {
             launches: allLaunches.length, withCreator, smart: smart.length, teams: teams.length,
+            smartN: holdout.withSmart.n, smartWinPct: holdout.withSmart.pct, baseWinPct: holdout.all.pct, smartLift: holdout.lift,
             rugPct: all?.pct ?? null, rugN: all?.n ?? 0,
             pushBefore: early.before.pct, pushAfter: early.after.pct, pushN: early.before.n,
             picksAsPicked: picks.asPicked.pct, picksWithRule: picks.withRule.pct, picksN: picks.asPicked.n,

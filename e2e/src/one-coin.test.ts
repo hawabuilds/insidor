@@ -164,7 +164,8 @@ test('★ the one push: the post\'s first pick, launched after For You showed it
   await ndb.query(`insert into people.post_watch (user_id, item_id, created_at) values ('u1', 'x:1001', $1)`, [iso(NOW - 25 * MIN)]);
   await ndb.query(`insert into people.pipeline_seen (stream, key) values ('watch-saved', '#seeded')`);
   const state = { cursor: iso(NOW) };
-  const ports = { policy: SHADOW_POLICY.notify, now: () => NOW, onPick: true };
+  /* The card's own path: the pick exists before the stream's first look, so the pick before the card (v275, the next test) is off here. */
+  const ports = { policy: { ...SHADOW_POLICY.notify, launch: { ...SHADOW_POLICY.notify.launch, pickBeforeCard: false } }, now: () => NOW, onPick: true };
   const launches = () => checkLaunches(ndb, ports);
   assert.equal(await launches(), 0, 'the first look sends nothing');
   /* The runner already picked $FKITTY (above), and no push went for the post yet: the pick is the saver's first. */
@@ -187,6 +188,26 @@ test('★ the one push: the post\'s first pick, launched after For You showed it
   ]);
   const [row] = await ndb.query<{ href: string; body: string; item: string }>(`select href, body, facts ->> 'item' as item from people.alert where kind = 'coin_launched' and user_id = 'u2'`);
   assert.deepEqual(row, { href: `/#/token/solana%3A${LINK}`, body: '"Pancake the cat drinks from the fountain" (@catposter). $9K MC.', item: 'x:1001' }, 'opens the coin\'s chart, the post kept for its card; the cap is the last one stored');
+});
+
+test('★ the pick before the card (v275, $Joe): an older post off the frame is pushed when its coin is picked, and its card catching up is nothing', async () => {
+  const ndb = db as unknown as NotifyDb;
+  /* x:1002 on For You 25 minutes ago, scrolled off the frame (no rising_row); its card still says "See 2 coins". */
+  await ndb.query(`insert into public.feed_post (feed_id, item_id, first_shown_at, last_shown_at, payload, payload_at) values ('fyp', 'x:1002', $1, $2, $3, $2)`, [iso(NOW - 25 * MIN), iso(NOW), JSON.stringify({ authorLabel: '@catposter', excerpt: 'Pancake the cat again', coins: { kind: 'unsure', claimCount: 2 } })]);
+  await reading(UNREL, NOW - MIN, 20_000);
+  const ports = { policy: SHADOW_POLICY.notify, now: () => NOW, onPick: true };
+  assert.equal(SHADOW_POLICY.notify.launch.pickBeforeCard, true);
+  assert.equal(await checkLaunches(ndb, ports), 0, 'no pick yet: nothing');
+  /* The runner picks $WAF, launched 18 minutes ago, after the post was on For You. */
+  await db.query(`insert into internal.post_coin_pick (item_id, address, outcome, decided_at, evidence, updated_at) values ('x:1002', $1, 'picked', $2, '{}', $2)`, [UNREL, iso(NOW)]);
+  assert.equal(await checkLaunches(ndb, ports), 2, 'one to each profile at the pick, the card not caught up');
+  const [row] = await ndb.query<{ facts: { item: string; symbol: string; mcUsd: number } }>(`select facts from people.alert_queue where kind = 'coin_launched' and subject = $1 limit 1`, [UNREL]);
+  assert.deepEqual([row?.facts.item, row?.facts.symbol], ['x:1002', 'WAF']);
+  /* The card shows the pick a full frame later: spent, never a second push. */
+  await ndb.query(`update public.feed_post set payload = $1 where feed_id = 'fyp' and item_id = 'x:1002'`, [JSON.stringify({ authorLabel: '@catposter', excerpt: 'Pancake the cat again', coins: { kind: 'matched', coin: { address: UNREL, ticker: 'WAF' }, evidence: { linksPost: null, samePicture: null, launchedAfterMs: 7 * MIN, picked: true } } })]);
+  assert.equal(await checkLaunches(ndb, ports), 0, 'once');
+  await db.query(`delete from people.alert_queue where subject = $1`, [UNREL]);
+  await db.query(`delete from internal.post_coin_pick where item_id = 'x:1002'`);
 });
 
 test('the replay reads the same rows back: the owner\'s coin is the truth, and the rule finds it', async () => {

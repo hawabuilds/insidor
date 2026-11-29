@@ -30,9 +30,10 @@ import { errorText, type Logger } from '../log.ts';
  * pages (`search:<name>`, Policy.feed.paging), its search bill only, and so do the narrative-name and
  * quote searches (0097, work/lane-search.ts), the backward name search (`narrative_back`, its own
  * day, while its posts are credited to 'narrative_name') and the account watch ('account', 0115,
- * work/account-watch.ts). The table holds any lane name.
+ * work/account-watch.ts), and the linked-post re-read ('linked_reread', work/linked-reread.ts). The
+ * table holds any lane name.
  */
-export type CappedLane = 'middle' | 'learned_tag' | 'judge_shadow' | 'readings' | 'judge_early' | 'narrative_name' | 'narrative_back' | 'quote' | 'account' | 'quoted' | 'viral' | 'resurface' | `search:${string}`;
+export type CappedLane = 'middle' | 'learned_tag' | 'judge_shadow' | 'readings' | 'judge_early' | 'narrative_name' | 'narrative_back' | 'quote' | 'account' | 'quoted' | 'viral' | 'resurface' | 'linked_reread' | 'key_people' | `search:${string}`;
 
 export interface LaneLedger {
   /** Dollars the lane has recorded today, or null when that cannot be read (do not ask). */

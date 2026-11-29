@@ -89,6 +89,13 @@
 
   /* Trador's washes, tracks and shadows, as its brand-tokens.css names them: the token page,
      its trade bar and the order sheet are drawn with these, so they match Trador's to the value. */
+  /* The Info tab's holdings bar (features/token/HoldersCard.tsx): organic is the brand purple; what the
+     dev, the launch bundle and the snipers still hold are these three, told apart by lightness and
+     never by green or red (rule 1), each with its name and number beside it (rule 2). The dev's is the
+     lightest, so the part a trader most wants to see is the one the eye finds first. */
+  --part-dev: #ececf1;
+  --part-bundle: #9494a0;
+  --part-snipers: #5a5a66;
   --overlay-wash: rgb(255 255 255 / 6%);
   --overlay-wash-hover: rgb(255 255 255 / 10%);
   --segment-track: rgb(255 255 255 / 4%);

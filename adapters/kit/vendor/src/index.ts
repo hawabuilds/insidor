@@ -1,5 +1,5 @@
 /**
- * The shared vocabulary of the vendor edge: defensive readers, four errors and the billing one, and the
+ * The shared vocabulary of the vendor edge: defensive readers, four errors, the billing one and the uncharged one, and the
  * one shape in which "we were never given a key for this" is a value rather than a
  * throw.
  *
@@ -31,6 +31,7 @@ export type { Rec } from './read.ts';
 export { NotImplemented, VendorUnavailable, VendorShapeError, BudgetRefused } from './errors.ts';
 export { BILLING_REFUSAL, OutOfCredit, outOfCredit, onOutOfCredit, vendorAnswered, isOutOfCredit } from './billing.ts';
 export type { BillingListener } from './billing.ts';
+export { NOT_CHARGED, NotCharged, isNotCharged, costNothing } from './not-charged.ts';
 export { discovered } from './discovered.ts';
 export { readCredentials, credentialVariables } from './credentials.ts';
 export type {

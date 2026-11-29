@@ -74,3 +74,16 @@ test('★ launchpadToo asks twice and merges; the second failing is not an outag
   await dexscreenerSearch({ baseUrl: 'https://x.test', timeoutMs: 1000, fetch: fakeFetch({ cat: { pairs: [] } }, off) }).search('cat');
   assert.deepEqual(off, ['cat'], 'off by default: one question');
 });
+
+test("★ a hit carries its market's last hour — dollars and buys plus sells — and null where the vendor is silent", () => {
+  const { hits } = readSearch({
+    pairs: [
+      { ...pair('pumpswap', 'J1', 'JENSEN', 'Jensen the White', 'PJ'), volume: { h1: 1_967_213, h24: 2_100_000 }, txns: { h1: { buys: 4100, sells: 3300 } } },
+      { ...pair('pumpfun', 'J2', 'JENSEN', 'Jensen', 'PK'), txns: { h1: { buys: 3 } } },
+    ],
+  });
+  assert.equal(hits[0]?.volume1hUsd, 1_967_213);
+  assert.equal(hits[0]?.trades1h, 7400);
+  assert.equal(hits[1]?.volume1hUsd, null, 'no volume: unknown, never zero');
+  assert.equal(hits[1]?.trades1h, null, 'sells missing: the count is unknown, never the buys alone');
+});

@@ -1,7 +1,17 @@
 /**
- * FEED SETTINGS (once Alert settings) — Trador's NotificationSettings, with Insidor's kinds and the
- * hourly limit it lacked: this phone's push switch, mute, one switch per kind of alert, the multiples that count,
- * quiet hours, pushes per hour, and the Add to Home Screen guide where the phone needs it.
+ * NOTIFICATION SETTINGS — six rows, not twenty-five. The owner (2026-11-24): too many options, few
+ * worth having. So the sheet asks only what a person would actually change: push on this phone, the
+ * two alerts that are pushed, three groups of what lands in the Notifications list, and quiet hours.
+ *
+ * ★ THE SERVER'S SWITCHES ARE UNCHANGED. core/src/notify/alerts.ts still holds twenty switches and
+ * services/notify still checks each one; a group row here writes all of its members together, and a
+ * switch with no row (the For You activity, the watchlist) keeps whatever it is stored as, which is
+ * its default for everyone who never touched it. So the cut changes no delivery rule, only the
+ * screen. Mute, pushes per hour and the multiples are kept the same way, at their stored values; mute
+ * still shows a row while it is on, or a muted person would have no way back.
+ *
+ * ★ SHORT WORDS (the owner, 2026-11-24: "too wordy, like competitors"). A label of two or three
+ * words and a hint of a few, as other apps' settings read; the details live in the code, not on screen.
  *
  * ★ THE SERVER'S STATE IS SAID, NOT HIDDEN. If the alert service has push off (NOTIFY) or no keys,
  * the screen says alerts are listed but not pushed, instead of offering a switch that does nothing.
@@ -21,33 +31,19 @@ import { useToast } from '../../shared/ui/ComingSoon.tsx';
 import { Sheet, SheetBody, SheetHead } from '../../shared/ui/Sheet.tsx';
 import { blockedHow, currentPush, disablePush, permission, pushPlace, turnOnPush, type Permission } from './push.ts';
 import styles from './alerts.module.css';
-import { Num } from '../../shared/ui/Num.tsx';
 
-/* The owner's one push (2026-10-20): only a coin that just launched for a For You post reaches the
-   phone, at most Policy.notify.launch.perDay a day. Every other switch decides what is written to Notifications, which is
-   never pushed. */
-const LISTED = 'In Notifications only, never pushed.';
-const ROWS: readonly { readonly key: AlertSwitch; readonly label: string; readonly hint: string }[] = [
-  { key: 'launches', label: 'A coin launched for an FYP post', hint: "Pushed. When a coin launches after a post was on For You and people are buying it: the post's first coin only, never the ones after. A few a day at most." },
-  { key: 'everyPick', label: 'Every coin we match to a post', hint: "Pushed the moment we match it, in its first hours. Many a day, and most won't last: for people who never want to miss one. Off to start." },
-  { key: 'watchedPosts', label: 'First coin for posts you save', hint: LISTED },
-  { key: 'starredFirstCoin', label: 'First coin for narratives you star', hint: LISTED },
-  { key: 'blowingUp', label: 'Blowing up on FYP', hint: `The fastest-rising posts and brand-new narratives taking off. ${LISTED}` },
-  { key: 'starredSpeed', label: 'Narratives you star taking off', hint: `New posts and views in the last hour. ${LISTED}` },
-  { key: 'bigAccounts', label: 'Big accounts in narratives you star', hint: `When an account with a million followers or more posts in one. ${LISTED}` },
-  { key: 'holdings', label: 'Your holdings', hint: `When a coin you hold doubles (or reaches another multiple below) or halves from what you paid. ${LISTED}` },
-  { key: 'createdCoins', label: 'Coins you made', hint: `When a coin you created gets its first buyers. ${LISTED}` },
-  { key: 'replies', label: 'Replies to your comments', hint: LISTED },
-  { key: 'follows', label: 'New followers', hint: LISTED },
-  { key: 'useful', label: 'Likes on your comments', hint: LISTED },
-  { key: 'graduations', label: 'Graduations', hint: `When a coin you hold or watch is close to finishing its curve, and when it does. ${LISTED}` },
-  { key: 'watchlist', label: 'Your watchlist', hint: `When a coin of a narrative you watch reaches a multiple. Off to start: a watchlist is for browsing. ${LISTED}` },
-  { key: 'rising', label: 'New on FYP', hint: `Every post that enters For You. ${LISTED}` },
-  { key: 'fypCoins', label: 'Coin found for an FYP post', hint: LISTED },
-  { key: 'proven', label: 'Proven coin', hint: `A coin whose own links carry an FYP post. ${LISTED}` },
-  { key: 'narratives', label: 'New narratives on the board', hint: `When a narrative reaches the board or is matched to a coin. ${LISTED}` },
-  { key: 'coins', label: 'More coins for narratives you star', hint: `Each coin matched after the first. ${LISTED}` },
-  { key: 'storyCoins', label: 'Coin for this story', hint: `A new FYP post on a story whose coin you confirmed. ${LISTED}` },
+/* The two alerts that reach the phone (the owner, 2026-10-20 and 2026-11-09). */
+const PUSHED: readonly { readonly key: AlertSwitch; readonly label: string; readonly hint: string }[] = [
+  { key: 'launches', label: 'New coins on FYP posts', hint: 'A few a day' },
+  { key: 'everyPick', label: 'Every coin match', hint: 'Many a day' },
+];
+
+/* What lands in the Notifications list without buzzing the phone, in three groups a person can
+   understand. Each row turns all of its server switches on or off together. */
+const LISTED: readonly { readonly keys: readonly AlertSwitch[]; readonly label: string; readonly hint: string }[] = [
+  { keys: ['holdings', 'createdCoins', 'graduations'], label: 'Your coins', hint: 'Price moves, graduations, first buyers' },
+  { keys: ['watchedPosts', 'starredFirstCoin', 'starredSpeed', 'bigAccounts', 'coins'], label: 'Starred and saved', hint: 'New coins and big moves' },
+  { keys: ['replies', 'follows', 'useful'], label: 'Replies and follows', hint: 'Replies, likes, new followers' },
 ];
 
 const PERMISSION_WORDS: Readonly<Record<Permission, string>> = {
@@ -142,11 +138,7 @@ function Body({ initial }: { initial: Settings }) {
     setS(await fetchAlertSettings().catch(() => s));
   };
   const serverPush = s.push.on && s.push.configured;
-  const multiple = (m: number) => {
-    const has = p.multiples.includes(m);
-    if (has && p.multiples.length === 1) return;
-    void save({ ...p, multiples: has ? p.multiples.filter((x) => x !== m) : [...p.multiples, m].sort((a, b) => a - b) });
-  };
+  const [help, setHelp] = useState(false);
 
   return (
     <>
@@ -161,67 +153,80 @@ function Body({ initial }: { initial: Settings }) {
           <span>On iPhone, Safari only delivers notifications to apps on the Home Screen.</span>
         </div>
       ) : null}
-      {place === 'unsupported' ? <p className={styles['sheetNote']}>This browser can't show push notifications. Everything still lands in Notifications.</p> : null}
-      {!serverPush ? <p className={styles['sheetNote']}>Your notifications still land in Notifications, but this server is not sending pushes yet.</p> : null}
+      {place === 'unsupported' ? <p className={styles['sheetNote']}>This browser can't show push notifications.</p> : null}
+      {!serverPush ? <p className={styles['sheetNote']}>Push is not available yet.</p> : null}
 
       {place === 'ready' && serverPush ? (
         <div className={styles['set']}>
           <div className={styles['setRow']}>
             <div>
               <b>Push notifications</b>
-              <span>{device === 'denied' ? 'Blocked for Insidor on this phone.' : device === 'on' ? 'This phone gets your notifications.' : 'Turn on notifications on this phone.'}</span>
+              {device === 'denied' ? <span>Blocked on this phone</span> : null}
             </div>
             {device !== 'denied' ? <Switch on={device === 'on'} label="Push notifications" onChange={(on) => void togglePush(on)} /> : null}
           </div>
           {device === 'denied' ? (
             <p className={styles['sheetNote']}>{blockedHow()}</p>
           ) : null}
-          {/* The state as it is, three facts: what the phone allows, whether our server holds this phone, and what the last push got back. */}
-          <div className={styles['setRow']}>
-            <div>
-              <span>Permission: {PERMISSION_WORDS[permission()]}</span>
-              <span>Saved on our server: {s.push.devices > 0 ? (s.push.devices === 1 ? '1 device of yours' : `${s.push.devices} devices of yours`) : 'not yet'}</span>
-              <span>Last push: {lastPushWords(s.push.last)}</span>
-            </div>
-          </div>
           {stopped !== null ? <p className={styles['sheetNote']}>{stopped}</p> : null}
           {device === 'on' || s.push.devices > 0 ? (
             <button type="button" className={styles['link']} aria-busy={testing} onClick={() => void test()}>
-              {testing ? 'Sending a test' : 'Send a test push'}
+              {testing ? 'Sending' : 'Send test'}
             </button>
+          ) : null}
+          <button type="button" className={styles['link']} aria-expanded={help} onClick={() => setHelp(!help)}>
+            Troubleshoot
+          </button>
+          {/* The state as it is, three facts: what the phone allows, whether our server holds this phone, and what the last push got back. */}
+          {help ? (
+            <div className={styles['setRow']}>
+              <div>
+                <span>Permission: {PERMISSION_WORDS[permission()]}</span>
+                <span>Saved on our server: {s.push.devices > 0 ? (s.push.devices === 1 ? '1 device of yours' : `${s.push.devices} devices of yours`) : 'not yet'}</span>
+                <span>Last push: {lastPushWords(s.push.last)}</span>
+              </div>
+            </div>
           ) : null}
         </div>
       ) : null}
 
-      <div className={styles['set']}>
-        <div className={styles['setRow']}>
-          <div>
-            <b>Mute everything</b>
-            <span>{p.muted ? 'Muted: nothing is sent and nothing is listed.' : 'One switch, above all the others.'}</span>
+      {p.muted ? (
+        <div className={styles['set']}>
+          <div className={styles['setRow']}>
+            <div>
+              <b>Muted</b>
+            </div>
+            <Switch on label="Muted" onChange={() => void save({ ...p, muted: false })} />
           </div>
-          <Switch on={p.muted} label="Mute everything" onChange={(muted) => void save({ ...p, muted })} />
         </div>
+      ) : null}
+
+      <h3 className={styles['setTitle']}>Push</h3>
+      <div className={styles['set']}>
+        {PUSHED.map((r) => (
+          <div key={r.key} className={styles['setRow']}>
+            <div>
+              <b>{r.label}</b>
+              <span>{r.hint}</span>
+            </div>
+            <Switch on={p.on[r.key]} label={r.label} onChange={(on) => void save({ ...p, on: { ...p.on, [r.key]: on } })} />
+          </div>
+        ))}
       </div>
 
+      <h3 className={styles['setTitle']}>In app only</h3>
       <div className={styles['set']}>
-        {ROWS.map((r) => (
-          <div key={r.key}>
-            <div className={styles['setRow']}>
-              <div>
-                <b>{r.label}</b>
-                {r.hint !== '' ? <span>{r.hint}</span> : null}
-              </div>
-              <Switch on={p.on[r.key]} label={r.label} onChange={(on) => void save({ ...p, on: { ...p.on, [r.key]: on } })} />
+        {LISTED.map((r) => (
+          <div key={r.label} className={styles['setRow']}>
+            <div>
+              <b>{r.label}</b>
+              <span>{r.hint}</span>
             </div>
-            {r.key === 'holdings' ? (
-              <div className={styles['chips']} role="group" aria-label="Multiples that notify you">
-                {s.multiplesOffered.map((m) => (
-                  <button key={m} type="button" aria-pressed={p.multiples.includes(m)} className={p.multiples.includes(m) ? styles['chipOn'] : styles['chip']} onClick={() => multiple(m)}>
-                    <Num>{`${m}x`}</Num>
-                  </button>
-                ))}
-              </div>
-            ) : null}
+            <Switch
+              on={r.keys.every((k) => p.on[k])}
+              label={r.label}
+              onChange={(on) => void save({ ...p, on: { ...p.on, ...Object.fromEntries(r.keys.map((k) => [k, on])) } })}
+            />
           </div>
         ))}
       </div>
@@ -229,19 +234,8 @@ function Body({ initial }: { initial: Settings }) {
       <div className={styles['set']}>
         <div className={styles['setRow']}>
           <div>
-            <b>Pushes per hour</b>
-            <span>Past this, the rest wait in your feed.</span>
-          </div>
-          <div className={styles['stepper']}>
-            {p.perHour > 1 ? <button type="button" aria-label="Fewer" onClick={() => void save({ ...p, perHour: p.perHour - 1 })}>−</button> : <span />}
-            <b>{p.perHour}</b>
-            {p.perHour < s.maxPerHour ? <button type="button" aria-label="More" onClick={() => void save({ ...p, perHour: p.perHour + 1 })}>+</button> : <span />}
-          </div>
-        </div>
-        <div className={styles['setRow']}>
-          <div>
             <b>Quiet hours</b>
-            <span>{p.quietStart !== null && p.quietEnd !== null ? `${p.quietStart} to ${p.quietEnd}, ${p.timezone}. They land in your feed, not as pushes.` : 'Off'}</span>
+            <span>{p.quietStart !== null && p.quietEnd !== null ? `${p.quietStart} to ${p.quietEnd}` : 'Off'}</span>
           </div>
           <Switch
             on={p.quietStart !== null}

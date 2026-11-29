@@ -22,12 +22,17 @@
  * the provider's own page and come back; email is two calls, a code sent and a code typed, each
  * answered with a closed word (`emailErrorOf`), never the vendor's message.
  *
+ * The pot (the owner, 2026-11-28) is a second provider wallet of the person's own that our server
+ * signer may sign for under limits they granted. It is made here (`createPot`) and signed from
+ * only by name (`signAndSendTransactionFrom`); it never becomes the connected account
+ * (`providerWallets`), so every other signature in the app still comes from the first wallet.
+ *
  * What breaks if changed carelessly: there is no member here through which key material could
  * pass — no export, no import, no reveal. The vendor offers all three; this package uses none,
  * and a later change that wires one in has put a key one bug away from a log.
  */
 
-import type { EmailCodeResult, EmailCodeSent, LinkOutcome, SendOutcome, SignInVia, Wallet, WalletIdentity, WalletState } from '@insidor/contracts/ports/wallet.ts';
+import type { EmailCodeResult, EmailCodeSent, LinkOutcome, PotGrant, PotOutcome, SendOutcome, SignInVia, Wallet, WalletIdentity, WalletState } from '@insidor/contracts/ports/wallet.ts';
 
 /** What the vendor's hooks say, reduced to the three facts the port needs. */
 export interface Snapshot {
@@ -60,6 +65,42 @@ export interface Actions {
   signTransaction(payload: Uint8Array): Promise<Uint8Array>;
   /** Renews the session and answers the new identity token; null when the session itself is gone. */
   renewToken(): Promise<string | null>;
+  /** Makes (or finds) the person's second provider wallet and adds our signer to it; answers its address. Throws the vendor's error. */
+  createPot?(grant: PotGrant): Promise<string>;
+  /** The vendor's signature from one named provider wallet of this person's. Throws when the address is not one of theirs. */
+  signTransactionWith?(address: string, payload: Uint8Array): Promise<Uint8Array>;
+}
+
+/** One linked account as the vendor lists it, read only for the fields the rule below needs. */
+export interface LinkedWalletFacts {
+  readonly type?: unknown;
+  readonly chainType?: unknown;
+  readonly walletClientType?: unknown;
+  readonly address?: unknown;
+  readonly walletIndex?: unknown;
+  readonly imported?: unknown;
+}
+
+/**
+ * ★ WHICH PROVIDER WALLET IS THE PERSON'S, AND WHICH IS THE POT. Pure, and tested.
+ *
+ * Before the pot, a person had one provider-made Solana wallet and `primary` was simply the first
+ * one listed. The pot is a second wallet from the same seed (`walletIndex` 1 and up, not imported),
+ * and the vendor may list it first. So the pot wallets are taken out before the old rule runs:
+ * `primary` is the first remaining wallet with `walletIndex` 0, else the first remaining one — for
+ * everyone without a pot, exactly the wallet they had before.
+ *
+ * What breaks if changed carelessly: the pot becoming `primary` would make it the connected
+ * account, and every Buy, Sell and Send would sign from the pot — money moving from a wallet the
+ * person did not choose. store.test.ts holds this.
+ */
+export function providerWallets(accounts: readonly LinkedWalletFacts[]): { readonly primary: string | null; readonly pots: readonly string[] } {
+  const own = accounts.filter((a) => a.type === 'wallet' && a.chainType === 'solana' && a.walletClientType === 'privy' && typeof a.address === 'string');
+  const isPot = (a: LinkedWalletFacts) => a.imported !== true && typeof a.walletIndex === 'number' && a.walletIndex >= 1;
+  const pots = own.filter(isPot).map((a) => a.address as string);
+  const rest = own.filter((a) => !isPot(a));
+  const first = rest.find((a) => a.walletIndex === 0) ?? rest[0];
+  return { primary: first === undefined ? null : (first.address as string), pots };
 }
 
 /** A token with less than this left is renewed before it is sent, so it cannot run out on the way. */
@@ -94,6 +135,25 @@ export function emailErrorOf(e: unknown): 'wrong-code' | 'expired' | 'too-many' 
 
 /** The vendor's ways of saying the person closed or declined its signing prompt. */
 const DECLINED = /reject|declin|cancel|closed|exited/i;
+
+/**
+ * Whether a vendor error says the person declined. Closing the approve window arrives wrapped: the
+ * outer error says "failed to connect", and only its cause says the person exited. Both are read,
+ * so a cancel is never a failure.
+ */
+function declined(e: unknown): boolean {
+  const cause = e instanceof Error && e.cause instanceof Error ? ` ${e.cause.message}` : '';
+  const said = e instanceof Error ? `${e.name} ${e.message}${cause}` : typeof e === 'string' ? e : '';
+  return DECLINED.test(said);
+}
+
+/** Thrown by `Actions.signTransactionWith` for an address that is not one of the person's own provider wallets. */
+export class NotOwnWallet extends Error {
+  constructor() {
+    super('not one of this person\'s wallets');
+    this.name = 'NotOwnWallet';
+  }
+}
 
 export interface Bridge {
   snapshot(s: Snapshot): void;
@@ -246,27 +306,48 @@ export function embeddedWallet(options: { readonly broadcast?: Broadcast; readon
     },
     async signAndSendTransaction(payload): Promise<SendOutcome> {
       const actions = act;
-      const broadcast = options.broadcast;
-      if (current.kind !== 'connected' || actions === null || broadcast === undefined) return { kind: 'unavailable' };
-      let signed: Uint8Array;
+      if (current.kind !== 'connected' || actions === null) return { kind: 'unavailable' };
+      return signThenSend(() => actions.signTransaction(payload));
+    },
+    /* The pot's own withdrawal: the same sign-then-send, from the named wallet. */
+    async signAndSendTransactionFrom(account, payload): Promise<SendOutcome> {
+      const sign = act?.signTransactionWith;
+      if (current.kind !== 'connected' || sign === undefined) return { kind: 'unavailable' };
+      return signThenSend(() => sign(account, payload), true);
+    },
+    async createPot(grant): Promise<PotOutcome> {
+      const make = act?.createPot;
+      if (current.kind !== 'connected' || make === undefined) return { kind: 'unavailable' };
       try {
-        signed = await actions.signTransaction(payload);
+        const account = await make(grant);
+        /* ★ The pot is never the connected account (see `providerWallets`); a vendor answering with it is refused here too. */
+        if (account === current.account) return { kind: 'failed', code: 'internal' };
+        return { kind: 'created', account };
       } catch (e) {
-        /* The vendor's words are not kept: only whether the person declined. */
-        /* Closing the approve window arrives wrapped: the outer error says "failed to connect", and
-           only its cause says the person exited. Both are read, so a cancel is never a failure. */
-        const cause = e instanceof Error && e.cause instanceof Error ? ` ${e.cause.message}` : '';
-        const said = e instanceof Error ? `${e.name} ${e.message}${cause}` : typeof e === 'string' ? e : '';
-        return DECLINED.test(said) ? { kind: 'refused' } : { kind: 'failed', code: 'internal' };
-      }
-      try {
-        const sent = await broadcast(signed);
-        return sent.ok ? { kind: 'sent', ref: sent.ref } : { kind: 'not-sent', why: sent.why };
-      } catch {
-        return { kind: 'not-sent', why: 'The network could not be reached. Nothing was sent; try again.' };
+        return declined(e) ? { kind: 'refused' } : { kind: 'failed', code: 'internal' };
       }
     },
   };
+
+  /** Signs (the vendor's call), then sends; `unknownSigner`: a wallet the vendor could not find is unavailable, not a failure. */
+  async function signThenSend(sign: () => Promise<Uint8Array>, unknownSigner = false): Promise<SendOutcome> {
+    const broadcast = options.broadcast;
+    if (broadcast === undefined) return { kind: 'unavailable' };
+    let signed: Uint8Array;
+    try {
+      signed = await sign();
+    } catch (e) {
+      /* The vendor's words are not kept: only whether the person declined. */
+      if (unknownSigner && e instanceof NotOwnWallet) return { kind: 'unavailable' };
+      return declined(e) ? { kind: 'refused' } : { kind: 'failed', code: 'internal' };
+    }
+    try {
+      const sent = await broadcast(signed);
+      return sent.ok ? { kind: 'sent', ref: sent.ref } : { kind: 'not-sent', why: sent.why };
+    } catch {
+      return { kind: 'not-sent', why: 'The network could not be reached. Nothing was sent; try again.' };
+    }
+  }
 
   const bridge: Bridge = {
     snapshot(s) {

@@ -7,6 +7,7 @@
  * with a coin logs one line even when the coin names no post. A named post that quotes or links
  * another account's post at least as widely seen is recorded and credited as that post, through it,
  * one hop and no further; a promotion on its own, or one whose original cannot be read, as before.
+ * A named reply with no picture or video of its own goes to its thread's first post the same way.
  * A coin whose document the universe loop read first is handed here and linked the same way from
  * the fields as read — never fetched again, taken once, after the launches this step reads itself.
  */
@@ -23,7 +24,7 @@ import type { CoinPostLink, FreshCoin } from '@insidor/store';
 import type { Logger } from '../log.ts';
 import { coinLinkHandOff, type CoinLinkHandOff } from './coin-link-hand-off.ts';
 import { coinLinksPass, creditable, postsNamed, urlsIn, type CoinLinkDeps } from './coin-links.ts';
-import { universePass, type UniverseDeps } from './universe.ts';
+import { readCoinMetadata, universePass, type UniverseDeps } from './universe.ts';
 
 const NOW = 1_800_000_000_000 as Millis;
 const HOUR = 3_600_000;
@@ -85,7 +86,7 @@ test('★ a text post under the approvals bar is credited when it is already pas
   assert.equal(creditable(seen(c.textMinReach - 1), t, NOW, ON), false);
 });
 
-function harness(o: { policy?: Policy; mode?: 'dry' | 'live'; held?: Item[]; made?: Item[]; refs?: Record<string, string[]>; keepsVia?: boolean; fresh?: FreshCoin[]; handOff?: CoinLinkHandOff } = {}) {
+function harness(o: { policy?: Policy; mode?: 'dry' | 'live'; held?: Item[]; made?: Item[]; refs?: Record<string, string[]>; threads?: Record<string, string>; keepsVia?: boolean; fresh?: FreshCoin[]; handOff?: CoinLinkHandOff } = {}) {
   const recorded: CoinPostLink[] = [];
   const credited: ItemId[] = [];
   const stored: Item[] = [];
@@ -108,7 +109,7 @@ function harness(o: { policy?: Policy; mode?: 'dry' | 'live'; held?: Item[]; mad
         return links.length;
       },
       keepsVia: async () => o.keepsVia ?? true,
-      promoFacts: async (ids) => new Map(ids.flatMap((id) => (held.has(id as ItemId) || made.has(id) ? [[id, { refersTo: o.refs?.[id] ?? null, handle: null }] as const] : []))),
+      promoFacts: async (ids) => new Map(ids.flatMap((id) => (held.has(id as ItemId) || made.has(id) ? [[id, { refersTo: o.refs?.[id] ?? null, handle: null, threadOf: o.threads?.[id] ?? null }] as const] : []))),
     },
     coins: { recordMetadata: async () => {} },
     metadata: {
@@ -210,6 +211,36 @@ test('★ a promotion on its own is recorded and credited as it always was', asy
   assert.deepEqual(rowsOf(h.recorded), [['txt:22', null, 'https://text.example/dog/status/22'], ['vid:11', null, 'https://video.example/@cat/video/11']]);
   assert.ok(h.credited.includes('txt:22' as ItemId));
   assert.equal(r.followed, 0);
+});
+
+/* $JaoJiu, 25 Nov: the coin named a @grok reply, text only, under @khaokheowzoo's baby-hippo post. */
+test("★ a coin naming a reply with nothing of its own is the thread's first post's: read just now, or as stored", async () => {
+  const reply = (o: { media?: unknown[]; threadOf?: string; views?: number }) =>
+    ({ ...item('txt:22', NOW - HOUR, 3, { by: 'grok', views: o.views ?? 0, refersTo: [] }), media: o.media ?? [], ...(o.threadOf === undefined ? {} : { threadOf: o.threadOf }) }) as unknown as Item;
+  const zoo = { ...item('txt:500', NOW - 2 * HOUR, 48, { by: 'zoo', views: 2_739 }), media: [{ kind: 'video' }] } as unknown as Item;
+
+  /* Read by id in this pass: the source's thread rides on the post. */
+  const fresh = harness({ held: [zoo], made: [reply({ threadOf: 'txt:500' })] });
+  await coinLinksPass(fresh.deps);
+  assert.deepEqual(rowsOf(fresh.recorded).filter(([k]) => String(k).startsWith('txt')), [['txt:500', 'txt:22', 'https://text.example/i/status/500']]);
+
+  /* Held before the launch: the thread as 0197 kept it. */
+  const kept = harness({ held: [reply({}), zoo], threads: { 'txt:22': 'txt:500' } });
+  await coinLinksPass(kept.deps);
+  assert.deepEqual(rowsOf(kept.recorded).filter(([k]) => String(k).startsWith('txt')).map(([k, via]) => [k, via]), [['txt:500', 'txt:22']]);
+
+  /* The thread's first post held at its first sighting's 0 views, the reply at 1: read once more, then followed. */
+  const looked: string[] = [];
+  const stale = harness({ held: [reply({ threadOf: 'txt:500', views: 1 }), { ...zoo, counters: { reach: { value: 0, fidelity: { kind: 'exact' }, observedAt: NOW } } } as unknown as Item], made: [zoo] });
+  await coinLinksPass(stale.deps);
+  looked.push(...stale.looked.flat());
+  assert.ok(looked.includes('500'));
+  assert.deepEqual(rowsOf(stale.recorded).filter(([k]) => String(k).startsWith('txt')).map(([k, via]) => [k, via]), [['txt:500', 'txt:22']]);
+
+  /* A reply carrying its own picture is the meme: the coin stays on it. */
+  const own = harness({ held: [reply({ media: [{ kind: 'image' }], threadOf: 'txt:500' }), zoo] });
+  await coinLinksPass(own.deps);
+  assert.deepEqual(rowsOf(own.recorded).filter(([k]) => String(k).startsWith('txt')).map(([k, via]) => [k, via]), [['txt:22', null]]);
 });
 
 test("★ one hop only: the original's own quote is never followed", async () => {
@@ -344,4 +375,14 @@ test('★ the universe loop hands every document it reads, and only those, to th
   const off = coinLinkHandOff(ON.finders.coinLinks.lookbackMs);
   await universePass({ ...deps, handOff: off, policy: { ...ON, finders: { ...ON.finders, coinLinks: { ...ON.finders.coinLinks, on: false } } } });
   assert.deepEqual(off.take(10, NOW).coins, [], 'the coin-link step off: nothing waits for it');
+});
+
+test('★ a read that met a gateway\'s limit is recorded unavailable without spending a try; any other failure spends one', async () => {
+  const recorded: [string, string, boolean | undefined][] = [];
+  const coins = { recordMetadata: async (k: string, row: { outcome: string }, _at: Millis, counted?: boolean) => { recorded.push([k, row.outcome, counted]); } };
+  const limited = Object.assign(new Error('public is resting after a 429'), { status: 429 });
+  const read = (fail: unknown) => ({ read: async () => { throw fail; } });
+  assert.equal(await readCoinMetadata({ coins, metadata: read(limited), log: quiet }, { assetKey: 'duo', metadataUri: 'ipfs://duo' }, NOW), null);
+  assert.equal(await readCoinMetadata({ coins, metadata: read(new Error('timeout')), log: quiet }, { assetKey: 'gone', metadataUri: 'ipfs://gone' }, NOW), null);
+  assert.deepEqual(recorded, [['duo', 'unavailable', false], ['gone', 'unavailable', true]]);
 });

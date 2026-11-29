@@ -1,6 +1,7 @@
 /**
- * The service's two routes: POST /embed (words, a picture, or both, as one unit vector each) and
- * GET /health. A request names the post space it wants (`postSpace`, POST_SPACE when absent): the
+ * The service's routes: POST /embed (words, a picture, or both, as one unit vector each), GET /health,
+ * and POST /characters (which meme character each picture shows, from the optional log-only model of
+ * characters.ts; 503 until it is loaded — it never touches a vector). A request names the post space it wants (`postSpace`, POST_SPACE when absent): the
  * words-and-picture sum of POST_SPACE, or E5_POST_SPACE's second words model beside the picture.
  *
  * Separate from main.ts so the routes are tested with a stand-in encoder and a stand-in fetch:
@@ -25,6 +26,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import { topTwo, type CharacterName } from './characters.ts';
 import type { Encoder } from './model.ts';
 import { fetchPicture, type Lookup, type PictureLimits, type Unread } from './picture.ts';
 import { E5_POST_DIMENSIONS, E5_POST_SPACE, E5_POST_TEXT_WEIGHT, MODEL_DIMENSIONS, MODEL_ID, POST_SPACE, POST_TEXT_WEIGHT, SPACE, WORDS_DIMENSIONS, WORDS_MODEL_ID } from './space.ts';
@@ -79,6 +81,52 @@ export interface ServiceDeps {
   readonly lookup?: Lookup;
   readonly log: (line: Record<string, unknown>) => void;
   readonly rssBytes: () => number;
+  /** The character model once loaded (characters.ts); null or absent: /characters answers 503. */
+  readonly characters?: () => Characters | null;
+}
+
+/** A loaded character model: its id (the file hash's start), its classes and its namer. */
+export interface Characters {
+  readonly model: string;
+  readonly classes: readonly string[];
+  readonly name: (bytes: Uint8Array) => Promise<Float32Array | null>;
+}
+
+export interface CharactersReply {
+  readonly model: string;
+  /** One per address, in order; null for a picture that could not be fetched or read. */
+  readonly names: readonly (CharacterName | null)[];
+}
+
+/** Read and check a /characters body: {"imageUrls": [...]}. Exported for the tests. */
+export function readImageUrls(raw: unknown, maxInputs: number): string[] {
+  const list = typeof raw === 'object' && raw !== null ? (raw as { imageUrls?: unknown }).imageUrls : undefined;
+  if (!Array.isArray(list)) throw new BadRequest('body must be {"imageUrls": [...]}');
+  if (list.length > maxInputs) throw new BadRequest(`at most ${maxInputs} pictures per request`);
+  return list.map((u, i) => {
+    if (typeof u !== 'string' || u.trim() === '') throw new BadRequest(`imageUrls[${i}] must be a non-empty string`);
+    return u.trim();
+  });
+}
+
+/** Each picture fetched as /embed fetches it, then named by the character model. No vector is made or kept. */
+export async function nameCharacters(urls: readonly string[], characters: Characters, deps: ServiceDeps): Promise<CharactersReply> {
+  const unread: Partial<Record<Unread | 'decode', number>> = {};
+  const names = await bounded(urls, deps.fetchConcurrency, async (url) => {
+    const got = await fetchPicture(url, deps.pictures, deps.fetch, deps.lookup);
+    if ('unread' in got) {
+      unread[got.unread] = (unread[got.unread] ?? 0) + 1;
+      return null;
+    }
+    const probabilities = await characters.name(got.bytes);
+    if (probabilities === null) {
+      unread.decode = (unread.decode ?? 0) + 1;
+      return null;
+    }
+    return topTwo(probabilities, characters.classes);
+  });
+  deps.log({ msg: 'characters named', model: characters.model, pictures: urls.length, named: names.filter((n) => n !== null && n.name !== 'none').length, unread });
+  return { model: characters.model, names };
 }
 
 export class BadRequest extends Error {}
@@ -212,7 +260,22 @@ export function handler(deps: ServiceDeps): (req: IncomingMessage, res: ServerRe
       const path = (req.url ?? '/').split('?')[0];
       if (req.method === 'GET' && path === '/health') {
         const loaded = deps.encoder() !== null;
-        send(res, loaded ? 200 : 503, { ok: loaded, model: MODEL_ID, space: SPACE, postSpace: POST_SPACE, postSpaces: loaded && deps.wordsAgree() ? POST_SPACES : [POST_SPACE], wordsModel: WORDS_MODEL_ID, rssMB: Math.round(deps.rssBytes() / 1e6) });
+        send(res, loaded ? 200 : 503, { ok: loaded, model: MODEL_ID, space: SPACE, postSpace: POST_SPACE, postSpaces: loaded && deps.wordsAgree() ? POST_SPACES : [POST_SPACE], wordsModel: WORDS_MODEL_ID, characters: deps.characters?.()?.model ?? null, rssMB: Math.round(deps.rssBytes() / 1e6) });
+        return;
+      }
+      if (path === '/characters') {
+        if (req.method !== 'POST') return send(res, 405, { error: 'POST only' });
+        const key = req.headers[SECRET_HEADER];
+        if (!secretMatches(Array.isArray(key) ? key[0] : key, deps.secret)) return send(res, 401, { error: 'missing or wrong key' });
+        const characters = deps.characters?.() ?? null;
+        if (deps.encoder() === null || characters === null) return send(res, 503, { error: 'character model not loaded' });
+        let urls: string[];
+        try {
+          urls = readImageUrls(JSON.parse(await readBody(req, deps.maxBodyBytes)), deps.maxInputs);
+        } catch (error) {
+          return send(res, 400, { error: error instanceof BadRequest ? error.message : 'body is not JSON' });
+        }
+        send(res, 200, await nameCharacters(urls, characters, deps));
         return;
       }
       if (path !== '/embed') return send(res, 404, { error: 'not found' });

@@ -81,6 +81,11 @@ export class PgViralMomentRepo {
    * ★ THE EARLY QUEUE (Policy.judge.viral.early, policy.v188): posts with a reading within `withinMs`
    * of their post time averaging `minPerMinute` views a minute or more since it, fastest first, held
    * to the same eligibility as `due`. Core `clearsEarlyViralBar` decides again on the readings.
+   *
+   * The posts are found as observed ones (`#eligible` keeps only those anyway), so the post-time
+   * index item_observed_posted_idx, partial on origin = 'observed', can find them. Without it the
+   * statement read every post to find six hours of them: ~390 MB a call, every minute, the
+   * database's largest reader on 2026-11-24 when Trending and the projector stalled.
    */
   async dueEarly(args: { readonly since: Millis; readonly minPerMinute: number; readonly withinMs: number; readonly liftsKinds: readonly string[]; readonly heldKinds: readonly string[]; readonly limit: number }): Promise<readonly ViralDue[]> {
     if (args.limit <= 0) return [];
@@ -88,7 +93,7 @@ export class PgViralMomentRepo {
       `select o.item_id, max(o.value / (extract(epoch from (o.captured_at - i.posted_at)) / 60.0)) as top
          from public.item i
          join public.observation o on o.item_id = i.item_id
-        where i.posted_at >= $1 and o.kind = 'reach' and o.value is not null
+        where i.origin = 'observed' and i.posted_at >= $1 and o.kind = 'reach' and o.value is not null
           and o.captured_at > i.posted_at and o.captured_at <= i.posted_at + make_interval(secs => $3::float8 / 1000)
         group by o.item_id
        having max(o.value / (extract(epoch from (o.captured_at - i.posted_at)) / 60.0)) >= $2`,

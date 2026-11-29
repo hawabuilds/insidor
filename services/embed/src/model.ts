@@ -34,6 +34,12 @@ export interface Encoder {
   embedPicture(bytes: Uint8Array): Promise<Float32Array | null>;
   /** One unit vector per text from the second words model (E5_POST_SPACE's words), in order. */
   embedWords(texts: readonly string[]): Promise<readonly (Float32Array | null)[]>;
+  /**
+   * Load the character model (characters.ts) from a local ONNX file and return its namer: one picture's
+   * probabilities over the model's classes, or null when the picture could not be read. Optional so the
+   * stand-in encoders of the tests need not carry it; absent, /characters answers 503.
+   */
+  loadCharacters?(path: string): Promise<(bytes: Uint8Array) => Promise<Float32Array | null>>;
 }
 
 /* The slice of the runtime's surface used here. Typed locally on purpose (see the header). */
@@ -46,6 +52,11 @@ interface Runtime {
   SiglipVisionModel: { from_pretrained(id: string, o: object): Promise<(inputs: object) => Promise<{ pooler_output: Tensor }>> };
   AutoModel: { from_pretrained(id: string, o: object): Promise<(inputs: object) => Promise<{ last_hidden_state: Tensor }>> };
   RawImage: { fromBlob(blob: Blob): Promise<unknown> };
+}
+/* The slice of ONNX Runtime's surface the character model uses (it ships with the runtime above). */
+interface Ort {
+  Tensor: new (type: 'float32', data: Float32Array, dims: readonly number[]) => unknown;
+  InferenceSession: { create(path: string, o: object): Promise<{ run(feeds: Record<string, unknown>): Promise<Record<string, Tensor>> }> };
 }
 
 function rows(t: Tensor): Float32Array[] {
@@ -116,6 +127,29 @@ export async function loadEncoder(options: LoadOptions): Promise<Encoder> {
         const { last_hidden_state } = await wordsModel(inputs);
         return meanPool(last_hidden_state, inputs.attention_mask).map(unit);
       }),
+    /* ★ THE CHARACTER MODEL READS THE SAME PIXELS AND WAITS IN THE SAME QUEUE. It is the live picture
+       model fine-tuned (characters.ts), so its pixels are this processor's own, and one inference at a
+       time across both keeps the cores and the memory as the header says. It never touches a vector. */
+    loadCharacters: async (path) => {
+      const ortName = 'onnxruntime-node';
+      const ort = (await import(ortName)) as Ort;
+      const session = await ort.InferenceSession.create(path, { executionProviders: ['cpu'] });
+      return async (bytes) => {
+        let pixels: { pixel_values: Tensor };
+        try {
+          const image = await rt.RawImage.fromBlob(new Blob([bytes as Uint8Array<ArrayBuffer>]));
+          pixels = (await processor(image)) as { pixel_values: Tensor };
+        } catch {
+          return null;
+        }
+        return one(async () => {
+          const input = new ort.Tensor('float32', Float32Array.from(pixels.pixel_values.data as ArrayLike<number>), pixels.pixel_values.dims);
+          const out = await session.run({ pixel_values: input });
+          const probabilities = out['probabilities'];
+          return probabilities === undefined ? null : (rows(probabilities)[0] ?? null);
+        });
+      };
+    },
     embedPicture: async (bytes) => {
       let pixels: object;
       try {

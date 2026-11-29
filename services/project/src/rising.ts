@@ -136,6 +136,7 @@ import type { BarCheck } from './bar-cross.ts';
 import { PgCoinPostCheckRepo, PgFeedRejectionRepo, PgFinderRepo, PgViralMomentRepo, type CoinVouchRow, type Db, type FeedRejectionReason } from '@insidor/store';
 import { PgScoreModelRepo } from '@insidor/store/repo/score-model.ts';
 import { KEY_ACCOUNTS } from '@insidor/platform-x/key-accounts.ts';
+import { keyAuthorLets } from './key-author.ts';
 
 import { loadCoinFactsByAddress, loadReach, pictureOf, sourceLabel } from './db.ts';
 import { loadQuotedPosts, mainPicture, type QuotedRow } from './quoted.ts';
@@ -407,12 +408,23 @@ export async function loadCandidates(
    * or inside the window to be read. `credited` says which rows a lane found.
    */
   uncredited: readonly string[] = [],
+  /** The memeable score a judge-"no" post needs (Policy.judge.coinModel.threshold, set by a step of 0201); null: the fit's would-add. */
+  netBar: number | null = null,
 ): Promise<readonly RisingRow[]> {
   /* ★ The safety net's one bit, joined only while it is on: before 0096 is applied the table does not
      exist, and with the net off nothing here may depend on it. Only the live target's would-add
      (Policy.judge.coinModel.liveTarget, 0099): a shadowed target never lets a post through. The
      target is one of COIN_MODEL_TARGETS, so it is spelled into the query rather than bound. */
-  const netColumn = net !== null && COIN_MODEL_TARGETS.includes(net) ? `exists (select 1 from internal.coin_model_score cms where cms.item_id = i.item_id and cms.would_add and cms.target = '${net}') as net_add` : `null::boolean as net_add`;
+  /* ★ AT A STEP'S OWN BAR (0201, judge-cutoff.ts `withJudgeStage`): with a bar, the score itself is held to it
+     — never the fit's would-add, which for the memeable target sits at the live judge's volume (about 0.5) —
+     and only a post the kind question has answered may pass, so a news post, an ad or sport is held as on every
+     other route. The bar is a number from the policy or the stage row, spelled in like the target. */
+  const bar = netBar !== null && Number.isFinite(netBar) && netBar > 0 && netBar <= 1 ? netBar : null;
+  const netColumn = net !== null && COIN_MODEL_TARGETS.includes(net)
+    ? bar === null
+      ? `exists (select 1 from internal.coin_model_score cms where cms.item_id = i.item_id and cms.would_add and cms.target = '${net}') as net_add`
+      : `(exists (select 1 from internal.coin_model_score cms where cms.item_id = i.item_id and cms.probability >= ${bar} and cms.target = '${net}') and exists (select 1 from internal.kind_asked ka where ka.item_id = i.item_id)) as net_add`
+    : `null::boolean as net_add`;
   const bare = await db.query<Omit<RisingRow, 'body' | 'media'> & { words_v: string }>(
     `select i.item_id, i.source, i.source_item_id, i.posted_at, i.first_seen_at, ${WORDS_VERSION} as words_v, i.reproduction_of,
             a.handle, a.display_name, a.source_author_id,
@@ -1083,7 +1095,7 @@ export async function buildRising(
   const running = await loadRunningPicks(db, nowMs, policy, only, promoted.byPromo);
   /* ★ THE POSTS A HUGE ACCOUNT JUST SHARED (resurfaced.ts): loaded whatever their own age; For You counts them from the share. */
   const shares = await loadShares(db, nowMs, policy, only);
-  const loaded = await loadCandidates(db, sinceMs, [...(membership?.refresh ?? []), ...coinFirst.records.keys(), ...late.keys(), ...running.keys(), ...shares.keys()], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null, [...new Set([...late.keys(), ...running.keys(), ...shares.keys()])]);
+  const loaded = await loadCandidates(db, sinceMs, [...(membership?.refresh ?? []), ...coinFirst.records.keys(), ...late.keys(), ...running.keys(), ...shares.keys()], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null, [...new Set([...late.keys(), ...running.keys(), ...shares.keys()])], policy.judge.coinModel.threshold);
   const crypto = await loadCryptoReads(db, loaded.map((row) => row.item_id));
   /* ★ THE VIRAL EXCEPTION's answers (0138), only while it is on. */
   const viralAnswers = policy.judge.viral.on ? await loadViral(db, loaded.map((row) => row.item_id)) : new Map<string, ViralAnswer>();
@@ -1263,7 +1275,16 @@ export async function buildRising(
        was from push that link to fyp not the promotion post"). A post the coin-first walk recorded only as a
        pointer is the launcher's promotion; the original it points at is the route's, and no route — views,
        the coin's vouch, a running coin — puts the pointer on For You. */
-    const coinListHeld = row.pointer_only === true || (!shares.has(row.item_id) && coinListHolds(row, seen, policy));
+    /* ★ A KEY PERSON'S OWN POST (key-author.ts, the owner 2026-11-24, @rajgokal's Jensen the White): the
+       judge's own yes on a founder's post stands in for the views, as a key account's share does. Read
+       before the coin-list hold, which it is exempt from as a share is: that hold is for a launcher's post
+       only a coin found, and Raj's came in on the judge's own lane, held at 920 views. */
+    const byKeyAuthor = keyAuthorLets({
+      handle: row.handle,
+      body: row.body,
+      ownYes: passing.has(row.item_id) && !netOnly.has(row.item_id) && !viralOnly.has(row.item_id) && !nearOnly.has(row.item_id),
+    }, policy);
+    const coinListHeld = row.pointer_only === true || (!shares.has(row.item_id) && !byKeyAuthor && coinListHolds(row, seen, policy));
     const byViews = !coinListHeld && !underBar && (clearsReachBar('fyp', barViews, postedAt, fypBar, scale) || coinVouchesFor(vouch.get(row.item_id), policy));
     /* ★ THE LATE ROUTE: the judge's own yes, the views bar, and no coin picked on the card (the owner naming one never blocks it). */
     const byLate = lateLets({
@@ -1284,6 +1305,7 @@ export async function buildRising(
       passes: passing.has(row.item_id),
       byCoin: byCoin && !coinListHeld,
       byKeyShare: byKeyShare && !coinListHeld,
+      byKeyAuthor: byKeyAuthor && !coinListHeld,
       byLate: byLate && !coinListHeld,
       byRunning: byRunning && !coinListHeld,
       /* Loaded by the running route alone, no lane credited it: For You's, never Popular's. */
@@ -1303,7 +1325,7 @@ export async function buildRising(
       }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup)),
       sameName: postCoins(row.story_id === null ? undefined : coinsByStory.get(row.story_id), lookup, checks.get(row.item_id) ?? null).sameName,
       at: atOf(row),
-      fyp: !coinListHeld && (byViews || byCoin || byRunning || byKeyShare),
+      fyp: !coinListHeld && (byViews || byCoin || byRunning || byKeyShare || byKeyAuthor),
       byViews,
       /* Six hours, unless still climbing fast (fyp-freshness.ts), with `rising.fypMaxAgeOn`. For
          You only: Popular keeps old posts. Ageing out is not a rejection, so it records no reason. */
@@ -1342,7 +1364,9 @@ export async function buildRising(
   const byLateRoute = (p: (typeof posts)[number]): boolean => p.byLate && (p.member || !junk.has(p.post.id));
   /* By a key account's share: the six hours count from the share, and the junk bar holds. */
   const byKeyShareRoute = (p: (typeof posts)[number]): boolean => p.byKeyShare && (p.member || (p.fresh && !junk.has(p.post.id)));
-  const fypAll = posts.filter((p) => (p.passes && (byGates(p) || p.byCoin || byLateRoute(p) || byKeyShareRoute(p))) || p.byRunning).sort((a, b) => forYouOrder({ at: a.at, id: a.post.id }, { at: b.at, id: b.post.id }));
+  /* By a key person's own post (key-author.ts): the six hours and the junk bar hold, as for a share. */
+  const byKeyAuthorRoute = (p: (typeof posts)[number]): boolean => p.byKeyAuthor && (p.member || (p.fresh && !junk.has(p.post.id)));
+  const fypAll = posts.filter((p) => (p.passes && (byGates(p) || p.byCoin || byLateRoute(p) || byKeyShareRoute(p) || byKeyAuthorRoute(p))) || p.byRunning).sort((a, b) => forYouOrder({ at: a.at, id: a.post.id }, { at: b.at, id: b.post.id }));
   const coinFirstAlone = new Set(posts.filter((p) => p.passes && p.byCoin && !p.member && !byGates(p)).map((p) => p.post.id));
   /* ★ No one topic and no one account fills For You (variety.ts): only who is on it changes, never the order. */
   const fyp = await varied(db, fypAll, rows, policy);

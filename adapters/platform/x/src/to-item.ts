@@ -232,6 +232,15 @@ export function toItem(raw: unknown, at: Millis): Item {
       return refs === undefined ? {} : { refersTo: refs };
     })(),
 
+    // A reply's thread: `conversationId` is the thread's first post, sent on every post at no extra
+    // read. Only for a reply (`isReply` or an `inReplyToId`): a thread's own first post carries its
+    // own id there, and is not a reply to itself.
+    ...(() => {
+      const thread = str(r.conversationId) ?? str(r.conversation_id_str);
+      const isReply = r.isReply === true || (str(r.inReplyToId) ?? str(r.in_reply_to_status_id_str)) !== null;
+      return isReply && thread !== null && thread !== id ? { threadOf: itemId(SOURCE, thread) } : {};
+    })(),
+
     ...(() => {
       const quoted = reproducedPost(r.quoted_tweet, at);
       return quoted === null ? {} : { reproducedPost: quoted };

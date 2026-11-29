@@ -65,6 +65,17 @@ test('★ a row post says how big the picture it shows is, found by its own link
   assert.equal('thumbSize' in (card?.rowPosts[1] ?? {}), false);
 });
 
+test('★ a row post that holds several pictures carries them all, in its own order, as a For You card does', async () => {
+  const a = 'https://pbs.twimg.com/media/a.jpg', b = 'https://pbs.twimg.com/media/b.jpg';
+  const db = { query: async () => [
+    { item_id: 'p', media: [{ kind: 'image', uri: a, width: 1257, height: 1658 }, { kind: 'image', uri: b, width: 1484, height: 2047 }], picture_url: null, picture_copy: null },
+    { item_id: 'q', media: [{ kind: 'image', uri: a, width: 1257, height: 1658 }], picture_url: null, picture_copy: null },
+  ] };
+  const [card] = await withRowFaces(db, [{ id: 's1', rowPosts: [{ id: 'p', thumbUrl: a }, { id: 'q', thumbUrl: a }] }]) as { rowPosts: Record<string, any>[] }[];
+  assert.deepEqual(card?.rowPosts[0]?.['gallery'], { items: [{ url: a, isVideo: false, size: { width: 1257, height: 1658 } }, { url: b, isVideo: false, size: { width: 1484, height: 2047 } }], more: 0 });
+  assert.equal('gallery' in (card?.rowPosts[1] ?? {}), false, 'one picture is the post\'s picture, not a gallery');
+});
+
 test('cards with no row ask nothing; a database without the tables serves the cards as they were', async () => {
   let asked = false;
   await withRowFaces({ query: async () => { asked = true; return []; } }, [{ id: 's1' }]);

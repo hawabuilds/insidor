@@ -48,9 +48,9 @@ import {
   withQuietPeriodsFilled,
   type ChartPoint,
   type ChartStyle,
+  candleStep,
 } from './chart-data.ts';
-import { chartPrice } from './chart-format.ts';
-import { compactMoney } from '../../shared/format/number.ts';
+import { axisCap, chartPrice } from './chart-format.ts';
 import styles from './token.module.css';
 
 const HEIGHT = 200;
@@ -140,6 +140,8 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
   const seriesRef = useRef<Series | null>(null);
   const pointsRef = useRef(points);
   const prevPointsRef = useRef<readonly ChartPoint[]>([]);
+  /* The scale the drawn bars were multiplied by: a new one redraws them all (see the data effect). */
+  const prevScaleRef = useRef<number | null>(null);
   const styleRef = useRef(style);
   const fittedKeyRef = useRef('');
   const lastTapRef = useRef(0);
@@ -244,7 +246,7 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
     const first = pointsRef.current[0]?.price;
     const floor = first === undefined ? undefined : first * k;
     /* The axis reads in market cap when there is a supply to read it by ("38.7K"), else in price. */
-    chart.applyOptions({ localization: { priceFormatter: k === 1 ? chartPrice : (v: number) => compactMoney(v) } });
+    chart.applyOptions({ localization: { priceFormatter: k === 1 ? chartPrice : (v: number) => axisCap(v) } });
     const autoscaleInfoProvider = (original: () => { priceRange: { minValue: number; maxValue: number } | null } | null) => {
       const res = original();
       if (res?.priceRange == null || floor === undefined || !(floor > 0) || !launchInView(chart.timeScale().getVisibleLogicalRange())) return res;
@@ -342,14 +344,17 @@ export function PriceChart({ points, rising, windowMs, wholeLife = false, scale 
     /* A new view (1s to All, say) is new data, never older history arriving in front of the old view's. */
     /* The candle size the data really has: right after a switch the last view's candles are drawn while
        the new view's load, and the fit must follow the new ones when they land. */
-    let step = 0;
-    for (let i = 1; i < points.length; i += 1) {
-      const d = (points[i]?.t ?? 0) - (points[i - 1]?.t ?? 0);
-      if (d > 0 && (step === 0 || d < step)) step = d;
-    }
+    const step = candleStep(points);
     const key = `${style}:${windowMs}:${step}`;
     const newView = fittedKeyRef.current !== '' && fittedKeyRef.current !== key;
-    const prev = newView ? [] : prevPointsRef.current;
+    /* ★ A NEW SCALE IS NEW DATA (2026-11-24). The bars are prices times the supply (`scale`), and the
+       supply is known only once the cap is: on a first open the bars were drawn as prices, then the cap
+       came, and as the points themselves had not moved, only the newest bar was redrawn — one bar at
+       the cap ($2.4K) over the rest still at their prices (0.0000024), a flat line at 0 until another
+       interval redrew them all (TRENCHER and every coin opened before its cap). */
+    const rescaled = prevScaleRef.current !== null && prevScaleRef.current !== k;
+    prevScaleRef.current = k;
+    const prev = newView || rescaled ? [] : prevPointsRef.current;
     const liveEdge = !changed && !newView && isLiveEdgeUpdate(prev, points);
     const prepend = !changed && !newView && isHistoryPrepend(prev, points);
     const visible = prepend ? chart.timeScale().getVisibleLogicalRange() : null;

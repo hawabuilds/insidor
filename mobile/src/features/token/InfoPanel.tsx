@@ -1,22 +1,32 @@
 /**
- * THE INFO TAB — Trador's `panels/InfoPanel.tsx` for a launchpad coin, in our CSS modules: the
- * stat block a trader reads before sizing (depth, day volume, cap, price, holders, what it is
- * priced in, volume over liquidity, the day's move), then the rows (pair, launchpad, where it
- * stands on the curve, whether it can be traded, the address with copy, the creator, the launch),
- * The launch history card comes first (LaunchOdds.tsx: what happened to past launches that opened like
- * this one; the owner's layout, reports/mockups/token-page-info.html). Then Insidor's own part: the narrative and where the coin came from (passed in by the page that
- * knows them) and the feed posts that name this coin, each with its evidence as facts.
+ * THE INFO TAB — what a trader reads before sizing, past what the page's head already shows (the owner,
+ * 2026-11-24: "condense the info ... the main info I care about is Top 10-12 holders ... how much bundle
+ * still left vs organic buyers"). In order:
  *
- * Trador's "Holder rewards" and "Pool" rows are not ported: no launchpad coin here routes
- * rewards, and the read service does not carry a pool address. "Supply" is replaced by Holders,
- * which the owner asked for and which no other screen shows.
+ *   the launch history card   what happened to past launches that opened like this one (LaunchOdds.tsx)
+ *   the summary               real holders, the top ten's share, and one bar: of the tokens outside
+ *                             pools, how much is organic and how much the dev, the bundle and the
+ *                             snipers still hold (HoldersCard.tsx `HoldersSummary`)
+ *   the list                  five rows, the largest holders or the first twenty buyers, the rest in a
+ *                             sheet (HoldersCard.tsx `HoldersList`)
+ *   the last line             what the pools hold, the creator's wallet and when it launched
+ *   On Insidor                the narrative, the coin's origin and the feed posts that name it, less
+ *                             the one the head already shows as its card
+ *
+ * ★ ABOUT ONE SCREEN, AND NO BOXES (the owner, 2026-11-24: the tab "looks cheap and tacky ... we dont want
+ * users scrolling too much"). Three tries the same day: twelve tiles with small print ("too complicated"),
+ * six plain tiles over a twenty-row list (cheap beside the trading apps), then this. HoldersCard.tsx says
+ * what changed and why.
+ *
+ * ★ NOTHING THE HEAD SAYS IS SAID AGAIN. Market cap, price, the day's move, liquidity, the pair and
+ * launchpad chips and the contract address with its copy button are all at the top of the page, so the
+ * tab dropped them (the owner chose these, 2026-11-24); before then it repeated each.
  *
  * ★ EVERY UNKNOWN SAYS SO. A number the source did not give is a dash with its reason (`Value`),
- * never "$0"; "Vol / liq" is shown only when both of its numbers are known.
+ * never "$0"; a launch whose first block was not watched says it was not recorded, never 0%.
  *
- * What breaks if changed carelessly: the price and market cap here must be the ones the header
- * shows. Both read the cap through the shared `useCoinCap` (shared/coin-cap.ts) from the same
- * served figure, and this tab shows the latest trade's price, the one that cap is at.
+ * What breaks if changed carelessly: `latestPrice` is the trade bar's price too (TokenView.tsx), so it
+ * stays here though the tab no longer prints a price.
  */
 
 import type { ReactNode } from 'react';
@@ -25,18 +35,16 @@ import type { CoinAbout, CoinMarket, CoinOdds } from '../../shared/api/index.ts'
 import { evidenceFacts } from '../../shared/coin-status.ts';
 import { formatAge } from '../../shared/format/duration.ts';
 import type { Measured } from '../../shared/format/measure.ts';
-import { formatChangePercent, formatCount, formatPrice, formatUsd } from '../../shared/format/number.ts';
-import { pendingRendered, value } from '../../shared/format/rendered.ts';
+import { compact, formatCount } from '../../shared/format/number.ts';
+import { pendingRendered, value, type Rendered } from '../../shared/format/rendered.ts';
 import { hrefFor } from '../../shared/route.ts';
-import { useCoinCap } from '../../shared/useCoinCap.ts';
-import { useToast } from '../../shared/ui/ComingSoon.tsx';
-import { CheckIcon, ChevronIcon, CopyIcon, ExternalIcon } from '../../shared/ui/icons.tsx';
-import { useCopied } from '../../shared/useCopied.ts';
+import { ChevronIcon } from '../../shared/ui/icons.tsx';
 import { Thumb } from '../../shared/ui/Thumb.tsx';
 import { Value } from '../../shared/ui/Value.tsx';
+import { HoldersList, HoldersSummary, holdersRead, useCoinHolders } from './HoldersCard.tsx';
+import { shareTenth } from './holders-format.ts';
 import { LaunchOdds } from './LaunchOdds.tsx';
-import { pairChip, type PairRead } from './pair-view.ts';
-import { servedCap, type TokenFacts } from './token-facts.ts';
+import type { TokenFacts } from './token-facts.ts';
 import styles from './info.module.css';
 
 /** The latest price the market read gives: the newest trade's, else the last candle's close. */
@@ -63,99 +71,61 @@ export function standing(market: CoinMarket | null, venue: 'curve' | 'pool' | nu
 const dated = (at: number): string =>
   new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export function InfoPanel({ facts, market, about, odds = null, tradable, now, insidor = null, pair = 'unread' }: {
+export function InfoPanel({ facts, about, cap, odds = null, now, insidor = null, shownPostId = null }: {
   facts: TokenFacts;
-  /** The chart's pool (pair-view.ts): what the coin is priced in, and its depth when read. */
-  pair?: PairRead;
-  market: CoinMarket | null;
+  /** The coin's market cap as the page's head shows it, for each holder's dollars. */
+  cap: Measured;
   /** Null while it loads or when it could not be read: its numbers are then dashes. */
   about: CoinAbout | null;
   /** The launch history; null while it loads or when it could not be read, and the block is then not drawn. */
   odds?: CoinOdds | null;
-  /** Whether a quote can be got now, as the server said; null when nothing has measured it. */
-  tradable: boolean | null;
   now: number;
   /** The page's own Insidor facts: the narrative and the coin's origin, when it has them. */
   insidor?: ReactNode;
+  /** The post the page's head already shows as its card (TokenView's viral post): left out here. */
+  shownPostId?: string | null;
 }) {
-  const toast = useToast();
   const unread: Measured = { known: false, pending: about === null ? 'not_read_yet' : 'not_reported' };
-  const liquidity = pair !== 'unread' && pair !== null && pair.liquidityUsd.known ? pair.liquidityUsd : facts.liquidityUsd?.known === true ? facts.liquidityUsd : (about?.liquidityUsd ?? unread);
-  const chip = pairChip(pair);
-  const pricedIn = chip.kind === 'token' ? chip.ticker : chip.kind === 'sol' ? 'SOL' : null;
-  const volume = about?.volume24hUsd ?? unread;
-  const served = servedCap(facts, about);
-  const cap = useCoinCap(facts.address, served.known || about !== null ? served : unread, false, facts.price);
-  const price = latestPrice(market) ?? facts.price;
-  const change = formatChangePercent(facts.change24h);
-  const turnover = liquidity.known && volume.known && liquidity.amount > 0 ? value(`${(volume.amount / liquidity.amount).toFixed(2)}x`) : null;
+  /* The holders, read when this tab opens (HoldersCard.tsx): the stats and the card share the one read. */
+  const holdersLoad = useCoinHolders(facts.coinId);
+  const held = holdersRead(holdersLoad);
+  const waiting = pendingRendered(holdersLoad.state === 'loading' ? 'not_read_yet' : 'unreadable');
   const launched = about?.launchedAt.known === true ? about.launchedAt : facts.launchedAt;
-  const ticker = facts.ticker ?? '—';
-
-  const { copied, copy: copyText } = useCopied();
-  const copy = async () => {
-    if (!(await copyText(facts.address))) toast('Could not copy', facts.address);
-  };
+  /* ★ THE HEAD'S POST IS NOT SAID AGAIN (the owner, 2026-11-24: "why does it show the post at the bottom of info
+     again"): the card over the chart is this same post, so the tab lists only the other posts naming the coin. */
+  const posts = (about?.posts ?? []).filter((p) => p.postId !== shownPostId);
+  const total = holderCountText(held, about?.holders ?? unread);
+  /* The creator as the launch's own record names it, else the market profile's. */
+  const dev = (held?.devInfo.kind === 'recorded' ? held.devInfo.wallet : null) ?? about?.creator ?? null;
 
   return (
     <div className={styles['info']}>
       <LaunchOdds odds={odds} />
 
-      <dl className={styles['stats']}>
-        <Stat label="Liquidity"><Value r={formatUsd(liquidity)} num /></Stat>
-        <Stat label="24h volume"><Value r={formatUsd(volume)} num /></Stat>
-        <Stat label="Market cap"><Value r={formatUsd(cap)} num /></Stat>
-        <Stat label="Price"><Value r={formatPrice(price)} num /></Stat>
-        <Stat label="Holders"><Value r={formatCount(about?.holders ?? unread)} /></Stat>
-        <Stat label="Priced in">{pricedIn ?? <Value r={pendingRendered('not_read_yet')} />}</Stat>
-        <Stat label="Vol / liq">{turnover === null ? <Value r={pendingRendered('not_reported')} /> : <Value r={turnover} />}</Stat>
-        <Stat label="24h change" tone={change.direction}>
-          {change.direction === 'up' ? '▲ ' : change.direction === 'down' ? '▼ ' : ''}
-          <Value r={change.text} num />
-        </Stat>
-      </dl>
+      <HoldersSummary
+        held={held}
+        waiting={waiting}
+        holders={held?.realHolders.kind === 'read' ? wholeCount(held.realHolders.real) : total}
+      />
 
-      <div className={styles['rows']}>
-        <Row label="Pair">{pricedIn === null ? <Value r={pendingRendered('not_read_yet')} /> : <b>{ticker} / {pricedIn}</b>}</Row>
-        <Row label="Launchpad">
-          <a className={styles['strong']} href={`https://pump.fun/coin/${facts.address}`} target="_blank" rel="noopener noreferrer">
-            {facts.venueLabel} <ExternalIcon size={13} />
-          </a>
-        </Row>
-        <Row label="Status"><b>{standing(market, facts.venue)}</b></Row>
-        <Row label="Tradeable">
-          {tradable === null ? <span className={styles['faint']}>Not measured</span> : tradable ? <b>Yes</b> : <span className={styles['faint']}>Not right now</span>}
-        </Row>
-        <Row label="Contract">
-          <span className={`${styles['mint']} ${copied ? styles['copied'] : ''}`}>
-            <span className={styles['mono']}>{facts.address.slice(0, 6)}…{facts.address.slice(-4)}</span>
-            <button type="button" onClick={() => void copy()} aria-label={copied ? 'Address copied' : 'Copy contract address'}>{copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}</button>
-            <a href={`https://solscan.io/token/${facts.address}`} target="_blank" rel="noopener noreferrer" aria-label="View on the explorer"><ExternalIcon size={13} /></a>
-          </span>
-        </Row>
-        <Row label="Creator">
-          {about?.creator != null ? (
-            <a className={styles['muted']} href={`https://solscan.io/account/${about.creator}`} target="_blank" rel="noopener noreferrer">
-              <span className={styles['mono']}>{about.creator.slice(0, 6)}…{about.creator.slice(-4)}</span> <ExternalIcon size={13} />
-            </a>
+      <HoldersList load={holdersLoad} cap={cap} count={total} />
+
+      <p className={styles['foot']}>
+        <span>Pool <b><Value r={held === null ? waiting : shareTenth(held.pools)} /></b></span>
+        <span>
+          Dev{' '}
+          {dev !== null ? (
+            <a href={`https://solscan.io/account/${dev}`} target="_blank" rel="noopener noreferrer"><b>{dev.slice(0, 4)}…{dev.slice(-4)}</b></a>
           ) : (
             <Value r={pendingRendered(about === null ? 'not_read_yet' : 'not_reported')} />
           )}
-        </Row>
-        <Row label="Launched">
-          {launched.known ? (
-            <span className={styles['muted']}>
-              {dated(launched.at)}&nbsp;&nbsp;&nbsp;<Value r={formatAge(launched, now as never)} /> old
-            </span>
-          ) : (
-            <Value r={formatAge(launched, now as never)} />
-          )}
-        </Row>
-      </div>
+          {launched.known ? <>, {dated(launched.at)}</> : null}
+        </span>
+      </p>
 
-      {insidor !== null || (about !== null && about.posts.length > 0) ? <h3 className={styles['section']}>On Insidor</h3> : null}
+      {insidor !== null || posts.length > 0 ? <h3 className={styles['section']}>On Insidor</h3> : null}
       {insidor}
-      {about?.posts.map((p) => {
+      {posts.map((p) => {
         const said = evidenceFacts(p.evidence);
         const body = (
           <>
@@ -192,20 +162,21 @@ export function InfoPanel({ facts, market, about, odds = null, tradable, now, in
   );
 }
 
-function Stat({ label, tone = null, children }: { label: string; tone?: 'up' | 'down' | 'flat' | null; children: ReactNode }) {
-  return (
-    <div className={styles['stat']}>
-      <dt>{label}</dt>
-      <dd className={tone === 'up' ? styles['up'] : tone === 'down' ? styles['down'] : ''}>{children}</dd>
-    </div>
-  );
+/**
+ * ★ THE HOLDER COUNT, OURS FIRST (2026-11-24; the owner: "some tokens its not showing holder count"): every
+ * holder counted from the chain when the tab's holders read has them; past what that read holds, the market
+ * source's count, else "10K+"; the market source's alone while the read is on its way.
+ */
+function holderCountText(held: ReturnType<typeof holdersRead>, market: Measured): Rendered {
+  if (held !== null && held.holderCount.kind === 'read') {
+    if (!held.holderCount.atLeast) return wholeCount(held.holderCount.count);
+    if (market.known && market.amount >= held.holderCount.count) return wholeCount(market.amount);
+    return value(`${compact(held.holderCount.count)}+`);
+  }
+  return market.known ? wholeCount(market.amount) : formatCount(market);
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className={styles['row']}>
-      <span className={styles['rowLabel']}>{label}</span>
-      <span className={styles['rowValue']}>{children}</span>
-    </div>
-  );
+/** A count as it was counted: "3,435", every digit, where the short form would round a holder count to "3.4K". */
+function wholeCount(n: number): Rendered {
+  return value(Math.round(n).toLocaleString('en-US'));
 }

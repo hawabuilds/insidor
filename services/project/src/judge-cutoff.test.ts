@@ -39,3 +39,14 @@ test('a model with no number of its own is held to the block, and one policy hol
   const one = onePolicy(DEFAULT_POLICY);
   assert.equal(policyForAnswer(NEMOTRON, one), DEFAULT_POLICY);
 });
+
+test('★ our own judge\'s step: sample turns the safety net onto the memeable model at the step\'s bar; shadow leaves the policy as written', async () => {
+  const { withJudgeStage } = await import('./judge-cutoff.ts');
+  const { DEFAULT_POLICY } = await import('@insidor/contracts/policy.ts');
+  const s = withJudgeStage(DEFAULT_POLICY, { stage: 'sample', bar: 0.95, sinceMs: 0, why: 'test' });
+  assert.equal(s.judge.coinModel.on, true);
+  assert.equal(s.judge.coinModel.liveTarget, 'memeable');
+  assert.equal(s.judge.coinModel.threshold, 0.95);
+  assert.equal(withJudgeStage(DEFAULT_POLICY, { stage: 'shadow', bar: null, sinceMs: 0, why: 'test' }), DEFAULT_POLICY);
+  assert.equal(withJudgeStage(DEFAULT_POLICY, { stage: 'sample', bar: null, sinceMs: 0, why: 'test' }), DEFAULT_POLICY);
+});

@@ -276,10 +276,10 @@ export function chainClient(config: SolanaVenueClientConfig): ChainClient {
       if (signature === null) throw new VendorShapeError(VENDOR_RPC, SEND_LABEL, 'no signature in the reply');
       return signature;
     },
-    tokenAccountState: async (_address) => {
-      // POST {rpcUrl} getAccountInfo [address, { encoding: 'jsonParsed' }]
-      //   Token-2022 extensions live here: transfer fee and transfer hook.
-      throw new NotImplemented('POST rpc getAccountInfo');
-    },
+    /* The mint account, parsed: its mint and freeze authorities and, on Token-2022, its transfer fee and
+       hook extensions. Returned as the RPC's `result` ({ context, value }), the shape assess.ts
+       `toTransferRules` decodes; an account that does not exist comes back with `value: null`. */
+    tokenAccountState: async (address) =>
+      rec(await rpc(config, 'getAccountInfo', [address, { encoding: 'jsonParsed', commitment: 'confirmed' }], CURVE_LABEL)).result,
   };
 }

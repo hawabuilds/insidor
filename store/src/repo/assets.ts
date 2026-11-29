@@ -619,13 +619,25 @@ export class PgAssetRepo implements AssetRepo {
    *
    * Ordered so a caller iterating them does the same work in the same order twice,
    * which matters when the caller is a loop whose output is a decision row.
+   *
+   * ★ READ AS A SKIP THROUGH asset_time_idx (chain, minted_at), never a scan of the table. The
+   * plain `select distinct chain ... where origin = any(...)` read every coin to name one or two
+   * chains: ~370 MB a call, among the database's largest readers on 2026-11-24 when the projector
+   * stalled. Here the index hands each distinct chain in one probe, and the origin test runs per
+   * chain until the first observed coin. Same rows, same order.
    */
   async chains(): Promise<readonly ChainId[]> {
     const rows = await this.#db.query<{ chain: string }>(
-      `select distinct chain
-         from public.asset
-        where origin = any($1::text[])
-        order by chain`,
+      `with recursive c(chain) as (
+         select min(chain) from public.asset
+         union all
+         select (select min(a.chain) from public.asset a where a.chain > c.chain) from c where c.chain is not null
+       )
+       select c.chain
+         from c
+        where c.chain is not null
+          and exists (select 1 from public.asset a where a.chain = c.chain and a.origin = any($1::text[]))
+        order by c.chain`,
       [OBSERVED_ORIGINS],
     );
     return rows.map((row) => reBrand<ChainId>(row.chain));

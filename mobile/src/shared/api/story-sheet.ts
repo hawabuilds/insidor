@@ -7,6 +7,10 @@
  * decoder together, run through the censor first, each card through the feed's own decoder and each
  * coin through the post sheet's, so a post and a coin read the same here as on For You and the sheet.
  *
+ * ★ A POST NO FEED HOLDS SAYS WHAT ITS MEDIA IS (`media`, services/read card-media.ts `listedMedia`):
+ * the size of its listed picture, every picture when it holds several, whether it is a video and the
+ * file to play, read by the feed card's own decoders, so the page lays it out as it lays out a card.
+ *
  * ★ A POST WITH NO READINGS STAYS IN THE LIST. Its `views` is empty and its total is unknown; the
  * page's chart says so (features/narrative/story-views.ts). Dropping it here would make a total that
  * misses it look whole. ★ A CARD THAT DOES NOT DECODE IS DROPPED, NOT THE POST: the post keeps its
@@ -14,10 +18,10 @@
  */
 
 import { instant, pendingInstant, type Instant } from '../format/measure.ts';
-import { assertNoInternalVocabulary, decodeRisingPost, decodeTranslation, WireShapeError } from './decode.ts';
+import { assertNoInternalVocabulary, decodeCardVideo, decodeGallery, decodeRisingPost, decodeThumbSize, decodeTranslation, WireShapeError } from './decode.ts';
 import { posterPicFile } from '../poster-pic.ts';
 import { coinOf, type SheetCoin, type ViewReading } from './post-sheet.ts';
-import type { PostTranslation, RisingPost } from './wire/rising.ts';
+import type { CardVideo, Gallery, PictureSize, PostTranslation, RisingPost } from './wire/rising.ts';
 
 export interface StoryMember {
   /** The post's id, as the narrative's listing and the feed both name it. */
@@ -31,6 +35,16 @@ export interface StoryMember {
   readonly authorPictureFile: string | null;
   /** Its English when it was written in another language, card or not; absent when there is none. */
   readonly translation?: PostTranslation;
+  /** With no card: what a card would say of the post's media. Absent with a card, and from an older server. */
+  readonly media?: ListedMedia;
+}
+
+/** A listed post's media facts, as a feed card carries them (`RisingPost.thumbIsVideo`, `thumbSize`, `gallery`, `video`). */
+export interface ListedMedia {
+  readonly thumbIsVideo: boolean;
+  readonly thumbSize?: PictureSize;
+  readonly gallery?: Gallery;
+  readonly video?: CardVideo;
 }
 
 export interface StorySheet {
@@ -70,7 +84,11 @@ export function decodeStorySheet(raw: unknown, path = '$'): StorySheet {
       return atMs === null ? [] : [{ atMs, value: num(q['value']) }];
     });
     const pictureUrl = typeof r['authorPictureUrl'] === 'string' && r['authorPictureUrl'].startsWith('https://') ? r['authorPictureUrl'] : null;
-    return [{ id, postedAt: at === null ? pendingInstant('not_reported') : instant(at), post, views: views.sort((a, b) => a.atMs - b.atMs), authorPictureUrl: pictureUrl, authorPictureFile: posterPicFile(r['authorPictureFile']), ...decodeTranslation(r['translation'], `${path}.members[${i}].translation`) }];
+    /* Said only for a post with no card (the server sends `thumbIsVideo` with it); a card says its own. */
+    const media: { media?: ListedMedia } = post === null && typeof r['thumbIsVideo'] === 'boolean'
+      ? { media: { thumbIsVideo: r['thumbIsVideo'], ...decodeThumbSize(r['thumbSize']), ...decodeGallery(r['gallery']), ...decodeCardVideo(r['video']) } }
+      : {};
+    return [{ id, postedAt: at === null ? pendingInstant('not_reported') : instant(at), post, views: views.sort((a, b) => a.atMs - b.atMs), authorPictureUrl: pictureUrl, authorPictureFile: posterPicFile(r['authorPictureFile']), ...decodeTranslation(r['translation'], `${path}.members[${i}].translation`), ...media }];
   });
   return {
     foundAt: (() => {

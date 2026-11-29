@@ -112,6 +112,20 @@ export const SAME_SUBJECT_PROMPT = Object.freeze({
 });
 
 /**
+ * The same-character question the narratives pass asks about a post whose picture is like a
+ * narrative's but under the same-picture bar (Policy.narrative.archive.character, policy.v264):
+ * the same made-up or meme character in a new scene? Apart from the same-subject wording above on
+ * purpose: that one counts the same real person and a recoloured photo as the same subject, which is
+ * right for a borderline copy and wrong here (a Trump photo is in hundreds of narratives). Its own
+ * hash goes on every stored answer (internal.image_pair_check), so the two never share a cached yes.
+ */
+const sameCharacterText = readFileSync(join(PROMPT_DIR, 'same-character.txt'), 'utf8');
+export const SAME_CHARACTER_PROMPT = Object.freeze({
+  text: sameCharacterText,
+  sha: createHash('sha256').update(sameCharacterText).digest('hex').slice(0, 8),
+});
+
+/**
  * Whether a coin tied to a post by its name alone is about that post: the coin's words and picture
  * beside the post's (the open model's `openCoinPostCheck`, store 0151). A TEMPLATE, apart from the
  * picture-only question above on purpose: shown only two pictures, the model turned down every

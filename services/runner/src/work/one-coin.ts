@@ -48,6 +48,15 @@
  * is out of the pick (core `behindStated`). Except on a post the owner made a coin call on: there
  * the stated tie is dropped before judging, so his word is never re-opened by it.
  *
+ * ★ A CAP NOBODY BOUGHT IS NO PICK ON ANY PATH (Policy.oneCoin.unbought, core match/unbought.ts; the
+ * owner, 2026-11-22, $mog: "theres only 4 holders"). The rule below is judged in five places — the open
+ * posts, the narratives, the sweeps, the early pick and the hand-over — and $mog was held back by the
+ * first for its whole hour (2 buyers on the trade feed) and then picked by the waiting sweep, which
+ * reads prices alone. So the test is not one more bar of the rule but part of the screen every written
+ * pick already passes (`screenBundles`, `gateWrite`): where the coin's largest accounts are read for a
+ * bundle, the same read says whether anyone holds it, and its curve whether money ever moved its
+ * price. Such a coin is out of every judgement for a while and then read again, never marked for good.
+ *
  * ★ SHADOW AND LIVE WRITE THE SAME. Policy.oneCoin.mode only decides whether the cards and pushes
  * read the pick (services/project, services/notify); here it is recorded on each change so the
  * shadow report can tell shadow picks from live ones.
@@ -61,13 +70,13 @@
 
 import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
-import { biggestOfName, bundledHolders, dripRun, volumeBot, launchMatches, oneCoinBars, pickOneCoin, priorCoins, racingCoins, statedInText, statesName, type Contender, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinBars, type OneCoinOutcome } from '@insidor/core';
+import { biggestOfName, bundledHolders, dripRun, holdersOf, neverRose, thinlyHeld, topHeavy, volumeBot, washRun, launchMatches, oneCoinBars, pickOneCoin, priorCoins, racingCoins, statedInText, statesName, type Contender, type CurveStand, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinBars, type OneCoinOutcome } from '@insidor/core';
 import type { CandidateRow, CandleCap, PgOneCoinRepo, PickWrite, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import { errorText, type Logger } from '../log.ts';
 import { HASH_VERSION } from './picture-hash.ts';
-import { decideEarly, holdEarly, tellEarly, type EarlyDecision, type EarlyPickDeps, type EarlyRecord } from './early-pick.ts';
-import { heldByRunner, runnerHandoverPass, type Handover, type RunnerHandoverDeps } from './runner-handover.ts';
+import { decideEarly, EARLY_PICK, holdEarly, tellEarly, type EarlyDecision, type EarlyPickDeps, type EarlyRecord } from './early-pick.ts';
+import { heldByRunner, RUNNER_HANDOVER, runnerHandoverPass, type Handover, type RunnerHandoverDeps } from './runner-handover.ts';
 import { isOwnerCoin, ownerCoinFor, ownerCoinOf, ownerRow, withOwnerCoin } from './owner-name-coin.ts';
 
 /** The recent posts are read again this often, not every pass: a launch is rematched for minutes, so a post judged since is still met. */
@@ -89,7 +98,7 @@ const wordsOf = (text: string | null): string[] =>
   text === null ? [] : [...new Set(text.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2))].slice(0, WORDS_READ);
 
 export interface OneCoinDeps {
-  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'> & Partial<Pick<PgOneCoinRepo, 'heldPostPicks' | 'waitingPostPicks' | 'lastHours' | 'launchesLinking' | 'coinFacts' | 'frozenPrices' | 'heldFrozenNarrativePicks' | 'heldOffLaunchpadPicks' | 'heldPicksOn' | 'heldPickCoins' | 'botMinutes' | 'markScams' | 'scamCoins' | 'measuringNow'>>;
+  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'> & Partial<Pick<PgOneCoinRepo, 'heldPostPicks' | 'waitingPostPicks' | 'lastHours' | 'launchesLinking' | 'coinFacts' | 'frozenPrices' | 'heldFrozenNarrativePicks' | 'heldOffLaunchpadPicks' | 'heldPicksOn' | 'heldPickCoins' | 'botMinutes' | 'launchTimes' | 'markScams' | 'scamCoins' | 'measuringNow'>>;
   /**
    * The coin-first route's launches (store `coinFirstLaunches`): coins tying a post the route recorded,
    * looked at for the whole watch rather than `rematchMs`, since such a post is judged only once its
@@ -126,6 +135,12 @@ export interface OneCoinDeps {
    * screen (Policy.oneCoin.bundle). Absent: no coin is read and none is held back, as before policy.v233.
    */
   readonly holders?: (mint: string) => Promise<readonly string[]>;
+  /**
+   * Where a coin's curve opened and how far paid-in money has moved its price (the venue adapter's
+   * `curveStanding`), for the unbought screen (Policy.oneCoin.unbought); null when the coin has no curve to
+   * ask. Asked only for a coin whose supply is still in a few hands. Absent: only the holders half runs.
+   */
+  readonly curve?: (mint: string) => Promise<CurveStand | null>;
   /** The paid picture path (work/coin-match.ts `embedCoinPictures`); absent: pictures are compared by hash only. */
   readonly embed?: (coins: readonly { readonly assetKey: string; readonly uri: string }[]) => Promise<number>;
   readonly policy: Policy;
@@ -149,6 +164,13 @@ export interface OneCoinState {
   readonly bundles: Map<string, { readonly bundled: boolean; readonly atMs: number }>;
   /** Coins whose minute trades showed a volume bot (Policy.oneCoin.volumeBot): treated as a bundle, for good. Lost on restart, and read again. */
   readonly volumeBots: Set<string>;
+  /**
+   * Coins the chain says nobody bought (Policy.oneCoin.unbought): out of every judgement until `untilMs`,
+   * then read again; `times` is how often in a row, and doubles the wait. Lost on restart, and read again.
+   */
+  readonly unbought: Map<string, { readonly reason: UnboughtReason; readonly untilMs: number; readonly times: number }>;
+  /** Coins whose curve was asked and can never read as made to open high: the usual curve, a complete one, or none. Never asked again. */
+  readonly plainCurves: Set<string>;
   /** Coins marked a scam in the store (0178 internal.scam_coin): the owner's word and earlier runs' screens. Read once a start. */
   readonly scams: Set<string>;
   scamsReadAt: number;
@@ -159,7 +181,7 @@ export interface OneCoinState {
   bundleHeldAt: number;
 }
 
-export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, linkingAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
+export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, linkingAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
 
 /**
  * How often every post of the window meets the coins linking it (a post new to the pass meets them at
@@ -421,6 +443,9 @@ async function judgeHeldAgain(
   return repo.writePicks(kind, writes, prev, P.mode, now);
 }
 
+/** How many coins' curves are remembered as never needing a second asking (`OneCoinState.plainCurves`) before the memory is emptied. */
+const PLAIN_CURVES_KEPT = 5_000;
+
 /** How often the bundle sweep re-reads the list of held coins (addresses only). */
 const BUNDLE_HELD_EVERY_MS = 5 * 60_000;
 
@@ -447,7 +472,9 @@ export async function bundleSweep(
     state.bundleHeldAt = now;
   }
   await screenBundles(deps, state, screen, state.heldCoins, now);
-  const bad = state.heldCoins.filter((a) => readBundled(state, a));
+  /* ★ And a held coin whose curve says its price never rose (Policy.oneCoin.unbought): a held coin is read
+     without a cap, so only the curve can speak, and a pick made before the screen existed is let go. */
+  const bad = state.heldCoins.filter((a) => readBundled(state, a) || state.unbought.has(a));
   if (bad.length === 0) return 0;
   let changed = 0;
   for (const kind of ['post', 'narrative'] as const) {
@@ -582,8 +609,12 @@ export function holderOf(prev: StoredPick | undefined): Holder | null {
   return { address: prev.address, sinceMs: prev.decidedAtMs, underShareSinceMs: typeof under === 'number' && Number.isFinite(under) ? under : null };
 }
 
-/** The ties that prove more than a name: a candidate holding one is never dropped on the judge's "no". */
-const PROVING_TIES: ReadonlySet<string> = new Set(['link', 'picture', 'missed_runner']);
+/**
+ * The ties that prove more than a name: a candidate holding one is never dropped on the judge's "no".
+ * `character` (policy.v264): the coin is tied by a link or a picture to the narrative the open model put this
+ * post in on its own picture question, so its proof is that, not a shared name.
+ */
+const PROVING_TIES: ReadonlySet<string> = new Set(['link', 'picture', 'missed_runner', 'character']);
 
 /**
  * ★ A NAME-ONLY CANDIDATE THE JUDGE SAID IS ABOUT SOMETHING ELSE IS OUT (Policy.oneCoin.postCheck): the
@@ -651,10 +682,14 @@ async function readScams(deps: OneCoinDeps, state: OneCoinState, now: number): P
 
 /**
  * ★ THE VOLUME-BOT SCREEN (Policy.oneCoin.volumeBot; the owner, 2026-11-10, $Grok; the slow drip 2026-11-18,
- * $GTA6). The coins' minute trades of the last `lookbackMs` (the drip's two days when it is on) read in one statement (our own table, no call), each judged by core `volumeBot`; a coin
+ * $GTA6; the wash script 2026-11-25, $GTA 6 Coin). The coins' minute trades of the longest window switched on (two
+ * days) read in one statement (our own table, no call), each judged by core `volumeBot`, `dripRun` and `washRun`; a coin
  * found trading by a bot joins `state.volumeBots` for good and from then on reads as bundled everywhere: never
  * picked, a held pick judged again without it. A coin with no minute is not judged, and a read that fails leaves
  * every coin as it was (logged once a pass).
+ * ★ The wash judges a coin's first hours, so it needs the launch (`washLaunches`): a coin with no launch on its row
+ * is not judged by it, and a failed launch read skips it for the pass, the other two judged as ever. The owner's coin
+ * for a name is never judged by it: his word stands, as in `gateWrite`.
  */
 const VOLUME_RECHECK_MS = 60_000;
 
@@ -668,26 +703,79 @@ export async function screenVolumeBots(deps: OneCoinDeps, state: OneCoinState, a
   /* Forget coins not asked about in a day, so the map does not grow with every coin ever screened. */
   if (state.volumeCheckedAt.size > 5_000) for (const [a, t] of state.volumeCheckedAt) if (now - t > 86_400_000) state.volumeCheckedAt.delete(a);
   try {
-    /* ★ One read over the longer window: the $Grok bars judge only their own `lookbackMs` of it, as before policy.v244. */
+    /* ★ One read over the longest window switched on: the $Grok bars judge only their own `lookbackMs` of it, as before policy.v244. */
     const D = V.drip;
-    const minutes = await read.call(deps.repo, ask, now - (D.on ? Math.max(V.lookbackMs, D.lookbackMs) : V.lookbackMs));
+    const W = V.wash;
+    const minutes = await read.call(deps.repo, ask, now - Math.max(V.lookbackMs, D.on ? D.lookbackMs : 0, W.on ? W.lookbackMs : 0));
+    const launched = await washLaunches(deps, minutes);
     for (const [a, ms] of minutes) {
       const recent = ms.filter((m) => m.t >= now - V.lookbackMs);
       const busy = volumeBot(recent, V);
-      if (busy || (D.on && dripRun(ms, D))) {
+      const drip = !busy && D.on && dripRun(ms, D);
+      const at = launched.get(a);
+      const washed = busy || drip || at === undefined || isOwnerCoin(a) ? null : washRun(ms, W, at, now);
+      if (busy || drip || washed !== null) {
         state.volumeBots.add(a);
-        deps.log.info('one coin: a coin traded by a volume bot is never picked', { address: a, kind: busy ? 'busy' : 'drip' });
-        await markScam(deps, state, a, busy ? 'volume_bot' : 'drip', { minutes: ms.length });
+        deps.log.info('one coin: a coin traded by a volume bot is never picked', { address: a, kind: busy ? 'busy' : drip ? 'drip' : 'wash' });
+        await markScam(deps, state, a, drip ? 'drip' : 'volume_bot', washed === null ? { minutes: ms.length } : { minutes: ms.length, rule: 'wash', runEndedAt: new Date(washed).toISOString() });
       }
     }
   } catch (e) {
     deps.log.warn('one coin: trade minutes not read; the volume-bot screen waits for the next pass', { err: errorText(e) });
   }
 }
+
+/** Each launch the wash needs (store `launchTimes`): only coins with minutes enough for a run; none when it is off, or the read fails (logged). */
+async function washLaunches(deps: OneCoinDeps, minutes: ReadonlyMap<string, readonly unknown[]>): Promise<ReadonlyMap<string, number>> {
+  const W = deps.policy.oneCoin.volumeBot.wash;
+  const read = deps.repo.launchTimes;
+  if (!W.on || read === undefined) return new Map();
+  const long = [...minutes].filter(([, ms]) => ms.length >= W.minutes).map(([a]) => a);
+  if (long.length === 0) return new Map();
+  try {
+    return await read.call(deps.repo, long);
+  } catch (e) {
+    deps.log.warn('one coin: launch times not read; the wash screen waits for the next pass', { err: errorText(e) });
+    return new Map();
+  }
+}
+/* A coin found unbought is not clean until a later read finds it bought (`screenBundles`). */
 const readClean = (state: OneCoinState, a: string, now: number, B: BundleBars): boolean => {
   const r = state.bundles.get(a);
-  return r !== undefined && !r.bundled && now - r.atMs < B.cleanForMs;
+  return r !== undefined && !r.bundled && now - r.atMs < B.cleanForMs && !state.unbought.has(a);
 };
+
+/** Why the chain says nobody bought a coin (core match/unbought.ts): the word the held-back pick carries. */
+export type UnboughtReason = 'few_holders' | 'price_not_risen';
+
+/** Found unbought and not yet due to be read again: out of every judgement meanwhile, as a bundle is for good. */
+const heldOff = (state: OneCoinState, a: string, now: number): boolean => {
+  const u = state.unbought.get(a);
+  return u !== undefined && now < u.untilMs;
+};
+
+/**
+ * ★ WHETHER THE CHAIN SAYS NOBODY BOUGHT THIS COIN (Policy.oneCoin.unbought), on the accounts just read for
+ * the bundle rule: thinly held for the cap the pick was written at (held back only with `thinOn`, logged
+ * without), or — only where its supply is still in a few hands, so the one further chain call is rare — a
+ * curve made to open high that money never moved. A curve that cannot be such a curve (the usual one, a
+ * complete one, none) is never asked again. The owner's coin for a name is never judged. A curve read
+ * that fails throws to the caller: the coin stays unread.
+ */
+async function unboughtOf(deps: OneCoinDeps, state: OneCoinState, a: string, amounts: readonly string[], capUsd: number | null): Promise<{ readonly reason: UnboughtReason; readonly curve: CurveStand | null } | null> {
+  const U = deps.policy.oneCoin.unbought;
+  if (!U.on || isOwnerCoin(a)) return null;
+  const bars = { ...U, maxCapPerHolder: deps.policy.oneCoin.maxCapPerBuyer };
+  if (thinlyHeld(amounts, capUsd, bars)) {
+    if (U.thinOn) return { reason: 'few_holders', curve: null };
+    /* ★ Off, the answer is still said (Policy.oneCoin.unbought.thinOn): what it would have held is how the owner decides to switch it on. */
+    deps.log.info('one coin: a thinly held coin, logged and not held back', { address: a, holders: holdersOf(amounts), capUsd });
+  }
+  if (deps.curve === undefined || state.plainCurves.has(a) || !topHeavy(amounts, bars)) return null;
+  const curve = await deps.curve(a);
+  if (curve === null || curve.openedAt <= U.maxOpening) state.plainCurves.add(a);
+  return neverRose(curve, bars) ? { reason: 'price_not_risen', curve } : null;
+}
 const bundling = (deps: OneCoinDeps): boolean => deps.policy.oneCoin.bundle.on && deps.holders !== undefined;
 const racingOf = (p: PickWrite): string[] => (Array.isArray(p.evidence['racing']) ? p.evidence['racing'].filter((a): a is string => typeof a === 'string') : []);
 
@@ -695,17 +783,31 @@ const racingOf = (p: PickWrite): string[] => (Array.isArray(p.evidence['racing']
  * Reads the holders of these coins not read fresh (core `bundledHolders`), while the pass's reads last.
  * A bundle is never read again; a clean coin after `cleanForMs`; a failed read leaves the coin unread.
  */
-export async function screenBundles(deps: OneCoinDeps, state: OneCoinState, screen: BundleScreen, addresses: readonly string[], now: number): Promise<void> {
+export async function screenBundles(deps: OneCoinDeps, state: OneCoinState, screen: BundleScreen, addresses: readonly string[], now: number, caps: ReadonlyMap<string, number> = new Map()): Promise<void> {
   await screenVolumeBots(deps, state, addresses, now);
   const B = deps.policy.oneCoin.bundle;
+  const U = deps.policy.oneCoin.unbought;
   const holders = deps.holders;
   if (!B.on || holders === undefined) return;
   for (const a of new Set(addresses)) {
     if (screen.left <= 0) return;
-    if (readBundled(state, a) || readClean(state, a, now, B)) continue;
+    if (readBundled(state, a) || readClean(state, a, now, B) || heldOff(state, a, now)) continue;
     screen.left -= 1;
     try {
-      const bundled = bundledHolders(await holders(a), B.sameAmountMin);
+      const amounts = await holders(a);
+      const bundled = bundledHolders(amounts, B.sameAmountMin);
+      /* ★ The same read, asked whether anyone bought it (`unboughtOf`). `caps`: the cap each coin was written at; a coin with none is judged on its curve alone. */
+      const unbought = bundled ? null : await unboughtOf(deps, state, a, amounts, caps.get(a) ?? null);
+      if (unbought !== null) {
+        /* Not clean and not marked: read again after the wait, which doubles each time it reads the same. */
+        const times = (state.unbought.get(a)?.times ?? 0) + 1;
+        const waitMs = Math.min(U.recheckMaxMs, U.recheckMs * 2 ** (times - 1));
+        state.unbought.set(a, { reason: unbought.reason, untilMs: now + waitMs, times });
+        state.bundles.delete(a);
+        deps.log.info('one coin: a coin nobody bought is not picked until the chain says otherwise', { address: a, reason: unbought.reason, holders: holdersOf(amounts), capUsd: caps.get(a) ?? null, openedAt: unbought.curve?.openedAt ?? null, risen: unbought.curve?.risen ?? null, againInMs: waitMs });
+        continue;
+      }
+      state.unbought.delete(a);
       state.bundles.set(a, { bundled, atMs: now });
       if (bundled) {
         deps.log.info('one coin: a coin whose largest holders hold one same amount is never picked', { address: a });
@@ -733,10 +835,58 @@ export function gateWrite(p: PickWrite, prev: StoredPick | undefined, state: One
   }
   if (w.outcome !== 'picked' || w.address === null) return w;
   const a = w.address;
+  /* A coin found unbought (Policy.oneCoin.unbought), due to be read again or not: no pick stands on it, held before or not. */
+  const off = readBundled(state, a) ? undefined : state.unbought.get(a);
   /* The owner's coin for a name is his word: no screen holds it back. */
-  if (isOwnerCoin(a) || (!readBundled(state, a) && (readClean(state, a, now, B) || prev?.address === a))) return w;
+  if (isOwnerCoin(a) || (!readBundled(state, a) && off === undefined && (readClean(state, a, now, B) || prev?.address === a))) return w;
   heldBack.add(w.subjectId);
-  return { subjectId: w.subjectId, address: null, outcome: 'waiting', decidedAtMs: prev?.outcome === 'waiting' ? prev.decidedAtMs : now, evidence: { mode: w.evidence['mode'], reason: state.volumeBots.has(a) ? 'volume_bot' : state.bundles.get(a)?.bundled === true ? 'bundled_holders' : state.scams.has(a) ? 'scam_marked' : 'holders_unread', heldBack: a }, basis: w.basis };
+  /* ★ An unbought coin never takes a pick from the coin that holds it: that coin keeps its pick exactly as
+     stored, and the next pass judges it without the coin held off. Written as waiting instead, the card
+     would lose its coin for a pass every time the unbought coin came up to be read again. */
+  if (off !== undefined && prev?.outcome === 'picked' && prev.address !== null && prev.address !== a && !readBundled(state, prev.address) && !state.unbought.has(prev.address)) {
+    return { subjectId: w.subjectId, address: prev.address, outcome: 'picked', decidedAtMs: prev.decidedAtMs, evidence: prev.evidence, basis: w.basis };
+  }
+  return { subjectId: w.subjectId, address: null, outcome: 'waiting', decidedAtMs: prev?.outcome === 'waiting' ? prev.decidedAtMs : now, evidence: { mode: w.evidence['mode'], reason: state.volumeBots.has(a) ? 'volume_bot' : state.bundles.get(a)?.bundled === true ? 'bundled_holders' : state.scams.has(a) ? 'scam_marked' : off !== undefined ? off.reason : 'holders_unread', heldBack: a }, basis: w.basis };
+}
+
+/**
+ * The cap each coin of these writes was written at, as the writes' own evidence states it: the rule's
+ * standings, an early pick's record of its own coin, a hand-over's hour. A coin no write states a cap for
+ * is absent, and the thinly-held test then says nothing about it.
+ */
+export function capsOfWrites(picks: readonly PickWrite[]): ReadonlyMap<string, number> {
+  const caps = new Map<string, number>();
+  const put = (address: unknown, capUsd: unknown): void => {
+    if (typeof address === 'string' && typeof capUsd === 'number' && Number.isFinite(capUsd) && capUsd > 0 && !caps.has(address)) caps.set(address, capUsd);
+  };
+  for (const p of picks) {
+    const standings = p.evidence['standings'];
+    if (Array.isArray(standings)) for (const s of standings as unknown[]) if (typeof s === 'object' && s !== null) put((s as Record<string, unknown>)['address'], (s as Record<string, unknown>)['capUsd']);
+    if (p.address === null) continue;
+    const early = p.evidence['earlyPick'];
+    if (p.evidence['reason'] === EARLY_PICK && typeof early === 'object' && early !== null && (early as Record<string, unknown>)['address'] === p.address) put(p.address, (early as Record<string, unknown>)['capUsd']);
+    if (p.evidence[RUNNER_HANDOVER] === true) put(p.address, p.evidence['toCapUsd']);
+  }
+  return caps;
+}
+
+/**
+ * ★ THE COIN IN A REAL COIN'S WAY. A post left waiting for want of a clear lead has a leader the rule
+ * would have picked but for a rival, and a leader whose cap nobody bought ($mog at a made-up $53K) holds
+ * every real coin under three times it off the pick without ever being picked, so without ever being
+ * read. The leader of such a post is read as a new pick is; found unbought or bundled, it is out of the
+ * next pass's judgement. A handful of posts a day (8 on 22 Nov), and a clean leader is not read again.
+ */
+export function leaderOf(p: PickWrite): readonly string[] {
+  if (p.outcome !== 'waiting' || p.evidence['reason'] !== 'no_clear_lead') return [];
+  const standings = p.evidence['standings'];
+  if (!Array.isArray(standings)) return [];
+  const live = (standings as unknown[]).flatMap((s) => {
+    const r = s as Record<string, unknown> | null;
+    return typeof r === 'object' && r !== null && typeof r['address'] === 'string' && r['visible'] === true && r['measured'] === true && r['out'] === null && typeof r['strength'] === 'number' ? [{ address: r['address'], strength: r['strength'] }] : [];
+  });
+  const top = live.sort((x, y) => y.strength - x.strength || x.address.localeCompare(y.address))[0];
+  return top === undefined ? [] : [top.address];
 }
 
 /**
@@ -750,7 +900,8 @@ function passRepo(deps: OneCoinDeps, state: OneCoinState, screen: BundleScreen, 
   if (deps.refused === undefined && !screening) return base;
   const keep = async (rows: readonly CandidateRow[]): Promise<readonly CandidateRow[]> => {
     const r = deps.refused === undefined ? rows : await withoutRefused(deps, rows);
-    return screening ? r.filter((x) => isOwnerCoin(x.address) || !readBundled(state, x.address)) : r;
+    /* ★ A coin held off as unbought is no candidate while it is: every rule judges the post's other coins, as with a bundle. */
+    return screening ? r.filter((x) => isOwnerCoin(x.address) || (!readBundled(state, x.address) && !heldOff(state, x.address, now))) : r;
   };
   const B = deps.policy.oneCoin.bundle;
   return new Proxy(base, {
@@ -759,8 +910,9 @@ function passRepo(deps: OneCoinDeps, state: OneCoinState, screen: BundleScreen, 
       if (key === 'candidatesOf') return async (ids: readonly string[]) => keep(await target.candidatesOf(ids));
       if (key === 'writePicks' && screening) {
         return async (...[kind, picks, previous, mode, at]: Parameters<typeof target.writePicks>) => {
+          const leaders = deps.policy.oneCoin.unbought.on ? picks.flatMap(leaderOf) : [];
           const fresh = picks.flatMap((p) => [...(p.outcome === 'picked' && p.address !== null && previous.get(p.subjectId)?.address !== p.address ? [p.address] : []), ...racingOf(p)]);
-          await screenBundles(deps, state, screen, fresh, now);
+          await screenBundles(deps, state, screen, [...fresh, ...leaders], now, capsOfWrites(picks));
           return target.writePicks(kind, picks.map((p) => gateWrite(p, previous.get(p.subjectId), state, now, B, screen.heldBack)), previous, mode, at);
         };
       }
@@ -778,6 +930,10 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
      every pick it writes through the bundle screen (passRepo, `gateWrite`). */
   const screen: BundleScreen = { left: P.bundle.perPass, heldBack: new Set(), failed: 0 };
   for (const [a, r] of state.bundles) if (!r.bundled && now - r.atMs >= P.bundle.cleanForMs) state.bundles.delete(a);
+  /* An unbought coin no rule came back to within the sweeps' own two days is forgotten: met again, it is read afresh. */
+  for (const [a, u] of state.unbought) if (now - u.untilMs >= RUG_SWEEP_MS) state.unbought.delete(a);
+  /* The curves that need no second asking are only a saving: past a few thousand they are let go, and asked once more when met. */
+  if (state.plainCurves.size > PLAIN_CURVES_KEPT) state.plainCurves.clear();
   await readScams(deps, state, now);
   const repo = passRepo(deps, state, screen, now);
   if (now - state.postsReadAt >= POSTS_REFRESH_MS) {

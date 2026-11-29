@@ -123,13 +123,33 @@ if (service in MAIN) {
     { name: 'owner-repeat', everyMs: 1_800_000, args: ['services/project/src/owner-repeat-main.ts'] },
     /* One post, one coin: the weekly refit of its bars from the owner's coin calls and the +1h truth
        (tools/onecoin-refit.ts, Policy.oneCoin.refit), asked every ten minutes whether a week has passed;
-       a proposal is applied only when it beats the bars in force on the same replay. Free; database only. */
-    { name: 'onecoin-refit', everyMs: 600_000, args: ['tools/onecoin-refit.ts', 'due'] },
+       a proposal is applied only when it beats the bars in force on the same replay. Free; database only.
+       ★ TIME LIMIT AND BACK-OFF (2026-11-23): its replay has not finished since 10 Nov on the disk-bound
+       database. Being weekly and never recorded, it was due again every ten minutes: minutes of heavy reads
+       each time, failing on the statement timeout, and once five hours hung, while every job behind it in
+       this lane (the owner's "not a meme" holds, the model refit, launch data) waited. Now stopped after
+       `killAfterMs` and, after any failure, not asked again for `failBackoffMs`. */
+    { name: 'onecoin-refit', everyMs: 600_000, killAfterMs: 20 * 60_000, failBackoffMs: 6 * 3_600_000, args: ['tools/onecoin-refit.ts', 'due'] },
     /* Our own model's nightly refit (tools/coin-model.ts due, Policy.judge.coinModel.refitAt): every
        target, including `memeable`, the judge in training. Its own job from 13 Nov, because inside the
        re-tune it stopped learning when the re-tune was paused on 5 Nov. Asked every ten minutes; the
        fit itself runs detached under a lock file. Free; database only. */
     { name: 'coin-model', everyMs: 600_000, args: ['tools/coin-model.ts', 'due'] },
+    /* Its scoreboard against the live judge (tools/judge-scoreboard.ts, reports/model-judge-plan.md phase 3):
+       once a UTC day after 03:00, the week's real runners each one passed before launch, the owner's Not a
+       meme among each one's passes, the report to the archive bucket and one summary to the owner. Asked
+       every ten minutes; a day already summarised is one indexed count. Free; database only, its runner
+       probe in short read-only statements with a pause between them (about four minutes a night). */
+    { name: 'judge-scoreboard', everyMs: 600_000, args: ['tools/judge-scoreboard.ts', 'due'] },
+    /* Our own judge's steps (tools/judge-gate.ts, 0201; the owner 2026-11-28: "handle it all from now on"): once a
+       UTC day after 04:00, its picks on For You against the live judge's passes on the owner's Not a meme, and the
+       step's bar moved by the plan's rule; every move an owner alert. Free; our own tables. */
+    { name: 'judge-gate', everyMs: 600_000, killAfterMs: 10 * 60_000, failBackoffMs: 6 * 3_600_000, args: ['tools/judge-gate.ts', 'due'] },
+    /* Our own character model's nightly lesson (tools/character-teach.ts, the owner 2026-11-28: "lets do the extra
+       dollar"): once a UTC night after 01:00, the stronger vision model is asked the same-character question about up
+       to 350 uncertain pairs of the day's pictures, about $1, never under a day of the live app's spend; the answers are
+       the model's training labels (tools/character-labels.ts). Asked every ten minutes; a night already asked is one count. */
+    { name: 'character-teach', everyMs: 600_000, killAfterMs: 30 * 60_000, failBackoffMs: 6 * 3_600_000, args: ['tools/character-teach.ts', 'due'] },
     /* The smart wallet list (tools/smart-wallets.ts, Policy.launchSignals.smart, 0154): asked every ten
        minutes whether tonight (UTC) has been judged; one run a day of two statements over our own tables.
        Recorded only — nothing decides on it yet. Free; database only.
@@ -142,8 +162,12 @@ if (service in MAIN) {
        (tools/launch-intel.ts) — smart wallets, teams, rug and peak tables, copy-tests of pushes and picks —
        read from the launch archive bucket; the database is read once a night for yesterday's picks and
        pushes (indexed, a few thousand rows). Asked every ten minutes; runs once a UTC day after 01:00.
-       Owner-only: one summary to the owner, nothing changed. Helius capped at 1,000 calls a night, 500 ms apart. */
-    { name: 'launch-intel', everyMs: 600_000, args: ['tools/launch-intel.ts', 'due'] },
+       Owner-only: one summary to the owner, nothing changed. Helius capped at 1,000 calls a night, 500 ms apart.
+       ★ A FAILED RUN WAITS SIX HOURS (28 Nov): the cap is counted per process, and a run that dies writes no
+       report, so `due` started it again every ten minutes. That day each run ran out of memory reading 21 days
+       of the archive, after up to 420 live Helius calls and minutes of garbage collection in the projector's
+       container, five times an hour all day; full frames slowed from ~19 to 44 minutes and the lists emptied. */
+    { name: 'launch-intel', everyMs: 600_000, failBackoffMs: 6 * 3_600_000, args: ['tools/launch-intel.ts', 'due'] },
     /* Posts that never made For You, slimmed a week after we found them (tools/post-slim.ts,
        Policy.slim): a minute or so a run, one short transaction per 500 posts. Says "off" and exits
        while Policy.slim.on is false. */
@@ -156,7 +180,9 @@ if (service in MAIN) {
   const started = new Map();
   /* `nightOnly`: started only from 02:00 to 06:00 UTC; a run begun then may finish after. */
   const night = (now) => { const h = new Date(now).getUTCHours(); return h >= 2 && h < 6; };
-  const due = (job, now) => (job.offUntil === undefined || now >= job.offUntil) && (job.nightOnly !== true || night(now)) && now - (started.get(job.name) ?? 0) >= job.everyMs;
+  /* `failBackoffMs`: after a failed run (or one stopped at `killAfterMs`), the job is not asked again until then. */
+  const backoffUntil = new Map();
+  const due = (job, now) => (job.offUntil === undefined || now >= job.offUntil) && (job.nightOnly !== true || night(now)) && now - (started.get(job.name) ?? 0) >= job.everyMs && now >= (backoffUntil.get(job.name) ?? 0);
   const once = (job, killAfterMs = null) =>
     new Promise((resolve) => {
       const child = run(job.args);
@@ -176,7 +202,12 @@ if (service in MAIN) {
     started.set(job.name, at);
     running.add(job.name);
     try {
-      ran(job, at, await once(job));
+      const ok = await once(job, job.killAfterMs ?? null);
+      if (!ok && job.failBackoffMs !== undefined) {
+        backoffUntil.set(job.name, Date.now() + job.failBackoffMs);
+        console.log(JSON.stringify({ level: 'warn', msg: 'job failed; not asked again until its back-off ends', job: job.name, ms: Date.now() - at, until: new Date(Date.now() + job.failBackoffMs).toISOString() }));
+      }
+      ran(job, at, ok);
     } finally {
       running.delete(job.name);
     }

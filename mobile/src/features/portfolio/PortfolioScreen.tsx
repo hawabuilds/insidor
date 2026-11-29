@@ -33,8 +33,10 @@ import { Notice } from '../../shared/ui/Notice.tsx';
 import { useToast } from '../../shared/ui/ComingSoon.tsx';
 import { SIGN_IN_CONFIGURED } from '../../shared/sign-in.ts';
 import { useWallet } from '../../shared/wallet.tsx';
+import { pendingDelta, reportBalance, useMoves } from '../../shared/money-moves.ts';
+import { withMove } from './with-move.ts';
 import { forgetEntered } from '../landing/entered.ts';
-import { OwnProfile } from '../profile/OwnProfile.tsx';
+import { EditProfileSheet } from '../profile/EditProfileSheet.tsx';
 import { totalWords, type ProfileRange } from '../profile/profile-words.ts';
 import profile from '../profile/profile.module.css';
 import { ProfileMenu } from './ProfileMenu.tsx';
@@ -43,6 +45,7 @@ import { asOfWords, notePrices, steadyWallet, type LastPrices, type SteadyWallet
 import { ReceiveSheet } from './ReceiveSheet.tsx';
 import { SendSheet } from './SendSheet.tsx';
 import box from './wallet.module.css';
+import { WalletA } from './WalletA.tsx';
 
 /** Who the tab is for: the signed-in person, or a linked wallet being viewed. */
 interface WhoAmI {
@@ -76,7 +79,14 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
   const [range, setRange] = useState<ProfileRange>('1w');
   const [sheet, setSheet] = useState<'send' | 'receive' | null>(null);
   const [editing, setEditing] = useState(false);
-  const [data] = useLoad(`wallet:${who.address}`, (signal) => load(signal), 'phone');
+  const [data, reloadWallet] = useLoad(`wallet:${who.address}`, (signal) => load(signal), 'phone');
+  /* ★ SOL this phone just moved in or out (a pot deposit or withdrawal): read again past the kept answer when the
+     store says so, and show the move at once until a read shows it (shared/money-moves.ts). */
+  const moves = useMoves();
+  const firstMoves = useRef(moves);
+  useEffect(() => {
+    if (moves !== firstMoves.current) reloadWallet();
+  }, [moves, reloadWallet]);
   const [stored] = useLoad(`wallet-history:${who.address}:${range}`, (signal) => history(signal, range), 'memory');
   /* Your profile card (banner, bio, counts): for you, not for a linked wallet's view. */
   /* Read whenever you are signed in, not only when the sign-in carries an X handle: an email or Google
@@ -107,7 +117,11 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
     if (freshRead.totalUsd.known) keep(lastReadKey(who.address), freshRead, true);
   }, [freshRead, who.address]);
   const shown = shownWallet(read, data.state === 'ready' && data.stale === true, who.address, now);
-  const portfolio: PortfolioData | null = shown?.data ?? read;
+  const readPortfolio: PortfolioData | null = shown?.data ?? read;
+  useEffect(() => {
+    if (readPortfolio?.kind === 'read' && readPortfolio.solBalance.known) reportBalance(who.address, Math.round(readPortfolio.solBalance.amount * 1e9));
+  }, [readPortfolio, who.address]);
+  const portfolio: PortfolioData | null = withMove(readPortfolio, pendingDelta(who.address));
   const live = portfolio?.kind === 'read' && portfolio.totalUsd.known ? portfolio.totalUsd.amount : null;
   const points = stored.state === 'loading' ? null : withLive(stored.state === 'ready' ? stored.value : [], live, Date.now());
   const holdings: readonly Holding[] = portfolio?.kind === 'read' ? portfolio.holdings : [];
@@ -124,7 +138,6 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
   /* Over the banner, before the gear: Send in a trading build. Receive is in the gear's wallet card. */
   const over = (
     <>
-      {canAct && TRADING ? <button type="button" className={profile['glass']} aria-label="Send" onClick={() => setSheet('send')}><Arrow up /></button> : null}
       <NotificationBell className={profile['glass']} />
       <ProfileMenu
         /* ★ Your profile as you set it (the card), not the sign-in's: the menu showed your old
@@ -151,10 +164,14 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
 
   return (
     <>
-      <OwnProfile
-        who={{ userId: who.address, handle: who.handle, name: who.name, pictureUrl: who.pictureUrl, bio: '', followers: 0, following: 0 }}
-        card={myCard}
-        reloadCard={reloadCard}
+      {/* ★ Design A (the owner, 2026-11-28: "the whole profile page … exactly like A"): WalletA.tsx. Your public
+         page (#/u/<you>) keeps the banner, bio and counts; your picture at the top opens it. */}
+      <WalletA
+        name={myCard?.name ?? who.name}
+        handle={myCard?.handle ?? who.handle}
+        pictureUrl={myCard?.pictureUrl ?? who.pictureUrl}
+        pictureFile={myCard?.pictureFile ?? null}
+        profileKey={(card.state === 'ready' ? (card.value?.handle ?? card.value?.userId) : null) ?? profileKey}
         address={who.address}
         data={portfolio}
         total={shownRead === null ? null : totalWords(shownRead.totalUsd)}
@@ -163,7 +180,10 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
         points={points}
         range={range}
         onRange={setRange}
-        over={over}
+        right={over}
+        canAct={canAct}
+        onDeposit={canAct ? () => setSheet('receive') : null}
+        onSend={canAct && TRADING ? () => setSheet('send') : null}
         below={
           <>
             {switcher}
@@ -171,11 +191,8 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
           </>
         }
         now={now}
-        signInName={who.name}
-        onDeposit={canAct ? () => setSheet('receive') : null}
-        editOpen={editing}
-        onEditOpen={setEditing}
       />
+      {editing && myCard !== null ? <EditProfileSheet card={myCard} signInName={who.name} onClose={() => setEditing(false)} onSaved={reloadCard} /> : null}
       {sheet === 'send' ? <SendSheet holdings={holdings} onClose={() => setSheet(null)} /> : null}
       {sheet === 'receive' ? <ReceiveSheet address={who.address} onClose={() => setSheet(null)} /> : null}
     </>

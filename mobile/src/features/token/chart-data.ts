@@ -323,3 +323,22 @@ export function mergeTradesIntoChart(points: readonly ChartPoint[], trades: read
   }
   return out;
 }
+
+/**
+ * ★ THE CANDLE SIZE THE DATA REALLY HAS: the middle of its gaps, not the smallest (2026-11-24). The
+ * chart refits when this changes (PriceChart.tsx), and right after a view switch the last view's
+ * candles are drawn while the new view's load. Those carried one live trade folded in at the NEW
+ * view's candle size, so the smallest gap of twenty 1h candles read 15m, the same as All's own: All
+ * was fitted to the twenty and, its own candles then reading the same size, never refitted, so
+ * pressing All after 1h stayed zoomed in. The middle gap is the candles' own. 0 with under two. Pure.
+ */
+export function candleStep(points: readonly { readonly t: number }[]): number {
+  const gaps: number[] = [];
+  for (let i = 1; i < points.length; i += 1) {
+    const d = (points[i]?.t ?? 0) - (points[i - 1]?.t ?? 0);
+    if (d > 0) gaps.push(d);
+  }
+  if (gaps.length === 0) return 0;
+  gaps.sort((a, b) => a - b);
+  return gaps[Math.floor(gaps.length / 2)] as number;
+}

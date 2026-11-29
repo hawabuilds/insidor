@@ -205,8 +205,33 @@ export class PgItemRepo implements ItemRepo {
       await this.#writeFingerprintsOf(batch);
     }
     await this.#writeReferences(items);
+    await this.#writeThreads(items);
     await this.#writeReproduced(items);
     return items.length;
+  }
+
+  /** Whether 0197's internal.post_thread is there; looked up, never found missing by a failed statement. */
+  #threadsPresent: boolean | null = null;
+
+  /**
+   * The thread each reply was posted in (`Item.threadOf`, 0197), for the replies whose source said.
+   * Skipped before 0197, looked up first, for `#writeReferences`' reason: a failed statement would
+   * abort the caller's transaction and lose the posts themselves.
+   */
+  async #writeThreads(items: readonly Item[]): Promise<void> {
+    const said = items.filter((i) => i.threadOf !== undefined && i.threadOf !== i.itemId);
+    if (said.length === 0) return;
+    if (this.#threadsPresent !== true) {
+      const rows = await this.#db.query<{ t: string | null }>(`select to_regclass('internal.post_thread')::text as t`);
+      this.#threadsPresent = (rows[0]?.t ?? null) !== null;
+      if (!this.#threadsPresent) return;
+    }
+    await this.#db.query(
+      `insert into internal.post_thread (item_id, thread_of, read_at)
+       select t.item_id, t.thread_of, now() from unnest($1::text[], $2::text[]) as t(item_id, thread_of)
+       on conflict (item_id) do update set thread_of = excluded.thread_of, read_at = excluded.read_at`,
+      [said.map((i) => i.itemId), said.map((i) => i.threadOf as string)],
+    );
   }
 
   /** Whether 0128's public.reproduced_post is there; looked up, never found missing by a failed statement. */
@@ -567,10 +592,11 @@ export class PgItemRepo implements ItemRepo {
    *
    * `withNet` (Policy.judge.coinModel.on) also takes a "no" our own coin model's stored score would
    * let through (0096): such a post may reach For You, so it is screened by kind like a yes. Off, the
-   * coin model's table is never read. `withNet` names the target the net acts on
+   * coin model's table is never read. With `netBar` (a step of 0201), the score itself is held to it instead of the
+   * fit's would-add. `withNet` names the target the net acts on
    * (Policy.judge.coinModel.liveTarget, 0099): a shadowed target's would-add is never read here.
    */
-  async catchAllKindUnasked(at: Millis, limit: number, kindPrefix: string, minConfidence: number, withNet: CoinModelTarget | null = null): Promise<readonly { readonly item: Item; readonly answer: Pick<Judgement, 'coinable' | 'confidence' | 'lookedAt' | 'proposedName' | 'judgedAt'> }[]> {
+  async catchAllKindUnasked(at: Millis, limit: number, kindPrefix: string, minConfidence: number, withNet: CoinModelTarget | null = null, netBar: number | null = null): Promise<readonly { readonly item: Item; readonly answer: Pick<Judgement, 'coinable' | 'confidence' | 'lookedAt' | 'proposedName' | 'judgedAt'> }[]> {
     if (limit <= 0) return [];
     const rows = await this.#db.query<{ item_id: string; judged_at: TimestampColumn; looked_at: string | null; coinable: boolean; confidence: number; proposed_name: string | null }>(
       `with latest as (
@@ -582,7 +608,7 @@ export class PgItemRepo implements ItemRepo {
        select l.item_id, l.judged_at, l.looked_at, l.coinable, l.confidence, l.proposed_name
          from latest l
          join public.item i on i.item_id = l.item_id
-        where ((l.coinable and l.confidence >= $4)${withNet !== null ? ` or (not l.coinable and exists (select 1 from internal.coin_model_score s where s.item_id = l.item_id and s.would_add and s.target = $5))` : ''})
+        where ((l.coinable and l.confidence >= $4)${withNet !== null ? ` or (not l.coinable and exists (select 1 from internal.coin_model_score s where s.item_id = l.item_id and ${netBar !== null ? '' : 's.would_add and '}s.target = $5${netBar !== null ? ' and s.probability >= $6' : ''}))` : ''})
           and i.origin = 'observed'
           and not exists (select 1 from internal.post_judgement k
                            where k.item_id = l.item_id and k.prompt_id like $3 and k.judged_at >= l.judged_at)
@@ -590,7 +616,7 @@ export class PgItemRepo implements ItemRepo {
                            where a.item_id = l.item_id and a.answer_judged_at >= l.judged_at)
         order by l.judged_at desc
         limit $2`,
-      [toTimestamp(at), limit, `${kindPrefix}%`, minConfidence, ...(withNet !== null ? [withNet] : [])],
+      [toTimestamp(at), limit, `${kindPrefix}%`, minConfidence, ...(withNet !== null ? [withNet] : []), ...(withNet !== null && netBar !== null ? [netBar] : [])],
     );
     if (rows.length === 0) return [];
     const items = await this.byIds(rows.map((r) => r.item_id as ItemId));

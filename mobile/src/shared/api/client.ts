@@ -16,8 +16,10 @@
  * and the phone needs no CORS.
  */
 
+import { freshWanted } from '../money-moves.ts';
 import { notImplemented } from '../not-implemented.ts';
 import { decodeCoinAbout, type CoinAbout } from './about.ts';
+import { decodeCoinHolders, type CoinHolders } from './holders.ts';
 import { decodeCoinOdds, type CoinOdds } from './odds.ts';
 import { decodeCatches, type Catches } from './catches.ts';
 import { decodeRunningCoins, type RunningCoin } from './running.ts';
@@ -273,6 +275,11 @@ export async function readMarketSource(path: string, timeoutMs: number): Promise
 }
 
 /** A coin's links, day numbers, holders, creator and the feed posts naming it: the token page's Info tab. */
+/** A coin's largest holders and its launch bundle, for the Info tab (services/read coin-holders.ts). */
+export async function fetchCoinHolders(coinId: string, signal?: AbortSignal): Promise<CoinHolders> {
+  return decodeCoinHolders(await read(`/coin/${encodeURIComponent(coinId)}/holders`, signal));
+}
+
 export async function fetchCoinAbout(coinId: string, signal?: AbortSignal): Promise<CoinAbout> {
   return decodeCoinAbout(await read(`/coin/${encodeURIComponent(coinId)}/about`, signal));
 }
@@ -289,7 +296,9 @@ export async function fetchPostSheet(postId: string, signal?: AbortSignal): Prom
 
 /** The Portfolio tab: what this wallet holds and what it is worth. The app asks only for its own. */
 export async function fetchPortfolio(address: string, range: PortfolioRange, signal?: AbortSignal): Promise<Portfolio> {
-  return decodePortfolio(await read(`/wallet/${encodeURIComponent(address)}?range=${range}`, signal));
+  /* Just after this phone moved SOL in or out of the wallet, past the read service's kept answer (shared/money-moves.ts). */
+  const fresh = freshWanted(address) ? '&fresh=1' : '';
+  return decodePortfolio(await read(`/wallet/${encodeURIComponent(address)}?range=${range}${fresh}`, signal));
 }
 
 /** The balance chart's points for a wallet, oldest first. Empty until the wallet has been read over time. */
@@ -462,10 +471,39 @@ export async function buildTrade(quote: TradeQuote, wallet: string): Promise<Bui
 }
 
 /** Send: SOL (mint null) or a coin, as an unsigned, simulated transaction — or why it would fail. */
-export async function buildTransfer(t: { readonly wallet: string; readonly to: string; readonly mint: string | null; readonly amount: string }): Promise<BuildResult> {
+/** `wrap`: lamports of a SOL send that arrive wrapped (a pot's deposit); `unwrap`: the sender's wrapped SOL is unwrapped first (a pot's withdrawal). */
+export async function buildTransfer(t: { readonly wallet: string; readonly to: string; readonly mint: string | null; readonly amount: string; readonly wrap?: string; readonly unwrap?: boolean }): Promise<BuildResult> {
   const r = await trade('/transfer', { method: 'POST', body: JSON.stringify(t) });
   const tx = r.body['transaction'];
   return r.ok && typeof tx === 'string' && tx !== '' ? { kind: 'ready', transaction: tx } : { kind: 'blocked', why: said(r.body, 'This could not be prepared just now.') };
+}
+
+/* ── the pot's rules on Solana (services/trade /pot/onchain, the insidor_pot program) ── */
+
+export interface PotOnChain {
+  readonly programId: string;
+  /** Null: this wallet has not put its rules on chain yet. */
+  readonly pot: { readonly address: string; readonly buys: number; readonly sells: number; readonly buyLamports: string; readonly rungs: readonly { readonly targetBps: number; readonly sellPct: number }[] } | null;
+}
+
+/** What is on chain for this wallet's pot; null when the trade service has it off or could not read the chain. */
+export async function fetchPotOnChain(owner: string, signal?: AbortSignal): Promise<PotOnChain | null> {
+  const r = await trade('/pot/onchain/status', { method: 'POST', body: JSON.stringify({ owner }) }, signal);
+  if (!r.ok || typeof r.body['programId'] !== 'string') return null;
+  const p = r.body['pot'] as { address?: unknown; buys?: unknown; sells?: unknown; rules?: { buyLamports?: unknown; rungs?: unknown } } | null;
+  return {
+    programId: r.body['programId'],
+    pot: p === null || typeof p !== 'object' || typeof p.address !== 'string'
+      ? null
+      : { address: p.address, buys: Number(p.buys ?? 0), sells: Number(p.sells ?? 0), buyLamports: String(p.rules?.buyLamports ?? ''), rungs: Array.isArray(p.rules?.rungs) ? (p.rules.rungs as { targetBps: number; sellPct: number }[]) : [] },
+  };
+}
+
+/** The unsigned transaction that puts these rules on chain from the person's main wallet (opens the pot there, or updates it). */
+export async function buildPotOnChain(r: { readonly owner: string; readonly executor: string; readonly buyLamports: string; readonly perDay: number; readonly rungs: readonly { readonly kind: 'x' | 'pct'; readonly at: number; readonly sellPct: number }[] }): Promise<BuildResult> {
+  const res = await trade('/pot/onchain/open', { method: 'POST', body: JSON.stringify(r) });
+  const tx = res.body['transaction'];
+  return res.ok && typeof tx === 'string' && tx !== '' ? { kind: 'ready', transaction: tx } : { kind: 'blocked', why: said(res.body, 'This could not be prepared just now.') };
 }
 
 /* ── creating a coin (services/trade /launch, services/read /ticker) ───── */

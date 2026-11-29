@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Who is asking: a sign-in provider's identity token, its signature checked against the provider's published keys, read into a person (handle, name, picture, wallets).",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./wallets.ts": "./src/wallets.ts"
   },
   "dependencies": {
     "@insidor/contracts": "workspace:*",

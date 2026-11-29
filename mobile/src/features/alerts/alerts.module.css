@@ -832,3 +832,11 @@
 .cardCoinLabel {
   color: var(--text-3);
 }
+
+/* A section title on the notification settings sheet: what the rows below do (buzz the phone, or only list). */
+.setTitle {
+  margin: 20px 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}

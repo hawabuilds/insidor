@@ -1,6 +1,6 @@
 /**
- * The same-subject answers about pairs of pictures: read before asking, written after, and
- * counted for the per-day cap.
+ * The same-subject answers about pairs of pictures — and the same-character ones, under their own
+ * prompt id — read before asking, written after, and counted for the per-day caps.
  *
  * What breaks if changed carelessly: a pair is stored in one order (`uri_a < uri_b`). Looking
  * it up in the other order would miss the stored answer and pay for the same question again.
@@ -41,10 +41,17 @@ export class PgImagePairRepo {
   }
 
   /** Pairs checked since an instant — the day's count for the cap. */
-  async countSince(at: Millis): Promise<number> {
+  /**
+   * Questions asked since `at`: every question, or with `promptPrefix` only those whose prompt id starts
+   * with it — the same-character question (`same-character@`) has a day's cap of its own, apart from
+   * GROUP's borderline pairs, so neither spends the other's.
+   */
+  async countSince(at: Millis, promptPrefix?: string): Promise<number> {
     const rows = await this.#db.query<{ n: string | number }>(
-      `select count(*) as n from internal.image_pair_check where checked_at >= $1`,
-      [toTimestamp(at)],
+      promptPrefix === undefined
+        ? `select count(*) as n from internal.image_pair_check where checked_at >= $1`
+        : `select count(*) as n from internal.image_pair_check where checked_at >= $1 and starts_with(prompt_id, $2)`,
+      promptPrefix === undefined ? [toTimestamp(at)] : [toTimestamp(at), promptPrefix],
     );
     return Number(rows[0]?.n ?? 0);
   }

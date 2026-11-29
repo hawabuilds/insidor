@@ -18,6 +18,10 @@
  * over, not the second: one insert a launch rather than an insert and an update. Recorded only — nothing
  * decides on these until a week of rows has been replayed.
  *
+ * ★ AND ITS BUNDLE (0194, policy.v259; the owner, 2026-11-24: "how much bundle still left vs organic
+ * buyers"): the launch block's buyers other than the creator (at most `blockBuyersKept`) and the tokens
+ * they bought there. The token page's Info tab reads what those wallets hold now against it.
+ *
  * ★ THE CHAIN'S CLOCK. Both windows are measured on the trades' own times, so a reconnect's backlog counts
  * in the second it happened in. A launch is closed when a trade more than the dev's minute after it
  * arrives, or when that minute and `CLOSE_GRACE_MS` of wall time have passed — a launch nobody traded
@@ -70,6 +74,12 @@ export interface LaunchOpenRow {
   readonly firstBuyers: readonly string[];
   /** The creator sold within the dev's minute; null when no opening buy was seen (no dev to watch). */
   readonly devSold: boolean | null;
+  /** The launch block's buyers other than the creator, in buying order, at most `blockBuyersKept` (0194); null when no trade was seen (not watched, as `blockShare`). */
+  readonly blockBuyers: readonly string[] | null;
+  /** The tokens `blockBuyers` bought in the launch block, whole tokens; null with it. */
+  readonly bundleTokens: number | null;
+  /** The opening buy's maker, the creator as this tracker takes it (0195); null when no opening buy was seen. */
+  readonly dev: string | null;
 }
 
 interface Open {
@@ -84,6 +94,9 @@ interface Open {
   devSold: boolean;
   pool: string | null;
   blockTokens: number;
+  /* ★ THE BUNDLE (0194): the launch block's buyers other than the creator and their tokens. */
+  readonly blockBuyers: string[];
+  bundleTokens: number;
   sawFirst: boolean;
   closedAtMs: number | null;
   /** The first-second row was handed over (`#early`); the minute's close hands it over again with `devSold`. */
@@ -102,7 +115,7 @@ export class LaunchOpens {
   /** The relay showed this coin launching at `atMs` (its first trade's time, or the launch's when it had none). */
   launched(coin: string, atMs: number, nowMs: number): void {
     if (this.#open.has(coin)) return;
-    this.#open.set(coin, { atMs, seenAtMs: nowMs, buyers: new Set(), firstBuyers: [], buys: 0, devBuyUsd: null, devBuySol: null, dev: null, devSold: false, pool: null, blockTokens: 0, sawFirst: false, closedAtMs: null, earlySent: false });
+    this.#open.set(coin, { atMs, seenAtMs: nowMs, buyers: new Set(), firstBuyers: [], buys: 0, devBuyUsd: null, devBuySol: null, dev: null, devSold: false, pool: null, blockTokens: 0, blockBuyers: [], bundleTokens: 0, sawFirst: false, closedAtMs: null, earlySent: false });
   }
 
   /** One trade leg of any coin; only a coin whose launch was seen and whose minute is open counts it. */
@@ -134,7 +147,14 @@ export class LaunchOpens {
       return;
     }
     o.buys += 1;
-    if (since <= this.#p.blockWindowMs && t.tokens > 0) o.blockTokens += t.tokens;
+    if (since <= this.#p.blockWindowMs && t.tokens > 0) {
+      o.blockTokens += t.tokens;
+      /* The creator's own opening buy is the dev's, never the bundle's. */
+      if (t.maker !== o.dev) {
+        if (!o.blockBuyers.includes(t.maker) && o.blockBuyers.length < this.#p.blockBuyersKept) o.blockBuyers.push(t.maker);
+        if (o.blockBuyers.includes(t.maker)) o.bundleTokens += t.tokens;
+      }
+    }
     if (!o.buyers.has(t.maker)) {
       o.buyers.add(t.maker);
       if (o.firstBuyers.length < this.#p.firstBuyersKept) o.firstBuyers.push(t.maker);
@@ -179,6 +199,9 @@ export class LaunchOpens {
       blockShare: share === null || share > 1 ? null : share,
       firstBuyers: [...o.firstBuyers],
       devSold: o.dev === null ? null : o.devSold,
+      blockBuyers: o.sawFirst ? [...o.blockBuyers] : null,
+      bundleTokens: o.sawFirst ? o.bundleTokens : null,
+      dev: o.dev,
     };
   }
 
@@ -196,8 +219,12 @@ export class LaunchOpens {
       blockShare: share === null || share > 1 ? null : share,
       firstBuyers: [...o.firstBuyers],
       devSold: o.dev === null ? null : o.devSold,
+      blockBuyers: o.sawFirst ? [...o.blockBuyers] : null,
+      bundleTokens: o.sawFirst ? o.bundleTokens : null,
+      dev: o.dev,
     });
     o.buyers.clear();
     o.firstBuyers.length = 0;
+    o.blockBuyers.length = 0;
   }
 }

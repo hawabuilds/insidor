@@ -44,7 +44,7 @@ export interface LaunchRecord {
   /** The launch's metadata document link (https only); null when not recorded. */
   readonly metadataUri: string | null;
   /** Every buy in the first minute, in order: wallet, SOL spent, ms after launch. Null when not recorded. */
-  readonly minuteBuys: readonly { readonly w: string; readonly sol: number | null; readonly ms: number }[] | null;
+  readonly minuteBuys: readonly { readonly w: string; readonly sol: number | null; readonly ms: number; readonly tok?: number }[] | null;
 }
 
 /**
@@ -144,7 +144,7 @@ export function decodeLaunches(bytes: Uint8Array): LaunchRecord[] {
       symbol: str(o['symbol']),
       metadataUri: str(o['metadataUri']),
       minuteBuys: Array.isArray(o['minuteBuys'])
-        ? (o['minuteBuys'] as unknown[]).flatMap((b) => { const x = rec(b); const w = str(x['w']); const ms = num(x['ms']); return w === null || ms === null ? [] : [{ w, sol: num(x['sol']), ms }]; })
+        ? (o['minuteBuys'] as unknown[]).flatMap((b) => { const x = rec(b); const w = str(x['w']); const ms = num(x['ms']); const tok = num(x['tok']); return w === null || ms === null ? [] : [{ w, sol: num(x['sol']), ms, ...(tok === null ? {} : { tok }) }]; })
         : null,
     }];
   });

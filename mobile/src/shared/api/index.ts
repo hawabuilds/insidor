@@ -27,6 +27,7 @@ export {
   ReadError,
   fetchBoard,
   fetchCoinAbout,
+  fetchCoinHolders,
   fetchCoinOdds,
   fetchCoinMarket,
   fetchPostSheet,
@@ -44,6 +45,8 @@ export {
   imageAsDataUrl,
   previewLaunch,
   buildTransfer,
+  buildPotOnChain,
+  fetchPotOnChain,
   fetchPortfolio,
   fetchCatches,
   fetchSellCard,
@@ -69,3 +72,5 @@ export {
 } from './client.ts';
 
 export { WireLeakError, WireShapeError } from './decode.ts';
+
+export type { BundleRead, CoinHolders, FirstBuyer, Holder, HolderCount, HolderKind, RealHolders, VolumeHour, WalletLabel } from './holders.ts';

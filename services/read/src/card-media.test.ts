@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CARD_MEDIA_SQL, GALLERY_MAX, galleryOf, pictureSize, withCardMedia } from './card-media.ts';
+import { CARD_MEDIA_SQL, GALLERY_MAX, galleryOf, listedMedia, pictureSize, withCardMedia } from './card-media.ts';
 
 const missing = () => Object.assign(new Error('missing'), { code: '42P01' });
 const PIC = 'https://pbs.twimg.com/media/a.jpg';
@@ -94,6 +94,16 @@ test('★ only real pictures count: no link, a link that is not https, a video f
   assert.deepEqual(g, { items: [{ url: 'https://pbs.twimg.com/media/p1.jpg', isVideo: false, size: { width: 1200, height: 800 } }, { url: SECOND, isVideo: false }], more: 0 });
   /* With only one real picture left there is no gallery. */
   assert.equal(galleryOf([picture(1), { kind: 'video', uri: 'https://video.twimg.com/a.mp4' }]), null);
+});
+
+test('★ a post drawn from its listing carries what a card would: the shown picture\'s size, the gallery, whether it is a video and its file', () => {
+  assert.deepEqual(listedMedia([{ kind: 'video', uri: STILL, width: 720, height: 1280, durationMs: 4000, playUri: MP4 }], STILL), { thumbIsVideo: true, thumbSize: { width: 720, height: 1280 }, video: { playUrl: MP4, loops: false } });
+  assert.deepEqual(listedMedia([picture(1, 900, 1200)], 'https://pbs.twimg.com/media/p1.jpg'), { thumbIsVideo: false, thumbSize: { width: 900, height: 1200 } });
+  /* A cover standing in for a video with no file here: a video, of no known size, with nothing to play. */
+  assert.deepEqual(listedMedia([{ kind: 'image', uri: COVER, width: 720, height: 720, durationMs: 15000 }], COVER), { thumbIsVideo: true });
+  /* Nothing stored: not a video, and nothing else said. */
+  assert.deepEqual(listedMedia(null, PIC), { thumbIsVideo: false });
+  assert.deepEqual(Object.keys(listedMedia([picture(1), picture(2)], 'https://pbs.twimg.com/media/p1.jpg')).sort(), ['gallery', 'thumbIsVideo', 'thumbSize']);
 });
 
 test('a card with a sized picture carries it; a card with no picture, or nothing known, is the same object', async () => {

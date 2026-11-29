@@ -52,16 +52,16 @@
 
 import { minutesSince, optional, ownerIds, stepAlarms, type AlarmId, type Reading, type Tracked } from './alarm.ts';
 import { queue, type Db } from './deliver.ts';
-import { FLOW_WINDOW_HOURS, flowFallen, flowUsual, JUDGED_WINDOW_MS, namesFallen, namesPerPost, judgingBroken, logoFailPct, logosBroken, LOGO_WINDOW_MS, picturesBroken, tapeBroken, type FlowStep } from './health-bars.ts';
+import { FLOW_WINDOW_HOURS, flowFallen, flowUsual, JUDGED_WINDOW_MS, namesFallen, namesPerPost, judgingBroken, logoFailPct, logosBroken, LOGO_WINDOW_MS, picturesBroken, rereadsBroken, tapeBroken, yesUnreadPct, type FlowStep } from './health-bars.ts';
 import type { Facts } from './text.ts';
 
 /** How often the health alarm looks. */
 export const HEALTH_LOOP_MS = 5 * 60_000;
 
-export type HealthId = Extract<AlarmId, 'pictures' | 'logos' | 'tape' | 'judged' | 'names' | 'matching'>;
+export type HealthId = Extract<AlarmId, 'pictures' | 'logos' | 'tape' | 'judged' | 'names' | 'matching' | 'rereads'>;
 
 /** How long a condition must have been seen broken before it is down (0: on the first pass). */
-export const CONFIRM_MS: Readonly<Record<HealthId, number>> = { pictures: HEALTH_LOOP_MS, logos: 0, tape: 30 * 60_000, judged: 0, names: 30 * 60_000, matching: 30 * 60_000 };
+export const CONFIRM_MS: Readonly<Record<HealthId, number>> = { pictures: HEALTH_LOOP_MS, logos: 0, tape: 30 * 60_000, judged: 0, names: 30 * 60_000, matching: 30 * 60_000, rereads: 30 * 60_000 };
 
 /* A fetch with no answer in this long has failed: storage that hangs is as broken as one that refuses. */
 const FETCH_TIMEOUT_MS = 10_000;
@@ -78,6 +78,8 @@ export interface HealthSeen {
   readonly flow?: ReadonlyMap<FlowStep, { readonly recent: number; readonly dayBefore: number; readonly twoDaysBefore: number }> | undefined;
   /** Posts For You took in the same three windows: names are judged per post. Absent: names are not judged this pass. */
   readonly forYou?: { readonly recent: number; readonly dayBefore: number; readonly twoDaysBefore: number } | undefined;
+  /** Young judged-yes posts not on For You, and how many hold one view reading (store 0192). */
+  readonly yesUnread?: { readonly yeses: number; readonly oneReading: number } | undefined;
 }
 
 export interface HealthMemory {
@@ -117,6 +119,10 @@ export function healthReadings(seen: HealthSeen, badSince: Map<HealthId, number>
   if (seen.tapeCoins !== undefined) out.push(reading('tape', tapeBroken(seen.tapeCoins), { coins: seen.tapeCoins }, badSince, nowMs));
   if (seen.judged !== undefined) {
     out.push(reading('judged', judgingBroken(seen.judged), { judged: seen.judged, windowMinutes: Math.round(JUDGED_WINDOW_MS / 60_000) }, badSince, nowMs));
+  }
+  if (seen.yesUnread !== undefined) {
+    const { yeses, oneReading } = seen.yesUnread;
+    out.push(reading('rereads', rereadsBroken(oneReading, yeses), { yeses, oneReading, percent: yesUnreadPct(oneReading, yeses) }, badSince, nowMs));
   }
   for (const [step, c] of seen.flow ?? []) {
     if (step === 'names') {
@@ -194,6 +200,7 @@ export async function checkHealth(deps: HealthDeps, mem: HealthMemory): Promise<
   const forYou = flowRows === undefined || flowRows === null ? undefined : await optional('for_you_counts', mem, deps, () =>
     deps.db.query<{ recent: unknown; day_before: unknown; two_days_before: unknown }>(FOR_YOU_COUNTS_SQL, [new Date(now), FLOW_WINDOW_HOURS]),
   );
+  const yesRows = await optional('yes_unread', mem, deps, () => deps.db.query<{ yeses: unknown; one_reading: unknown }>('select yeses, one_reading from internal.yes_unread($1)', [new Date(now)]));
   const p = pic?.[0];
   const [status, coins] = await Promise.all([p === undefined ? Promise.resolve(undefined) : pictureStatus(deps, p.stored_address), tapeCoins(deps)]);
   const seen: HealthSeen = {
@@ -205,6 +212,7 @@ export async function checkHealth(deps: HealthDeps, mem: HealthMemory): Promise<
       ? undefined
       : new Map(flowRows.flatMap((r) => (r.step === 'names' || r.step === 'matching' ? [[r.step, { recent: toInt(r.recent), dayBefore: toInt(r.day_before), twoDaysBefore: toInt(r.two_days_before) }] as const] : []))),
     forYou: forYou?.[0] === undefined ? undefined : { recent: toInt(forYou[0].recent), dayBefore: toInt(forYou[0].day_before), twoDaysBefore: toInt(forYou[0].two_days_before) },
+    yesUnread: yesRows?.[0] === undefined ? undefined : { yeses: toInt(yesRows[0].yeses), oneReading: toInt(yesRows[0].one_reading) },
   };
 
   const { next, events } = stepAlarms(mem.tracked, healthReadings(seen, mem.badSince, now), now);

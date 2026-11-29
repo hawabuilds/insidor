@@ -8,6 +8,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
+import { potRoute, type PotDeps } from './pot.ts';
 import { handle, type TradeDeps } from './routes.ts';
 
 /** A quote with the router's reply inside is a few kilobytes; a signed transaction is under 2 KB. */
@@ -47,7 +48,7 @@ function readBody(req: IncomingMessage): Promise<string | null> {
   });
 }
 
-export function createTradeServer(deps: TradeDeps & { readonly allowedOrigins: readonly string[] }): Server {
+export function createTradeServer(deps: TradeDeps & { readonly allowedOrigins: readonly string[]; readonly pot?: PotDeps }): Server {
   return createServer((req: IncomingMessage, res: ServerResponse) => {
     const origin = req.headers.origin;
     const cors: Record<string, string> = typeof origin === 'string' && deps.allowedOrigins.includes(origin) ? { 'access-control-allow-origin': origin, vary: 'origin' } : { vary: 'origin' };
@@ -58,7 +59,8 @@ export function createTradeServer(deps: TradeDeps & { readonly allowedOrigins: r
       return;
     }
     readBody(req)
-      .then((body) => handle(req.method ?? 'GET', req.url ?? '/', body, deps))
+      /* The pot's route first: it alone reads the authorization header (pot.ts), and only the alert service holds the secret. */
+      .then(async (body) => (deps.pot === undefined ? null : await potRoute(req.method ?? 'GET', (req.url ?? '/').split('?')[0] ?? '/', body, req.headers.authorization, deps, deps.pot)) ?? handle(req.method ?? 'GET', req.url ?? '/', body, deps))
       .then((reply) => {
         res.writeHead(reply.status, { ...base, 'content-type': 'application/json' });
         res.end(reply.body);

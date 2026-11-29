@@ -327,7 +327,7 @@ export function TokenView({ facts, chips = [], notice = null, insidor = null, of
       <div className={styles['panel']}>
         {panel === 'trades' ? <TradesPanel ticker={ticker} trades={read?.trades != null && read.trades.length > 0 ? read.trades : null} note={tradesNote(tradesState, market)} account={account} now={now} filter={tape} coinAddress={facts.address} theses={theses} /> : null}
         {panel === 'comments' ? <Comments subject={`coin:${facts.coinId}`} holdersOf={named.ticker !== null ? tickerText(named.ticker) : 'this coin'} about={ticker} /> : null}
-        {panel === 'info' ? <InfoPanel facts={facts} market={market} about={about} odds={odds} tradable={facts.tradable} now={now} insidor={insidor} pair={pair} /> : null}
+        {panel === 'info' ? <InfoPanel facts={facts} about={about} cap={cap} odds={odds} now={now} insidor={insidor} shownPostId={viral?.post.postId ?? null} /> : null}
       </div>
 
       <TradeBar mint={facts.address} ticker={ticker} priceUsd={latestPrice(market) ?? facts.price} subline={pairShown.kind === 'token' && pairShown.stock ? `paired with ${pairShown.ticker}` : named.name} off={offBar} />

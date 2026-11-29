@@ -130,3 +130,24 @@ test('★ a picture the vendor could not read is skipped on the next pass, and t
   assert.deepEqual(second, { queued: 0, embedded: 0 });
   assert.deepEqual(sent, [], 'the unread picture is not asked again');
 });
+
+test('★ the pictures just embedded are named by the character model and stored, log-only (2026-11-23)', async () => {
+  const s = setup();
+  const asked: string[][] = [];
+  const stored: { itemId: string; name: string; model: string }[] = [];
+  const client = { name: async (urls: readonly string[]) => (asked.push([...urls]), { model: 'abc', names: [{ name: 'CJ', p: 0.9, second: 'none', secondP: 0.05 }, null] }) };
+  const repo = { record: async (rows: readonly { itemId: string; name: string; model: string }[]) => (stored.push(...rows), rows.length) };
+  const result = await embedImages({ embed: s.embed, images: s.images, mode: 'live', policy: DEFAULT_POLICY, log: quiet, now: () => 1 as Millis, characters: { client, repo } });
+  assert.equal(result.embedded, 2);
+  assert.deepEqual(asked, [['https://example.invalid/a.jpg', 'https://example.invalid/b.jpg']]);
+  assert.deepEqual(stored.map((r) => [r.itemId, r.name, r.model]), [['x:1', 'CJ', 'abc']]);
+});
+
+test('★ a character model that fails or is not loaded never costs the pass its vectors', async () => {
+  for (const name of [async () => null, async () => { throw new Error('down'); }]) {
+    const s = setup();
+    const result = await embedImages({ embed: s.embed, images: s.images, mode: 'live', policy: DEFAULT_POLICY, log: quiet, now: () => 1 as Millis, characters: { client: { name }, repo: { record: async () => 0 } } });
+    assert.deepEqual(s.recorded, ['x:1', 'x:2']);
+    assert.equal(result.embedded, 2);
+  }
+});

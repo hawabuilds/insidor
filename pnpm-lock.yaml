@@ -574,6 +574,9 @@ importers:
       '@insidor/market-geckoterminal':
         specifier: workspace:*
         version: link:../../adapters/market/geckoterminal
+      '@insidor/storage-supabase':
+        specifier: workspace:*
+        version: link:../../adapters/storage/supabase
       '@insidor/venue-solana-pumpfun':
         specifier: workspace:*
         version: link:../../adapters/venue/solana-pumpfun
@@ -669,6 +672,9 @@ importers:
       '@insidor/contracts':
         specifier: workspace:*
         version: link:../../contracts
+      '@insidor/identity-privy':
+        specifier: workspace:*
+        version: link:../../adapters/identity/privy
       '@insidor/storage-supabase':
         specifier: workspace:*
         version: link:../../adapters/storage/supabase

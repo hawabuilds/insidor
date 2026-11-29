@@ -22,7 +22,7 @@
 import type { Policy } from '@insidor/contracts/policy.ts';
 import { answerPolicies as cutoffPolicies, type BlockCutoff } from '@insidor/core';
 import { answerSide } from '@insidor/judge-openai-compatible/setup.ts';
-import { PgLearningRepo, type Db } from '@insidor/store';
+import { PgJudgeStageRepo, PgLearningRepo, type Db, type JudgeStage } from '@insidor/store';
 
 export interface AnswerPolicies {
   /** The applied block's: owner calls, rules, copies, the main judge, and anything with no judge id. */
@@ -45,6 +45,7 @@ export const onePolicy = (policy: Policy): AnswerPolicies => ({ main: policy, of
  * cannot abort it: it is said, and each model's policy number (else the policy bar) holds.
  */
 export async function loadAnswerPolicies(db: Db, base: Policy): Promise<AnswerPolicies> {
+  const staged = withJudgeStage(base, await new PgJudgeStageRepo(db).current());
   const block = await new PgLearningRepo(db).latestApplied().then(
     (b) => ({ cutoff: b?.cutoff ?? null, chosenOn: b?.cutoffModel ?? null }),
     (e: unknown) => {
@@ -52,7 +53,19 @@ export async function loadAnswerPolicies(db: Db, base: Policy): Promise<AnswerPo
       return { cutoff: null, chosenOn: null };
     },
   );
-  return answerPolicies(base, block);
+  return answerPolicies(staged, block);
+}
+
+/**
+ * ★ OUR OWN JUDGE'S STEP (0201, tools/judge-gate.ts; the owner, 2026-11-28: "handle it all from now on"),
+ * applied here so every caller of loadAnswerPolicies — the full frame, the quick frame and the tools that
+ * replay them — holds For You to the same step. In `sample`, the safety-net route reads the memeable
+ * model at the step's own bar: a judge-"no" post whose memeable score is at least `bar`, and that the
+ * kind question has answered (rising.ts), may join For You. `shadow`, or no step: the policy as written.
+ */
+export function withJudgeStage(base: Policy, stage: JudgeStage): Policy {
+  if (stage.stage !== 'sample' || stage.bar === null) return base;
+  return { ...base, judge: { ...base.judge, coinModel: { ...base.judge.coinModel, on: true, liveTarget: 'memeable', threshold: stage.bar } } };
 }
 
 /** The policy one answer is held to, by the judge id it was filed under. */

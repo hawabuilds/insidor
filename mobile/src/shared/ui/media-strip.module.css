@@ -7,6 +7,7 @@
    (tokens.css `--app-max`), where a row measured against the whole card would be taller than the
    window. No phone's card reaches it. */
 .column {
+  width: 100%;
   max-width: 566px;
   min-width: 0;
 }
@@ -24,8 +25,11 @@
    settles in the middle of the row as it is swiped, as X's does. */
 /* The padding on both sides is the bleed exactly, so the room between them is the row's own width:
    a tile's width in percent is measured against that room, and the layout's shares come out true. */
+/* A place with no padding of its own to run into sets `--strip-bleed: 0px` on a box around the row,
+   and one that wants a swipe at the row's end to carry on to what is around it sets
+   `--strip-overscroll: auto` (a narrative's slide, narrative-row.module.css). */
 .scroller {
-  --bleed: 14px;
+  --bleed: var(--strip-bleed, 14px);
   position: absolute;
   inset: 0 calc(var(--bleed) * -1);
   display: flex;
@@ -35,7 +39,7 @@
   overflow-x: auto;
   overflow-y: hidden;
   scroll-snap-type: x mandatory;
-  overscroll-behavior-x: contain;
+  overscroll-behavior-x: var(--strip-overscroll, contain);
   scrollbar-width: none;
 }
 

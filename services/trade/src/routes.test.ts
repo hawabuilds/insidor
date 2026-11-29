@@ -409,3 +409,13 @@ test('★ a coin is recorded as created on Insidor only after its create landed,
   assert.equal((await handle('POST', '/launch/confirm', JSON.stringify({ wallet: ME, signature: sig, mint }), notYet.d)).status, 409);
   assert.equal(stranger.registered.length + failed.registered.length + notYet.registered.length, 0);
 });
+
+test('★ a send to yourself is refused, but for a pure wrap of SOL: the whole amount wrapped into your own wrapped-SOL account', async () => {
+  const { d, calls } = deps({ allowlist: 'everyone' });
+  const self = (b: Record<string, unknown>) => handle('POST', '/transfer', JSON.stringify({ wallet: ME, to: ME, mint: null, amount: '1000', ...b }), d);
+  assert.equal((await self({})).status, 400, 'a plain send to yourself');
+  assert.equal((await self({ wrap: '999' })).status, 400, 'a part wrapped is still a send to yourself');
+  assert.equal((await self({ mint: CURVE_COIN, wrap: '1000' })).status, 400, 'a coin cannot be wrapped');
+  assert.equal((await self({ wrap: '1000' })).status, 200, 'all of it wrapped: allowed');
+  assert.ok(calls.includes('transfer.build'));
+});

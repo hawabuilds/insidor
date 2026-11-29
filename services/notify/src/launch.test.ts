@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
 import { postOfRow } from './faces.ts';
-import { heldKeys, isRevival, launchEvents, launchHref, onLaunchpad, pickKey, picksDue, pvpSwitchDue, revivalKey, runnerKey, type Picked, type PickRow } from './launch.ts';
+import { heldKeys, isRevival, launchEvents, launchHref, onLaunchpad, pickBeforeCard, pickKey, picksDue, pvpSwitchDue, revivalKey, runnerKey, type Picked, type PickRow } from './launch.ts';
 
 test('★ every pick: each coin once, only while young, the first post carrying the words', () => {
   const now = 10_000_000;
@@ -198,4 +198,24 @@ test('★ no push without a real cap: missing or under the floor is held, its ke
   assert.deepEqual(heldKeys(p, 5_000, min), ['c:COIN1', 'p:x:1']);
   assert.deepEqual(heldKeys({ ...p, revival: true }, null, min), ['c:COIN1', 'p:x:1', revivalKey(p.itemId)]);
   assert.deepEqual(heldKeys({ ...p, runner: true }, null, min), ['c:COIN1', 'p:x:1', runnerKey(p.itemId, 'COIN1')]);
+});
+
+test('★ the pick before the card (v275, $Joe): pushed when picked, by the same rules; the card catching up is nothing', () => {
+  assert.equal(DEFAULT_POLICY.notify.launch.pickBeforeCard, true);
+  /* $Joe: the post on For You since 27 Nov, the coin launched 12:41 on 29 Nov and picked 12:50; the card showed it at 13:16. */
+  const row = { itemId: 'x:joe', onForYouMs: ON_FYP, address: 'JOE', symbol: 'Joe', launchedMs: ON_FYP + 30 * MIN, excerpt: 'words', author: '@a', image: 'https://x/p.jpg' };
+  const early = pickBeforeCard([row, { ...row, address: 'OTHER' }]);
+  assert.deepEqual(early.map((p) => [p.key, p.address, p.ticker, p.capUsd]), [['p:x:joe', 'JOE', 'Joe', null]], 'one post, one coin; the cap read later as for any card without one');
+  const first = launchEvents(early, [], new Set(), NOW, L);
+  assert.deepEqual(first.due.map((d) => d.address), ['JOE']);
+  assert.deepEqual(first.keys, ['p:x:joe', 'c:JOE']);
+  /* Minutes later the card shows the same pick: already spent, never a second push. */
+  const card = launchEvents([pick('p:x:joe', 'JOE')], [], new Set(first.keys), NOW, L);
+  assert.deepEqual(card.due, []);
+  /* A launch time not read: not pushed (rule 3), as a card without one. */
+  const unknown = pickBeforeCard([{ ...row, launchedMs: null }]);
+  assert.equal(unknown[0]?.launchedMs, null);
+  /* Picked too old and quiet: left unspent exactly as a card's pick would be. */
+  const old = launchEvents(pickBeforeCard([{ ...row, onForYouMs: NOW - L.maxLaunchAgeMs - 10 * MIN, launchedMs: NOW - L.maxLaunchAgeMs - MIN }]), [], new Set(), NOW, L);
+  assert.deepEqual(old, { due: [], keys: [] });
 });

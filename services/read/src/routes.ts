@@ -25,6 +25,7 @@
 
 import { badgeChart, badgeFeed, type BadgePics, type Caps } from './badge.ts';
 import { coinAbout, type AboutDeps } from './coin-about.ts';
+import { coinHolders, type HoldersDeps } from './coin-holders.ts';
 import { coinMarket, type MarketDeps } from './market.ts';
 import { FEED_PAGE_FEEDS, FEED_PAGE_SIZE, FEED_PAGE_SQL, FOR_YOU_PAGE_SQL, FOR_YOU_START_SQL, feedPage, forYouKeptFrom, parseCursor, startCursor } from './feed-page.ts';
 import { createNarrativeLists, parseNarrativeList } from './narrative-sorts.ts';
@@ -79,6 +80,8 @@ export interface Deps {
   readonly market?: Omit<MarketDeps, 'db' | 'log' | 'recent'>;
   /** A coin's links, day numbers, holders, creator and posts (coin-about.ts). Absent: a 404. */
   readonly about?: Omit<AboutDeps, 'db' | 'log' | 'recent'>;
+  /** A coin's largest holders and its launch bundle (coin-holders.ts). Absent: a 404. */
+  readonly holders?: Omit<HoldersDeps, 'db' | 'log'>;
   /** The Search tab's live search (search.ts). Absent: /search and /coin/:id are 404s. */
   readonly search?: Search;
   /** The Portfolio tab (wallet.ts). Absent: /wallet/:address is a 404. */
@@ -598,6 +601,12 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
       return (await orOpened(param, deps, () => coinAbout(param, { ...about, ...recent, db: deps.db, log: deps.log }))) ?? NOT_FOUND;
     }
 
+    /* The Info tab's holders: the largest, named where the chain says, and the bundle against the rest (coin-holders.ts). */
+    if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'holders' && deps.holders !== undefined) {
+      const r = await coinHolders(param, { ...deps.holders, db: deps.db, log: deps.log });
+      return { status: r.status, body: r.body };
+    }
+
     /* What happened to past launches that opened like this one: the Info tab's odds block (launch-odds.ts). */
     if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'odds') {
       const odds = await (deps.launchOdds ?? createLaunchOdds())(param, deps.db);
@@ -638,7 +647,8 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
       return await deps.wallet.history(param, new URLSearchParams(rawUrl.split('?')[1] ?? '').get('range'), client);
     }
     if (deps.wallet !== undefined && segments.length === 2 && head === 'wallet' && param !== undefined) {
-      return await deps.wallet.wallet(param, new URLSearchParams(rawUrl.split('?')[1] ?? '').get('range'), client);
+      const q = new URLSearchParams(rawUrl.split('?')[1] ?? '');
+      return await deps.wallet.wallet(param, q.get('range'), client, q.get('fresh') === '1');
     }
 
     /* One feed post as the phone's post sheet shows it (post-sheet.ts). */

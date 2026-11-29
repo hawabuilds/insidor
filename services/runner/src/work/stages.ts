@@ -72,6 +72,7 @@ import {
   rereadAllowanceUsd,
   searchDayStart,
   seedStory,
+  track,
   withNameCarriers,
   type PictureInputs,
 } from '@insidor/core';
@@ -485,6 +486,21 @@ export interface TrackingDeps {
   readonly gone?: GoneDeps;
 }
 
+/**
+ * Each queued post's `readsAvailable`: the pass's budget less the reads the posts AHEAD of it take,
+ * in queue order. `wouldRead` is TRACK's own verdict on the post as it would then stand; a post it
+ * would not read (not due, finished, held) takes nothing, so it cannot crowd out a post behind it
+ * that is due. Never below zero. Exported for its test; see the call in `trackWork` for why.
+ */
+export function withPassReads<T extends { readonly readsAvailable: number }>(queue: readonly T[], budget: number, wouldRead: (input: T) => boolean): T[] {
+  let read = 0;
+  return queue.map((input) => {
+    const at = { ...input, readsAvailable: Math.max(budget - read, 0) };
+    if (wouldRead(at)) read += 1;
+    return at;
+  });
+}
+
 function trackWork(repos: StageRepos, policy: Policy, tracking: TrackingDeps): StageWork<TrackInput> {
   /* When each source that bills a re-read as a run was last given a batch: see the gate in `pull`. */
   const lastPaidBatch = new Map<string, number>();
@@ -623,7 +639,7 @@ function trackWork(repos: StageRepos, policy: Policy, tracking: TrackingDeps): S
         policy,
       );
 
-      return items.map((item, index) => {
+      const inputs = items.map((item, index): TrackInput => {
         const observations = series.get(item.itemId) ?? [];
         const previous = lastTrack.get(item.itemId);
         const admitted = lastAdmit.get(item.itemId);
@@ -656,14 +672,34 @@ function trackWork(repos: StageRepos, policy: Policy, tracking: TrackingDeps): S
              it would mean an item could leave the holdout, and a hole in the unbiased
              record is the one thing that cannot be repaired later. */
           isHeldBack: admitted?.exploreArm === 'holdout',
-          /* Spent in queue order — see TRACK_READ_BUDGET. Never below zero: a negative
-             budget is not more exhausted than an empty one. */
-          readsAvailable: Math.max(TRACK_READ_BUDGET - index, 0),
+          /* Set below, once it is known which posts ahead of this one are read. */
+          readsAvailable: TRACK_READ_BUDGET,
           costUsd: 0,
           velocityRank: ranks[index] ?? null,
           /* From the facts read above for the gate: on For You's frame or scroll now. */
           onForYou: facts.onForYou.has(item.itemId),
         };
+      });
+      /* ★ THE PASS'S READS ARE SPENT BY THE POSTS THAT ARE READ, in queue order (2026-11-24). Every
+         post in the queue used to take one of TRACK_READ_BUDGET whether it was due or not: on 23 Nov
+         at 21:23 a pass read 29 posts and held 316 "T2_budget_shed", behind 185 that were not due, and
+         @bestdevicook's 4chan Zoo post (judged a yes, $JIMMY tied to it, later ~12x) kept its one
+         reading of 0 views for hours and never reached For You. Each post now sees the budget less
+         the reads the posts ahead of it take, asked of core's own TRACK verdict, so a post that is
+         not due costs nothing. The money is unchanged: the paced re-read day (`rereadsThatFit`)
+         still caps what is sent. Never below zero: a negative budget is not more exhausted than an
+         empty one. */
+      /* Asked at a clock read NOW, not the pull's start: on a slow database a reading can land while
+         the pull runs, and core refuses a decision about data newer than its own clock (it threw the
+         loop into backoff on 24 Nov at 14:31). A post core still refuses is counted as read, so the
+         budget errs toward fewer reads, never more, and the pass goes on. */
+      const askedAt = ctx.now() as Millis;
+      return withPassReads(inputs, TRACK_READ_BUDGET, (at) => {
+        try {
+          return track(at, policy, { now: askedAt, policyHash: '', seed: `track:${String(at.item.itemId)}` }).verdict === 'pass';
+        } catch {
+          return true;
+        }
       });
     },
 

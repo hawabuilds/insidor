@@ -121,7 +121,16 @@ export interface ReadConfig {
    * (badge.ts). Null: that route is a 404. Only an https address is taken.
    */
   readonly pictureBase: string | null;
+  /**
+   * OVERNIGHT_KEY: the key the owner's briefing assistant reads GET /overnight with (overnight.ts).
+   * Null: that route is a 404. Refused at boot when shorter than OVERNIGHT_KEY_MIN characters — a
+   * short key on a public URL is a guessable one. Never logged, never returned in a reply.
+   */
+  readonly overnightKey: string | null;
 }
+
+/** The shortest briefing key accepted. */
+const OVERNIGHT_KEY_MIN = 24;
 
 export class ConfigError extends Error {
   constructor(problems: readonly string[]) {
@@ -214,6 +223,11 @@ export function loadReadConfig(env: Env): ReadConfig {
     problems.push('READ_ALLOWED_ORIGINS was set but listed no origin. Unset it to accept the dev origin, or name one.');
   }
 
+  const overnightKey = trimmed(env, 'OVERNIGHT_KEY');
+  if (overnightKey !== null && overnightKey.length < OVERNIGHT_KEY_MIN) {
+    problems.push(`OVERNIGHT_KEY must be at least ${OVERNIGHT_KEY_MIN} characters. Unset it to turn the briefing feed off.`);
+  }
+
   if (problems.length > 0) throw new ConfigError(problems);
 
   /* Non-null by construction: `problems` is non-empty whenever databaseUrl is null,
@@ -232,6 +246,7 @@ export function loadReadConfig(env: Env): ReadConfig {
     parseUrl: heliusKey === null ? null : `https://api.helius.xyz/v0/transactions?api-key=${heliusKey}`,
     fomoApiKey: trimmed(env, 'FOMOAPI_KEY'),
     auroraIntentsKey: trimmed(env, 'AURORA_INTENTS_KEY'),
+    overnightKey,
     pictureBase: ((u) => (u !== null && /^https:\/\/[^/]+/.test(u) ? u.replace(/\/+$/, '') : null))(trimmed(env, 'PICTURE_BASE')),
   };
 }
