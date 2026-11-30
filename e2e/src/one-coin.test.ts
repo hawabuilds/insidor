@@ -195,8 +195,8 @@ test('★ the pick before the card (v275, $Joe): an older post off the frame is 
   /* x:1002 on For You 25 minutes ago, scrolled off the frame (no rising_row); its card still says "See 2 coins". */
   await ndb.query(`insert into public.feed_post (feed_id, item_id, first_shown_at, last_shown_at, payload, payload_at) values ('fyp', 'x:1002', $1, $2, $3, $2)`, [iso(NOW - 25 * MIN), iso(NOW), JSON.stringify({ authorLabel: '@catposter', excerpt: 'Pancake the cat again', coins: { kind: 'unsure', claimCount: 2 } })]);
   await reading(UNREL, NOW - MIN, 20_000);
-  const ports = { policy: SHADOW_POLICY.notify, now: () => NOW, onPick: true };
-  assert.equal(SHADOW_POLICY.notify.launch.pickBeforeCard, true);
+  /* Off in the policy since v276; switched on here to keep the read itself tested. */
+  const ports = { policy: { ...SHADOW_POLICY.notify, launch: { ...SHADOW_POLICY.notify.launch, pickBeforeCard: true } }, now: () => NOW, onPick: true };
   assert.equal(await checkLaunches(ndb, ports), 0, 'no pick yet: nothing');
   /* The runner picks $WAF, launched 18 minutes ago, after the post was on For You. */
   await db.query(`insert into internal.post_coin_pick (item_id, address, outcome, decided_at, evidence, updated_at) values ('x:1002', $1, 'picked', $2, '{}', $2)`, [UNREL, iso(NOW)]);

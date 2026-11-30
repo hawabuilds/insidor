@@ -87,6 +87,11 @@
  * pushed when the coin is picked, not when a full frame next rewrites its card. Every rule above holds unchanged; the
  * card catching up later finds the post spent. Where the owner's call would keep the pick off the card, it waits for it.
  *
+ * ★ A VERY YOUNG COIN WAITS (policy.v277, young-hold.ts). A push due while its coin is under twenty minutes old is
+ * held five minutes and sent only if the coin still holds half its price and 60% of its high since; else dropped
+ * after half an hour. Its keys stay unspent while it waits, so each pass finds it due again; the screens below judge
+ * it again at the moment it finally goes.
+ *
  * ★ THREE SCREENS AT SEND TIME (policy.v263, push-screens.ts): a team-bundled launch whose creator sold at once,
  * a coin bought by recycled wallets in tiny amounts, or one our own trades put under half the card's cap is spent
  * unpushed; every push says the cap of our own trades when it is fresh, and the $8k floor reads that number. Read
@@ -125,6 +130,7 @@ import { lineCoin } from './post-watch.ts';
 import { startedTitle, startRows } from './starting-post.ts';
 import { isRunning, lastHours } from './saved-post.ts';
 import { NO_FACTS, screenFacts, screenPush } from './push-screens.ts';
+import { capMinutes, holdDecision, holdKey, holdOf, type CapMinute } from './young-hold.ts';
 
 export const LAUNCH_STREAM = 'launch';
 const SEEDED = '#seeded';
@@ -308,6 +314,11 @@ export function launchEvents(
  */
 export function heldKeys(d: Picked, capUsd: number | null, minCapUsd: number): readonly string[] | null {
   if (capUsd !== null && capUsd >= minCapUsd) return null;
+  return eventKeys(d);
+}
+
+/** Every key a push of `d` spends: left unspent while it is held, so a later pass finds it due again. */
+export function eventKeys(d: Picked): readonly string[] {
   return [
     `c:${d.address}`,
     d.key,
@@ -643,7 +654,7 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
   const hours = late.length === 0 ? new Map() : await lastHours(db, [...new Set(late.map((p) => p.address))], nowMs, DEFAULT_POLICY.market.readingFreshnessMs);
   const mark = (p: Picked): Picked => (late.includes(p) ? { ...p, runningNow: isRunning(hours.get(p.address), ports.policy.savedPost) } : p);
   const events = launchEvents(withLaunch.map(mark), narratives.map(mark), seen, nowMs, L, runners);
-  const keys = events.keys;
+  const keys = [...events.keys];
   /* ★ A launchpad coin only (coin-gate.ts). Rule 2 already keeps the timing; the coin is spent either way. */
   const gate = await coinGateFacts(db, events.due);
   const due = events.due.filter((d) => onLaunchpad(gate.get(`${d.itemId}|${d.address}`)));
@@ -660,6 +671,10 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
     const rivalFacts = await coinFacts(db, ports.quotes, [...new Set([...rivals.values()].flat())]);
     /* ★ The three screens (push-screens.ts), read once for the pass's coins. */
     const screened = await screenFacts(db, due.map((d) => d.address), nowMs, L.screens, ports.log);
+    /* ★ A very young coin waits a few minutes and goes only if it held up (young-hold.ts): its holds, and its trade minutes since. */
+    const holds = new Map(due.map((d) => [d.address, holdOf(seen, d.address)] as const));
+    const heldSince = [...holds.values()].flatMap((h) => (h === null ? [] : [h.atMs]));
+    const sinceHold = heldSince.length === 0 ? new Map<string, CapMinute[]>() : await capMinutes(db, due.filter((d) => holds.get(d.address) !== null).map((d) => d.address), Math.min(...heldSince) - 120_000, ports.log);
     for (const d of due) {
       const c = caps.get(d.address);
       const card = d.capUsd ?? c?.mcUsd ?? null;
@@ -673,6 +688,24 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
       const hold = heldKeys(d, capUsd, L.minPushCapUsd);
       if (hold !== null) {
         for (const k of hold) held.add(k);
+        continue;
+      }
+      const noted = holds.get(d.address) ?? null;
+      const minutes: readonly CapMinute[] = noted === null
+        ? (screened.get(d.address)?.minutes ?? []).flatMap((m) => (m.capSol == null || m.capSol <= 0 ? [] : [{ t: m.t, capSol: m.capSol }]))
+        : sinceHold.get(d.address) ?? [];
+      const young = holdDecision(L.youngHold, d.launchedMs, noted, minutes, nowMs);
+      if (young.kind === 'start' || young.kind === 'wait') {
+        for (const k of eventKeys(d)) held.add(k);
+        if (young.kind === 'start') {
+          keys.push(holdKey(d.address, young.hold));
+          ports.log?.('launch push held: a young coin waits to show it holds up', { address: d.address, symbol: d.ticker, item: d.itemId, ageMin: d.launchedMs === null ? null : Math.round((nowMs - d.launchedMs) / 60_000), capSol: young.hold.capSol });
+        }
+        continue;
+      }
+      if (young.kind === 'drop') {
+        /* Spent unpushed, as a screen's refusal is: its keys are remembered below. */
+        ports.log?.('launch push dropped: the young coin fell while held', { address: d.address, symbol: d.ticker, item: d.itemId, heldCapSol: noted?.capSol ?? null, capSol: young.capSol, highSol: young.highSol });
         continue;
       }
       const f: Record<string, unknown> = {

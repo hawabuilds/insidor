@@ -207,3 +207,36 @@ test('★ older hours take turns: at most eight are rechecked a frame, the longe
   assert.equal(third.length, 8);
   assert.equal(third.filter((h) => second.includes(h)).length, 0);
 });
+
+test('★ a quick frame asking for a few recent hours does not drop the hours the full frame holds, and an old post adds only its own hours', async () => {
+  forgetHeldLogos();
+  const dir = mkdtempSync(join(tmpdir(), 'logo-hold-'));
+  try {
+    /* Ten days of logos, one every 20 minutes. */
+    const logos: Logo[] = Array.from({ length: 720 }, (_, i) => ({ address: `coin${i}`, at: T0 + i * 20 * MIN, hex: hex(i % 7) }));
+    const { db, logoRows, digestedHours } = fakeDb(logos, new Map([['pic', hex(0)]]));
+    let now = T0 + 10 * 24 * H;
+    const hold = { file: join(dir, 'hours.json'), now: () => now };
+    const old = { itemId: 'old', uri: 'pic', postedAt: (T0 + 2 * H) as Millis };
+    const fresh = { itemId: 'new', uri: 'pic', postedAt: (now - 3 * H) as Millis };
+    /* The full frame: an old running pick beside today's post. Only their own windows are read, not the nine days between. */
+    const full = await new PgImageHashRepo(db, hold).neighbours([old, fresh], H, 2 * H, 3, 50, 'v-keep');
+    assert.ok(digestedHours().length + 0 <= 12, 'one chunk of hours for two windows, never the span between');
+    const afterFull = logoRows();
+    assert.ok(afterFull < 40, `read ${afterFull} logo rows for two three-hour windows`);
+
+    /* A quick frame (its own process) asks for the recent post alone. */
+    forgetHeldLogos();
+    now += MIN;
+    await new PgImageHashRepo(db, hold).neighbours([fresh], H, 2 * H, 3, 50, 'v-keep');
+
+    /* The next full frame (its own process) finds the old post's hours still held: no logo row is read again for them. */
+    forgetHeldLogos();
+    now += MIN;
+    const before = logoRows();
+    assert.deepEqual(await new PgImageHashRepo(db, hold).neighbours([old, fresh], H, 2 * H, 3, 50, 'v-keep'), full);
+    assert.equal(logoRows(), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

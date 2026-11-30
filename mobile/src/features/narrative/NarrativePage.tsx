@@ -189,7 +189,7 @@ function Body({ story, sheet, openCoins, onCreate, onEdit }: { story: Story; she
       <header className={styles['feedHead']}>
         <TopBar storyId={story.id} onEdit={onEdit} />
         <div className={styles['feedTitle']}>
-          <h1>{story.title}</h1>
+          <h1>{story.news ? <span className={styles['news']}>News</span> : null}{story.title}</h1>
           <span className={styles['feedFacts']}>
             <span><b>{posts.toLocaleString('en')}</b> {posts === 1 ? 'post' : 'posts'}</span>
             <span>{total !== null && total.known ? <><b>{compact(total.amount)}</b> views</> : '— views'}</span>

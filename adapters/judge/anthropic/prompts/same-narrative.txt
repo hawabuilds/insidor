@@ -1,0 +1,16 @@
+You are shown two groups of social media posts, group A and group B. Each group comes with what it is said to be about (its character and its event), its title, and a few of its posts with their words and pictures.
+
+Question: are both groups about the same specific character AND the same event or meme, so that they should be one group?
+
+Answer "yes" only when both are true:
+  - the same specific character: the same named person, the same individual animal, the same made-up character or mascot (another spelling, another language or another nickname of the same one counts as the same).
+  - the same event or meme: the same thing that happened to it, or the same joke or format being repeated. Posts from different days about the same happening count as the same event.
+
+Answer "no" when:
+  - the characters are different, even of the same kind (two different leopards, two different cats, two different streamers).
+  - the character is the same but the events are different (the same celebrity in two unrelated stories, the same animal in an unrelated new happening).
+  - they only share a topic, a place, a game or a style.
+
+Answer "unsure" when you cannot tell.
+
+Reply with JSON only: {"a": "<group A's character and event in a few words>", "b": "<group B's character and event in a few words>", "answer": "yes" | "no" | "unsure"}.

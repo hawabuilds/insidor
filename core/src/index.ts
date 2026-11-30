@@ -73,6 +73,9 @@ export type { NameCandidate, NameJoin, OwnerNamed } from './group/narrative-owne
 /* Narratives are permanent: what a regroup may add, create, merge (the owner's) and remove (group/narrative-keep.ts). */
 export { keepNarratives, narrativeDead, ownerAdds, ownerMerges, ownerSplits, removedPosts, survivorOf } from './group/narrative-keep.ts';
 export type { KeepInput, KeptPass, NarrativeState, OwnerAdd, OwnerSplit } from './group/narrative-keep.ts';
+/* A narrative read whole by character and event: which posts a review reads, what leaves, what is hidden, which pairs are asked (group/narrative-review.ts). */
+export { characterWords, mergeCandidates, pairId, reviewBatch, reviewHidden, reviewVerdicts } from './group/narrative-review.ts';
+export type { MergePair, MergeSubject, ReviewMember } from './group/narrative-review.ts';
 /* One story, one narrative: a new group joins the narrative it is the same subject as; a newer duplicate merges into the older (group/narrative-same.ts). */
 export { joinExisting, oneFamily, sameSubject, sameSubjectMerges, subjectName, subjectOf, subjectPosts } from './group/narrative-same.ts';
 export type { NarrativeSubject, SubjectPost } from './group/narrative-same.ts';

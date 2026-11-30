@@ -84,6 +84,15 @@ const HOT_MS = 2 * HOUR_MS;
 const COLD_RECHECK_MS = 15 * 60_000;
 const RECHECK_PER_FRAME = 8;
 const COLD_CHUNK_HOURS = 12;
+/**
+ * ★ HELD WHILE ANY FRAME STILL USES IT (2026-11-30). Until then each process dropped every held hour outside
+ * its own window, and the quick frame (a few recent posts, every minute) shares the hold file with the full
+ * frame (posts back to 19 Oct, running picks loaded whatever their age): each quick frame cut the file to a
+ * day or two, so every full frame read ~85 twelve-hour chunks cold — 17-30 s each on the disk-bound database,
+ * most of a 40-65 minute frame, Trending emptied. Now an hour goes only when no frame has asked for it this
+ * long, so the hours either frame needs stay held for the other.
+ */
+const KEEP_UNUSED_MS = 6 * HOUR_MS;
 interface Logo {
   readonly address: string;
   readonly at: number;
@@ -95,21 +104,23 @@ interface HeldHour {
   readonly logos: readonly Logo[];
   /** When this hour's digest was last compared with the database's (wall clock, ms). */
   readonly checkedAt: number;
+  /** When a frame last asked for this hour (wall clock, ms); absent in an older hold file: `checkedAt`. */
+  readonly usedAt?: number;
 }
-/** The picture search's logos, by hash version then mint hour (UTC): see `#logosBetween`. */
+/** The picture search's logos, by hash version then mint hour (UTC): see `#logosFor`. */
 const HELD_LOGOS = new Map<string, Map<number, HeldHour>>();
 
-/** The held hours as the hold file keeps them: [hour, digest, checkedAt, [address, at, hi, lo][]]. */
+/** The held hours as the hold file keeps them: [hour, digest, checkedAt, [address, at, hi, lo][], usedAt?]. */
 interface HoldFile {
   readonly version: string;
-  readonly hours: readonly (readonly [number, string, number, readonly (readonly [string, number, number, number])[]])[];
+  readonly hours: readonly (readonly [number, string, number, readonly (readonly [string, number, number, number])[], number?])[];
 }
 
 function loadHold(file: string, version: string): Map<number, HeldHour> | null {
   try {
     const f = JSON.parse(readFileSync(file, 'utf8')) as HoldFile;
     if (f.version !== version) return null;
-    return new Map(f.hours.map(([h, digest, checkedAt, logos]) => [h, { digest, checkedAt, logos: logos.map(([address, at, hi, lo]) => ({ address, at, hi, lo })) }] as const));
+    return new Map(f.hours.map(([h, digest, checkedAt, logos, usedAt]) => [h, { digest, checkedAt, usedAt: usedAt ?? checkedAt, logos: logos.map(([address, at, hi, lo]) => ({ address, at, hi, lo })) }] as const));
   } catch {
     /* No file yet, or an unreadable one: the hours are read as on a first frame. */
     return null;
@@ -117,7 +128,7 @@ function loadHold(file: string, version: string): Map<number, HeldHour> | null {
 }
 
 function saveHold(file: string, version: string, held: ReadonlyMap<number, HeldHour>): void {
-  const body: HoldFile = { version, hours: [...held].map(([h, x]) => [h, x.digest, x.checkedAt, x.logos.map((l) => [l.address, l.at, l.hi, l.lo] as const)] as const) };
+  const body: HoldFile = { version, hours: [...held].map(([h, x]) => [h, x.digest, x.checkedAt, x.logos.map((l) => [l.address, l.at, l.hi, l.lo] as const), x.usedAt ?? x.checkedAt] as const) };
   /* Written aside and renamed, so a frame starting meanwhile reads the old file or the new one, never half. */
   const tmp = `${file}.${process.pid}.tmp`;
   try {
@@ -280,9 +291,16 @@ export class PgImageHashRepo {
         return hex === undefined ? [] : [{ ...p, ...halves(hex) }];
       });
       if (asked.length === 0) return [];
-      const from = Math.min(...asked.map((p) => p.postedAt)) - allowanceMs;
-      const to = Math.max(...asked.map((p) => p.postedAt)) + windowMs;
-      const logos = (await this.#logosBetween(from, to, version)).filter((l) => l.at >= from && l.at <= to);
+      /* ★ Only the hours some post's own window covers, never one span from the oldest post to the newest
+         (2026-11-30): a running pick from 19 Oct beside today's posts made that span ~1,000 hours a frame. Each
+         post is still compared only with the logos of its own window (below), so the matches are the same. */
+      const nowHour = Math.floor((this.#hold.now ?? Date.now)() / HOUR_MS);
+      const need = new Set<number>();
+      for (const p of asked) {
+        const last = Math.min(nowHour, Math.floor((p.postedAt + windowMs) / HOUR_MS));
+        for (let h = Math.floor((p.postedAt - allowanceMs) / HOUR_MS); h <= last; h += 1) need.add(h);
+      }
+      const logos = await this.#logosFor([...need], version);
       const out: PictureNeighbour[] = [];
       for (const p of asked) {
         const lo = p.postedAt - allowanceMs;
@@ -304,7 +322,7 @@ export class PgImageHashRepo {
   }
 
   /**
-   * Every coin logo minted in the whole UTC hours covering [fromMs, toMs], sorted by mint time.
+   * Every coin logo minted in these whole UTC hours, sorted by mint time.
    *
    * ★ HELD BY THE HOUR, RE-READ ONLY WHERE AN HOUR CHANGED. The picture search asks for three days
    * of logos each frame: ~450,000 rows a read, about 20 GB a day on 29 Oct 2026 and the largest
@@ -313,8 +331,8 @@ export class PgImageHashRepo {
    * hash in it); an hour whose digest is the one held is served from what is held, and only the
    * hours that differ (new launches, a logo hashed or re-read since) are read whole. Which hours
    * are digested in a frame: HOT_MS and COLD_RECHECK_MS. Held per process across repos (post-match
-   * makes a repo per frame) and, with `hold.file`, across processes; by hash version; hours outside
-   * the asked window are dropped.
+   * makes a repo per frame) and, with `hold.file`, across processes; by hash version; an hour no frame has asked
+   * for in KEEP_UNUSED_MS is dropped.
    *
    * What breaks if changed carelessly: a digest that leaves out a field the search uses (address,
    * mint time, bits) serves a stale logo for as long as the hour is held. And the ranges: both
@@ -322,21 +340,24 @@ export class PgImageHashRepo {
    * first stale hour to the last, as before 2026-10-30, read the whole window whenever an old hour
    * and the newest changed together.
    */
-  async #logosBetween(fromMs: number, toMs: number, version: string): Promise<readonly Logo[]> {
+  async #logosFor(hours: readonly number[], version: string): Promise<readonly Logo[]> {
     const now = (this.#hold.now ?? Date.now)();
-    const firstHour = Math.floor(fromMs / HOUR_MS);
-    const lastHour = Math.floor(toMs / HOUR_MS);
+    const wanted = [...new Set(hours)].sort((a, b) => a - b);
     let held = HELD_LOGOS.get(version);
     if (held === undefined) {
       held = (this.#hold.file === null ? null : loadHold(this.#hold.file, version)) ?? new Map<number, HeldHour>();
       HELD_LOGOS.set(version, held);
     }
-    for (const h of [...held.keys()]) if (h < firstHour || h > lastHour) held.delete(h);
+    const wantedSet = new Set(wanted);
+    for (const [h, x] of [...held]) {
+      if (wantedSet.has(h)) held.set(h, { ...x, usedAt: now });
+      else if ((x.usedAt ?? x.checkedAt) < now - KEEP_UNUSED_MS) held.delete(h);
+    }
 
     const unheld: number[] = [];
     const asked: number[] = [];
     const due: { readonly h: number; readonly at: number }[] = [];
-    for (let h = firstHour; h <= lastHour; h += 1) {
+    for (const h of wanted) {
       const x = held.get(h);
       const hot = (h + 1) * HOUR_MS > now - HOT_MS;
       if (x === undefined) unheld.push(h);
@@ -373,7 +394,7 @@ export class PgImageHashRepo {
         x.digest = row.d;
         x.logos.push({ address: row.address, at, ...halves(fromBits(row.bits)) });
       }
-      for (const [h, x] of fresh) held.set(h, { digest: x.digest, logos: x.logos, checkedAt: now });
+      for (const [h, x] of fresh) held.set(h, { digest: x.digest, logos: x.logos, checkedAt: now, usedAt: now });
       if (this.#hold.file !== null) saveHold(this.#hold.file, version, held);
     }
 
@@ -414,11 +435,11 @@ export class PgImageHashRepo {
         }
       }
       /* Held under the digest read first: a change between the two reads differs next time and is read again. */
-      for (const [h, list] of fresh) held.set(h, { digest: digest.get(h) ?? '', logos: list, checkedAt: now });
+      for (const [h, list] of fresh) held.set(h, { digest: digest.get(h) ?? '', logos: list, checkedAt: now, usedAt: now });
       if (this.#hold.file !== null) saveHold(this.#hold.file, version, held);
     }
-    return [...held.values()]
-      .flatMap((x) => x.logos)
+    return wanted
+      .flatMap((h) => held.get(h)?.logos ?? [])
       .sort((a, b) => a.at - b.at || (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
   }
 }

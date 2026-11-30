@@ -74,7 +74,7 @@ import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
 import { barWindowMs, coinCallFor, foldNarrativeCalls, totalReachSeries, linkReach, standsOnViralPost, withReproductions, gainedSeries, hiddenByOwner, isShillText, narrativeCoin,
   pickFitsNarrative, narrativeDead, narrativeReach, narrativeShown, narrativeSpeeds, reachGained, narrativeStanding, survivorOf, type NarrativeCoin, type NarrativeMemberCoin } from '@insidor/core';
-import { PgCoinPostCheckRepo, PgNarrativeRepo, type Db, type NarrativePostRow, type StoredNarrative } from '@insidor/store';
+import { PgCoinPostCheckRepo, PgNarrativeRepo, PgNarrativeReviewRepo, type Db, type NarrativePostRow, type StoredNarrative } from '@insidor/store';
 
 import { loadCoinFactsByAddress, loadReach, nextTick, pictureOf, previousBoardStoryIds, sourceLabel, writeBoard, writeStories } from './db.ts';
 import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.ts';
@@ -139,8 +139,16 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
   if (!(await repo.migrated())) return { shown: [], pages: [], dropped: [], standing: new Map(), single: new Set() };
   const callRows = await repo.calls();
   const calls = foldNarrativeCalls(callRows);
+  /* ★ THE REVIEW'S HIDDEN NARRATIVES (policy.v278, 0203): news, or too few posts left once the posts about
+     something else and For You's junk went. Off the tab like the owner's "Not a narrative", once listed or
+     not — the owner, 2026-11-30, of the tab: "I want the current narrative feed to be fixed completely". */
+  const reviews = new PgNarrativeReviewRepo(db);
+  /* Asked first, never caught: inside the frame's transaction a failed read would abort the frame (as 0093's). */
+  const reviewOn = policy.narrative.review.on && (await reviews.migrated());
+  const reviewHidden = reviewOn ? await reviews.hiddenIds() : new Set<string>();
+  const reviewPages = reviewOn ? await reviews.hiddenWithPages() : [];
   /* Room for the hidden ones among the newest, so the board still fills to its limit. */
-  const newestFirst = await repo.newest(BOARD_LIMIT + calls.hidden.length);
+  const newestFirst = await repo.newest(BOARD_LIMIT + calls.hidden.length + Math.min(reviewHidden.size, BOARD_LIMIT));
   /* ★ A LIVE MEME WAR STAYS ON THE BOARD (the owner, 2026-10-25: "i cant see the multiple countries
      under twitter world war"): the newest 200 by their last post drop a war that went quiet for a
      day while its countries still count it live for `fight.activeMs`, and the tab's World War card
@@ -152,7 +160,7 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
   const onBoard = new Set(newest.map((n) => n.id));
   const due = (await repo.pagesDue(policy.narrative.dead.pagesPerFrame, [...onBoard, ...skip])).filter((n) => !onBoard.has(n.id));
   /* ★ Every narrative an owner's hide could reach, wherever it is, so its page goes the frame he says so. */
-  const hideIds = [...new Set([...calls.hidden.map((h) => h.narrativeId), ...(await repo.ofPosts([...new Set(calls.hidden.flatMap((h) => [...h.members]))])).values()])];
+  const hideIds = [...new Set([...calls.hidden.map((h) => h.narrativeId), ...(await repo.ofPosts([...new Set(calls.hidden.flatMap((h) => [...h.members]))])).values(), ...reviewPages])];
   const seen = new Set([...onBoard, ...due.map((n) => n.id)]);
   const hideCheck = (await repo.byIds(hideIds.filter((id) => !seen.has(id)))).filter((n) => !seen.has(n.id));
   const all: StoredNarrative[] = [...newest, ...due, ...hideCheck];
@@ -181,6 +189,10 @@ export async function shownNarratives(db: Db, policy: Policy, answers: AnswerPol
   const dropped: string[] = [];
   const held = (n: StoredNarrative): ShownNarrative | null => {
     if (!n.shown) return null;
+    if (reviewHidden.has(n.id)) {
+      dropped.push(n.id);
+      return null;
+    }
     /* A post the owner removed from beside these posts is off the list at once, before the regroup. */
     const removed = (m: string) => [...(calls.removed.get(m) ?? [])].some((x) => x !== m && n.members.includes(x));
     /* ★ A post the owner added ("Add a post", 0130) is listed whatever its kind or the shill rule say; only his own "Not a meme" takes it off. */
@@ -408,6 +420,10 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
   const live = policy.oneCoin.mode === 'live';
   const narrativePicks = live ? await loadNarrativePicks(db, shown.map((n) => n.id)) : new Map<string, string | null>();
   const coinOf = new Map<string, NarrativeCoin>();
+  /* ★ The narratives the review read as plain news (policy.v280): listed, and their pages say so. Asked first,
+     never caught: inside the frame's transaction a failed read would abort the frame. */
+  const reviewRepo = new PgNarrativeReviewRepo(db);
+  const newsIds = policy.narrative.review.on && (await reviewRepo.migrated()) ? await reviewRepo.newsIds() : new Set<string>();
   /* The narratives whose coin is the runner's pick, held to core `pickFitsNarrative` once the coins' names are read. */
   const fromPick = new Set<string>();
   for (const n of shown) {
@@ -561,6 +577,8 @@ export async function projectNarrativeFrame(db: Db, viewId: string, options: Pro
       /* ★ An online meme war between countries (Policy.narrative.fight): said while a listed post went up
          in the last `activeMs`, so the app's umbrella holds only fights still being posted. */
       ...(countries === null ? {} : { countries }),
+      /* ★ Plain news, as the review read it (policy.v280, the owner: "label them as news instead of hiding"). */
+      ...(newsIds.has(n.id) ? { news: true } : {}),
       /* ★ The top coin when none is settled (fitting, or several proven equally): shown as "Top coin,
          not checked", never as the narrative's coin. The coins most posts list come first. */
       ...(coin.kind === 'fitting' || (coin.kind === 'proven' && coin.addresses.length > 1) ? topCoinOf(coin.addresses, coinFacts, options) : {}),

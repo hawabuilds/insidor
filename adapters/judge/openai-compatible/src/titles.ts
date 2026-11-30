@@ -49,7 +49,7 @@ const MARGIN = 2;
 const SYSTEM = [
   'You name stories that are spreading on social media.',
   'You are given several posts about one story and the names people gave its subject.',
-  'Write a short, clear title for the story: two to six plain words naming who or what it is about and what happened.',
+  'Write a short, snappy title for the story: 2 to 4 words and at most 28 characters, like a meme\'s name people would say out loud: the character\'s name (or the thing) plus the hook, for example "Pan Baobao Quits Dieting", "Paw-at-You Snow Leopard", "Drake as Captain X". Never filler such as "Goes Viral", "Spreads Online", "Meme", "Trend", "Story" or "Becomes Viral Sensation".',
   'No hashtags, no emoji, no quotation marks, no $tickers, no coin talk, no clickbait. Title case.',
   'Then say whether the posts are an online meme war: ordinary users from two or more different countries or nationalities trading memes, jokes and insults with each other on social media, for example Chinese and Turkish users roasting each other over a cartoon.',
   'A real war, battle, attack, riot, protest, election, government, law, diplomatic or trade dispute, or a sports match or rivalry is NOT an online meme war, nor is news about any of these, even when two countries are named.',

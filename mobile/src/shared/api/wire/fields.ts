@@ -87,6 +87,8 @@ export const STORY_FIELDS = [
   'lastPostAt',
   /* An online meme war between countries: which countries (services/project narrative-frame.ts). */
   'countries',
+  /* The narrative read as plain news (policy.v280): the card says "News". */
+  'news',
   /* The tab's Trending and Most viewed Today and Week (services/project narrative-frame.ts). */
   'viewsPerMinute',
   'viewsGainedDay',

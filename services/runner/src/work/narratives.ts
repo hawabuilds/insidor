@@ -153,6 +153,8 @@ import { originTracer } from './narrative-origin.ts';
 
 /** The source whose posts are held to the short-video bars (as services/project rising.ts). */
 const SHORT_VIDEO_SOURCE = 'tiktok';
+/** The title model the narrative review writes (adapter `openNarrativeReview`'s id): the titler leaves those titles alone. */
+const REVIEW_TITLE_PREFIX = 'narrative-review:';
 /** Readings a little older than the growth window, so its earliest reading is in hand. */
 const READINGS_SLACK_MS = 600_000;
 
@@ -176,6 +178,13 @@ export interface NarrativeDeps {
     ask(postUri: string, entryUri: string): Promise<SameSubjectAnswer | null>;
     inherit(joins: readonly CharacterJoined[], nowMs: number): Promise<number>;
   };
+  /**
+   * ★ THE REVIEW'S OUTS (policy.v278, store narrative-review.ts `outsOf`): for each post, the narratives the
+   * review took it out of, and `*` when one of For You's junk rules did (out of every narrative). Such a post
+   * is never written into those narratives again, by any step; a `*` post is not grouped at all. Absent, or a
+   * failed read: nothing is kept out but the owner's removals, as before v278.
+   */
+  readonly outs?: (itemIds: readonly string[]) => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
   /** Writes a pass inside one transaction; false before 0093. */
   readonly save: (pass: NarrativePass) => Promise<boolean>;
   /** The applied learned block's own yes/no cutoff (0086) and the model it was chosen on (0094); nulls: none, not recorded. */
@@ -246,7 +255,7 @@ export interface NarrativeResult {
   readonly usd: number;
   readonly ms: number;
   /** Why the posts not grouped were left out, counted. */
-  readonly left: Readonly<Record<NarrativeStanding | 'no_vector' | 'over_cap', number>>;
+  readonly left: Readonly<Record<NarrativeStanding | 'no_vector' | 'over_cap' | 'junk', number>>;
 }
 
 /** The posts one pass groups, what it grouped them into, and the facts the titles need. */
@@ -916,7 +925,21 @@ export function narrativeGrouper(deps: NarrativeDeps) {
     const count = (why: string) => (left[why] = (left[why] ?? 0) + 1);
     const good: NarrativePostRow[] = [];
     const standingOf = postStanding(held, p);
+    const readOuts = async (ids: readonly string[]): Promise<ReadonlyMap<string, ReadonlySet<string>>> => {
+      if (deps.outs === undefined || ids.length === 0) return new Map();
+      try {
+        return await deps.outs(ids);
+      } catch (e) {
+        deps.log.warn('the review\'s outs unread this pass; only the owner\'s removals are kept out', { err: errorText(e) });
+        return new Map();
+      }
+    };
+    const outsNow = await readOuts(rows.map((r) => r.itemId));
     for (const r of rows) {
+      if (outsNow.get(r.itemId)?.has('*') === true) {
+        count('junk');
+        continue;
+      }
       const standing = standingOf(r);
       if (standing === 'good') good.push(r);
       else count(standing);
@@ -952,7 +975,8 @@ export function narrativeGrouper(deps: NarrativeDeps) {
        on, and never added back to the one they left (only his removals are deleted, below). */
     const splits = ownerSplits(callRows, states);
     for (const sp of splits.pending) for (const m of sp.members) if (pinned.get(m) === sp.from) pinned.set(m, sp.into);
-    const removedFrom = outOfEither(ownerRemoved, splits.movedFrom);
+    const reviewOut = new Map([...outsNow].map(([k, v]) => [k, new Set([...v].filter((x) => x !== '*'))] as const));
+    const removedFrom = outOfEither(outOfEither(ownerRemoved, splits.movedFrom), reviewOut);
     /* ★ The owner's adds: each post he added belongs to where his narrative leads now; only the ones
        not there yet are written (a post still queued for reading waits, the write skips it), and a
        window post among them is pinned there, so this pass's regroup groups it as that narrative's. */
@@ -1117,8 +1141,30 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       nowMs,
     });
     const allPosts = new Map([...byId, ...war.rows]);
+    /* ★ ONE GATE BEFORE THE WRITE (policy.v278): whatever step placed it — the regroup, the archive, the early
+       posts, the starting posts, a meme war — a post the review took out of a narrative is not written back
+       into it, and a junk post into none. The owner's own adds are his and are never held here. */
+    const placedIds = [...new Set([...withEarly.flatMap((x) => [...(x.added ?? x.members), ...(x.early ?? [])]), ...war.moved.map((mv) => mv.itemId)])];
+    const outsLate = await readOuts(placedIds.filter((id) => !outsNow.has(id)));
+    const isOut = (itemId: string, narrativeId: string): boolean => {
+      const o = outsNow.get(itemId) ?? outsLate.get(itemId);
+      return o !== undefined && (o.has('*') || o.has(narrativeId));
+    };
+    let heldBack = 0;
+    const gated = withEarly.map((x) => {
+      const added = (x.added ?? x.members).filter((m) => !isOut(m, x.id));
+      const early = (x.early ?? []).filter((m) => !isOut(m, x.id));
+      const dropped = (x.added ?? x.members).length - added.length + (x.early ?? []).length - early.length;
+      if (dropped === 0) return x;
+      heldBack += dropped;
+      const gone = new Set([...(x.added ?? x.members), ...(x.early ?? [])].filter((m) => isOut(m, x.id)));
+      return { ...x, members: x.members.filter((m) => !gone.has(m)), added, early };
+    });
+    const movedOk = war.moved.filter((mv) => !isOut(mv.itemId, mv.into));
+    heldBack += war.moved.length - movedOk.length;
+    if (heldBack > 0) deps.log.info('posts the review took out were not put back', { posts: heldBack });
     return {
-      pass: { narratives: withEarly, retired: [...merges.map((m) => ({ id: m.from, into: m.into, by: 'owner' as const })), ...same.merges.map((m) => ({ id: m.from, into: m.into, by: 'same_subject' as const })), ...origin.plan.merges.map((m) => ({ id: m.from, into: m.into, by: 'same_story' as const })), ...war.folds.map((m) => ({ id: m.from, into: m.into, by: 'meme_war' as const }))], removed, split: splits.pending, added, moved: war.moved, fights: war.fights },
+      pass: { narratives: gated, retired: [...merges.map((m) => ({ id: m.from, into: m.into, by: 'owner' as const })), ...same.merges.map((m) => ({ id: m.from, into: m.into, by: 'same_subject' as const })), ...origin.plan.merges.map((m) => ({ id: m.from, into: m.into, by: 'same_story' as const })), ...war.folds.map((m) => ({ id: m.from, into: m.into, by: 'meme_war' as const }))], removed, split: splits.pending, added, moved: movedOk, fights: war.fights },
       posts: allPosts,
       reach: readings.latest,
       stored: storedOf,
@@ -1173,6 +1219,8 @@ export function narrativeGrouper(deps: NarrativeDeps) {
         const s = stored.get(x.id);
         /* ★ A title the owner typed is never asked for again (0130; the store's write refuses it too). */
         if (s?.titleModel === OWNER_TITLE_MODEL) return false;
+        /* ★ Nor one the narrative review titled by its character and event (policy.v278): the review retitles it as it reads new posts. */
+        if (s?.titleModel?.startsWith(REVIEW_TITLE_PREFIX) === true) return false;
         return s === undefined || s.title === null || s.titlePosts === null || x.members.length >= s.titlePosts * (1 + t.retitleGrowth);
       })
       .sort((a, b) => b.members.length - a.members.length || a.id.localeCompare(b.id))

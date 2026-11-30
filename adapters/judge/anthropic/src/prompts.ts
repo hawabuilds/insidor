@@ -126,6 +126,25 @@ export const SAME_CHARACTER_PROMPT = Object.freeze({
 });
 
 /**
+ * The narrative review (Policy.narrative.review, policy.v278): a narrative's posts read together, its
+ * character and event named, the posts about something else listed, a title written and the group called
+ * a meme or news. And its pair question: two narratives, the same character AND the same event? Apart from
+ * the same-character words above: those count only made-up characters and never a real person, and a
+ * narrative about a real person's story must still be read as one. Each has its own hash, carried on every
+ * stored verdict (internal.narrative_post_review, internal.narrative_merge_check).
+ */
+const narrativeReviewText = readFileSync(join(PROMPT_DIR, 'narrative-review.txt'), 'utf8');
+export const NARRATIVE_REVIEW_PROMPT = Object.freeze({
+  text: narrativeReviewText,
+  sha: createHash('sha256').update(narrativeReviewText).digest('hex').slice(0, 8),
+});
+const sameNarrativeText = readFileSync(join(PROMPT_DIR, 'same-narrative.txt'), 'utf8');
+export const SAME_NARRATIVE_PROMPT = Object.freeze({
+  text: sameNarrativeText,
+  sha: createHash('sha256').update(sameNarrativeText).digest('hex').slice(0, 8),
+});
+
+/**
  * Whether a coin tied to a post by its name alone is about that post: the coin's words and picture
  * beside the post's (the open model's `openCoinPostCheck`, store 0151). A TEMPLATE, apart from the
  * picture-only question above on purpose: shown only two pictures, the model turned down every

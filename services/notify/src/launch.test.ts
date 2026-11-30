@@ -201,7 +201,7 @@ test('★ no push without a real cap: missing or under the floor is held, its ke
 });
 
 test('★ the pick before the card (v275, $Joe): pushed when picked, by the same rules; the card catching up is nothing', () => {
-  assert.equal(DEFAULT_POLICY.notify.launch.pickBeforeCard, true);
+  assert.equal(DEFAULT_POLICY.notify.launch.pickBeforeCard, false, 'off since v276: the pure step stays tested for a safer version');
   /* $Joe: the post on For You since 27 Nov, the coin launched 12:41 on 29 Nov and picked 12:50; the card showed it at 13:16. */
   const row = { itemId: 'x:joe', onForYouMs: ON_FYP, address: 'JOE', symbol: 'Joe', launchedMs: ON_FYP + 30 * MIN, excerpt: 'words', author: '@a', image: 'https://x/p.jpg' };
   const early = pickBeforeCard([row, { ...row, address: 'OTHER' }]);

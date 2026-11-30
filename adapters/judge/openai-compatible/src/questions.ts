@@ -46,10 +46,11 @@ import type { CoinPostCheckPort, CoinPostSides, SameSubjectAnswer } from '@insid
 import type { NameOutcome, NamePort, NameSubject } from '@insidor/contracts/ports/names.ts';
 import type { TranslateOutcome, TranslatePort, TranslateSubject } from '@insidor/contracts/ports/translate.ts';
 import type { MediaRef } from '@insidor/contracts/vocabulary.ts';
+import type { NarrativeReviewAnswer, NarrativeReviewPort, NarrativeSide, ReviewPost, SameNarrativeAnswer } from '@insidor/contracts/ports/narrative-review.ts';
 import type { Frame } from '@insidor/judge-anthropic';
 import { SAME_SUBJECT_SCHEMA, decodeSameSubject } from '@insidor/judge-anthropic/client.ts';
 import { NAME_INSTRUCTIONS, NAME_PROMPT_SHA, NAME_SYSTEM, decodeNames, namePosts, nameRequestBody } from '@insidor/judge-anthropic/name-guess.ts';
-import { COIN_POST_PROMPT, SAME_CHARACTER_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
+import { COIN_POST_PROMPT, NARRATIVE_REVIEW_PROMPT, SAME_CHARACTER_PROMPT, SAME_NARRATIVE_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
 import { TRANSLATE_PROMPT_SHA, decodeTranslations, outcomeOf, translateRequestBody } from '@insidor/judge-anthropic/translate.ts';
 import { mergeSpend, metered, type PriceBook } from '@insidor/meter';
 import { BudgetRefused, VendorUnavailable } from '@insidor/vendor-kit';
@@ -67,6 +68,9 @@ export const OPEN_PAIR_ENDPOINT = 'same-subject';
 /** The same-character question's ledger endpoint (Policy.narrative.archive.character): its own line, apart from the borderline-pair question's. */
 export const OPEN_CHARACTER_ENDPOINT = 'same-character';
 export const OPEN_COIN_POST_ENDPOINT = 'coin-post-check';
+/** The narrative review's two ledger endpoints (Policy.narrative.review): their own lines, so the day's caps count only them. */
+export const OPEN_NARRATIVE_REVIEW_ENDPOINT = 'narrative-review';
+export const OPEN_SAME_NARRATIVE_ENDPOINT = 'same-narrative';
 /** As index.ts: an open model may count a picture as more tokens than the policy's figure. */
 const MARGIN = 2;
 
@@ -99,7 +103,7 @@ type Part = Record<string, unknown>;
  * one system message, text parts kept, pictures as data URLs (left out for a text-only model), the
  * output schema as `response_format`, temperature 0, the providers pinned as client.ts pins them.
  */
-export function chatBodyFromMessages(body: Record<string, unknown>, to: { readonly model: string; readonly vision: boolean; readonly providers: readonly string[]; readonly router?: boolean | undefined; readonly schemaName: string }): Record<string, unknown> {
+export function chatBodyFromMessages(body: Record<string, unknown>, to: { readonly model: string; readonly vision: boolean; readonly providers: readonly string[]; readonly router?: boolean | undefined; readonly schemaName: string; readonly detail?: 'low' }): Record<string, unknown> {
   const system = (Array.isArray(body['system']) ? (body['system'] as Part[]) : [])
     .map((b) => (typeof b['text'] === 'string' ? b['text'] : ''))
     .join('\n\n');
@@ -108,8 +112,10 @@ export function chatBodyFromMessages(body: Record<string, unknown>, to: { readon
     content: (Array.isArray(m['content']) ? (m['content'] as Part[]) : []).flatMap((p): Part[] => {
       if (p['type'] === 'text') return [{ type: 'text', text: p['text'] }];
       const src = (p['source'] ?? {}) as Part;
-      if (p['type'] === 'image' && to.vision && src['type'] === 'url') return [{ type: 'image_url', image_url: { url: String(src['url']) } }];
-      if (p['type'] === 'image' && to.vision) return [{ type: 'image_url', image_url: { url: `data:${String(src['media_type'])};base64,${String(src['data'])}` } }];
+      /* ★ `detail` only when asked (the narrative review's many pictures, policy.v278): every other question's body is unchanged. */
+      const detail = to.detail === undefined ? {} : { detail: to.detail };
+      if (p['type'] === 'image' && to.vision && src['type'] === 'url') return [{ type: 'image_url', image_url: { url: String(src['url']), ...detail } }];
+      if (p['type'] === 'image' && to.vision) return [{ type: 'image_url', image_url: { url: `data:${String(src['media_type'])};base64,${String(src['data'])}`, ...detail } }];
       return [];
     }),
   }));
@@ -453,6 +459,143 @@ export function openCoinPostCheck(deps: OpenQuestionDeps): CoinPostCheckPort {
       const call = await ask(deps, OPEN_COIN_POST_ENDPOINT, 'coin-post question', estimateUsd(), at, body);
       if (call.value.reply === null) throw call.value.refused ?? new Error('coin-post: no reply and no error');
       return { value: decodeSameSubject(call.value.reply.reply).answer, spend: call.spend };
+    },
+  };
+}
+
+/* ── the narrative review ─────────────────────────────────────────────── */
+
+/** Low-detail pictures per full picture's tokens (`judge.tokensPerFrame`): about 250 against about 1,000, measured 30 Nov; the estimate stays pessimistic. */
+const LOW_DETAIL_PER_FRAME = 4;
+
+/** The review's answer: character and event first, so the model names them before it judges the posts. */
+export const NARRATIVE_REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    character: { type: 'string' },
+    event: { type: 'string' },
+    title: { type: 'string' },
+    kind: { type: 'string', enum: ['meme', 'news'] },
+    outliers: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['character', 'event', 'title', 'kind', 'outliers'],
+  additionalProperties: false,
+} as const;
+
+export const SAME_NARRATIVE_SCHEMA = {
+  type: 'object',
+  properties: { a: { type: 'string' }, b: { type: 'string' }, answer: { type: 'string', enum: ['yes', 'no', 'unsure'] } },
+  required: ['a', 'b', 'answer'],
+  additionalProperties: false,
+} as const;
+
+/** The reply's JSON object, or null when the reply did not end normally or holds none. */
+function replyJson(reply: Record<string, unknown>): Record<string, unknown> | null {
+  if (reply['stop_reason'] !== 'end_turn') return null;
+  const content = Array.isArray(reply['content']) ? (reply['content'] as Record<string, unknown>[]) : [];
+  const text = content.map((c) => (typeof c['text'] === 'string' ? c['text'] : '')).join('').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const v = JSON.parse(text.slice(start, end + 1)) as unknown;
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const words = (v: unknown, max: number): string | null => {
+  if (typeof v !== 'string') return null;
+  const t = v.replace(/\s+/g, ' ').trim().slice(0, max);
+  return t === '' || /^(none|unknown|n\/a)$/i.test(t) ? null : t;
+};
+
+/** A review reply as the port's answer: only refs the call sent count as outliers; anything else unusable is null. */
+export function decodeNarrativeReview(reply: Record<string, unknown>, sent: ReadonlySet<string>, maxTitleChars = Number.POSITIVE_INFINITY): NarrativeReviewAnswer | null {
+  const j = replyJson(reply);
+  if (j === null) return null;
+  const kind = j['kind'] === 'meme' || j['kind'] === 'news' ? j['kind'] : null;
+  const outliers = Array.isArray(j['outliers']) ? [...new Set(j['outliers'].filter((r): r is string => typeof r === 'string').map((r) => r.trim().toUpperCase()).filter((r) => sent.has(r)))] : null;
+  if (kind === null || outliers === null) return null;
+  /* A title over the policy's length is dropped, not cut (a cut title reads broken): the narrative keeps the one it has. */
+  const title = words(j['title'], 120);
+  return { character: words(j['character'], 300), event: words(j['event'], 300), title: title !== null && title.length <= maxTitleChars ? title : null, kind, outliers };
+}
+
+export function decodeSameNarrative(reply: Record<string, unknown>): SameNarrativeAnswer | null {
+  const j = replyJson(reply);
+  const a = j?.['answer'];
+  return a === 'yes' || a === 'no' || a === 'unsure' ? a : null;
+}
+
+/**
+ * The narrative review (contracts ports/narrative-review.ts) on the open router's `model`: every picture
+ * read first, before any money moves, an unreadable one left out (its post goes on its words); pictures at
+ * low detail (about 250 tokens each against about 1,000, the same answers in the 30 Nov copy test). A
+ * model that reads no pictures is asked on the words alone. A host error is booked and THROWN.
+ */
+export function openNarrativeReview(deps: OpenQuestionDeps, maxOutputTokens: number, maxTitleChars = Number.POSITIVE_INFINITY): NarrativeReviewPort {
+  const p = pricing(deps);
+  const id = `narrative-review:${deps.vendor}/${deps.model.id}@${NARRATIVE_REVIEW_PROMPT.sha}-${SAME_NARRATIVE_PROMPT.sha}`;
+  const nothing = <T>(endpoint: string, at: Millis) => ({ value: null as T | null, spend: mergeSpend([], { vendor: deps.vendor, endpoint, unit: 'per-call', estUnits: 1, at }, 'per-call') });
+  /** The posts as message parts, each picture right after its post's label and words. */
+  const partsOf = async (posts: readonly ReviewPost[], label: (ref: string) => string): Promise<{ parts: Record<string, unknown>[]; chars: number; pictures: number }> => {
+    const parts: Record<string, unknown>[] = [];
+    let chars = 0;
+    let pictures = 0;
+    for (const post of posts) {
+      const text = `${label(post.ref)}: ${post.text.replace(/\s+/g, ' ').trim() || '(no words)'}`;
+      chars += text.length;
+      parts.push({ type: 'text', text });
+      if (deps.model.vision && post.pictureUri !== null) {
+        const f = await deps.client.frame(post.pictureUri).catch(() => null);
+        if (f !== null) {
+          parts.push(imagePart(f));
+          pictures += 1;
+        }
+      }
+    }
+    return { parts, chars, pictures };
+  };
+  return {
+    id,
+    vendor: deps.vendor,
+    reviewEndpoint: OPEN_NARRATIVE_REVIEW_ENDPOINT,
+    sameEndpoint: OPEN_SAME_NARRATIVE_ENDPOINT,
+    async review(posts, _budget) {
+      const at = deps.now();
+      if (posts.length === 0) return nothing<NarrativeReviewAnswer>(OPEN_NARRATIVE_REVIEW_ENDPOINT, at);
+      const { parts, chars, pictures } = await partsOf(posts, (ref) => ref);
+      const messages = {
+        max_tokens: maxOutputTokens,
+        messages: [{ role: 'user', content: [{ type: 'text', text: NARRATIVE_REVIEW_PROMPT.text }, ...parts] }],
+        output_config: { format: { type: 'json_schema', schema: NARRATIVE_REVIEW_SCHEMA } },
+      };
+      const body = chatBodyFromMessages(messages, { model: deps.model.id, vision: deps.model.vision, providers: deps.providers, router: deps.router, schemaName: 'narrative_review', detail: 'low' });
+      const estimate = p.estimate(NARRATIVE_REVIEW_PROMPT.text.length + chars, Math.ceil(pictures / LOW_DETAIL_PER_FRAME), maxOutputTokens);
+      const call = await ask(deps, OPEN_NARRATIVE_REVIEW_ENDPOINT, 'narrative review', estimate, at, body);
+      if (call.value.reply === null) throw call.value.refused ?? new Error('narrative review: no reply and no error');
+      return { value: decodeNarrativeReview(call.value.reply.reply, new Set(posts.map((x) => x.ref.toUpperCase())), maxTitleChars), spend: call.spend };
+    },
+    async same(a: NarrativeSide, b: NarrativeSide, _budget) {
+      const at = deps.now();
+      const side = async (name: 'A' | 'B', s: NarrativeSide) => {
+        const head = `GROUP ${name}. Character: ${s.character ?? 'none'}. Event: ${s.event ?? 'unknown'}. Title: ${s.title ?? '(none)'}.`;
+        const posts = await partsOf(s.posts, (ref) => `${name}-${ref}`);
+        return { parts: [{ type: 'text', text: head }, ...posts.parts], chars: head.length + posts.chars, pictures: posts.pictures };
+      };
+      const [sa, sb] = [await side('A', a), await side('B', b)];
+      const messages = {
+        max_tokens: maxOutputTokens,
+        messages: [{ role: 'user', content: [{ type: 'text', text: SAME_NARRATIVE_PROMPT.text }, ...sa.parts, ...sb.parts] }],
+        output_config: { format: { type: 'json_schema', schema: SAME_NARRATIVE_SCHEMA } },
+      };
+      const body = chatBodyFromMessages(messages, { model: deps.model.id, vision: deps.model.vision, providers: deps.providers, router: deps.router, schemaName: 'same_narrative', detail: 'low' });
+      const estimate = p.estimate(SAME_NARRATIVE_PROMPT.text.length + sa.chars + sb.chars, Math.ceil((sa.pictures + sb.pictures) / LOW_DETAIL_PER_FRAME), maxOutputTokens);
+      const call = await ask(deps, OPEN_SAME_NARRATIVE_ENDPOINT, 'same-narrative question', estimate, at, body);
+      if (call.value.reply === null) throw call.value.refused ?? new Error('same-narrative: no reply and no error');
+      return { value: decodeSameNarrative(call.value.reply.reply), spend: call.spend };
     },
   };
 }

@@ -780,10 +780,17 @@ export class PgNarrativeRepo {
    *
    * ★ Among the pageless, a LISTED one first (0135 `listed_at`): its page went missing (0135's seed of
    * the ~840 the viral floor deleted on 23-24 Oct), so it is owed a page; an unlisted one is only asking
-   * to be listed, and the rules usually say no. Before 0135 the order is as it was.
+   * to be listed, and the rules usually say no. Before 0135 the order is as it was. Among the written, one
+   * changed since its page was written goes first (policy.v278, `changedFirst`).
    */
   async pagesDue(limit: number, skip: readonly string[]): Promise<readonly StoredNarrative[]> {
     const listedFirst = (await this.#hasColumn('narrative', 'listed_at')) ? '(n.listed_at is null), ' : '';
+    /* ★ Among the written, a page whose posts or title changed since it was written first (policy.v278): the
+       narrative review takes posts out and retitles narratives of any age, and a page that still lists the
+       posts it took out would wait its whole turn (25 a frame over thousands) to stop showing them. */
+    const changedFirst = (await this.#hasColumn('narrative', 'titled_at'))
+      ? `(select v.projected_at < greatest(n.posts_changed_at, coalesce(n.titled_at, n.posts_changed_at)) from public.story_view v where v.story_id = n.narrative_id) desc, `
+      : '';
     const never = await this.#narratives(
       'n.shown and not (n.narrative_id = any($2::text[])) and not exists (select 1 from public.story_view v where v.story_id = n.narrative_id)',
       [limit, [...skip]],
@@ -792,7 +799,7 @@ export class PgNarrativeRepo {
     const written = await this.#narratives(
       'n.shown and not (n.narrative_id = any($2::text[])) and exists (select 1 from public.story_view v where v.story_id = n.narrative_id)',
       [limit, [...skip]],
-      'order by (select v.projected_at from public.story_view v where v.story_id = n.narrative_id) asc, n.narrative_id limit $1',
+      `order by ${changedFirst}(select v.projected_at from public.story_view v where v.story_id = n.narrative_id) asc, n.narrative_id limit $1`,
     );
     return fairTurns(never, written, limit);
   }

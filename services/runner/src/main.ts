@@ -43,6 +43,7 @@ import { refillLoop } from './loops/refill.ts';
 import { findersLoop } from './loops/finders.ts';
 import { oneCoinLoop } from './loops/one-coin.ts';
 import { coinPostCheckLoop } from './loops/coin-post-check.ts';
+import { judgingLoop } from './loops/judging.ts';
 import { middleLoop } from './loops/middle.ts';
 import { readingsLoop } from './loops/readings.ts';
 import { linkedRereadLoop } from './loops/linked-reread.ts';
@@ -192,13 +193,7 @@ async function main(): Promise<void> {
         ledger: runtime.middleLane.ledger,
         /* The X search day (`feed.searchDay`): one bill for every catch-all search and the middle lane. */
         searchDay: runtime.searchDay,
-        afterPass: [
-          ['score-posts', runtime.scorePosts],
-          ['name-guesses', runtime.guessNames],
-          ['crypto-attention', runtime.cryptoAttention],
-          ['embed-images', runtime.embedImages],
-          ['backfill', runtime.backfill],
-        ],
+        /* ★ No steps after the pass any more: judging is its own loop (loops/judging.ts, below). */
         /* The catch-all's targets are set from the posts supplier's line — search and re-reads
            share it — never above the day's cap. */
         dailyCapUsd: Math.min(
@@ -207,6 +202,18 @@ async function main(): Promise<void> {
           runtime.loopDeps.policy.budget.supplierLines.posts,
         ),
       }),
+      /* Judging, every minute, apart from the pass that stores what it judges (loops/judging.ts, 2026-11-30). */
+      judgingLoop([['score-posts', runtime.scorePosts]], log, 'judging'),
+      judgingLoop(
+        [
+          ['name-guesses', runtime.guessNames],
+          ['crypto-attention', runtime.cryptoAttention],
+          ['embed-images', runtime.embedImages],
+          ['backfill', runtime.backfill],
+        ],
+        log,
+        'enrich',
+      ),
       /* The middle lane (`feed.middle`): its own loop and its own daily cap, kept in the database
          (0088). Out of the discover pass, whose last steps judge new posts (loops/middle.ts). */
       middleLoop({

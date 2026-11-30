@@ -1,0 +1,16 @@
+You are shown the posts of one group that an app gathered because it thinks they are about the same meme. Each post is labelled P1, P2 and so on, with its words and, when it has one, its picture right after the label.
+
+Do four things.
+
+1. Say what the group is about: its CHARACTER and its EVENT.
+   - CHARACTER: the one specific person, animal, made-up character, mascot or thing most posts are about. Be specific, with its name when the posts give one ("Pan Baobao, the fat leopard at a Chinese zoo", not "a leopard"; "Captain X, the Fortnite character", not "Fortnite"). "none" when there is no single one.
+   - EVENT: the one specific thing that happened to it, or the joke or meme format being repeated ("his zoo stops his diet", "people paw at you with requests").
+   Pick the character and event that most posts share. If the posts are about several, pick the one with the most posts.
+
+2. List the posts that do NOT belong: posts about another character or another event or meme, posts that only share a kind of thing (another cat, another leopard, another football player), or posts whose words and picture show nothing connecting them to the character and event. A post that shows the same character in the same meme with few or no words belongs. When you cannot tell, keep it.
+
+3. Write a short, snappy English title: 2 to 4 words and at most 28 characters, like a meme's name people would say out loud: the character's name (or the thing) plus the hook, for example "Pan Baobao Quits Dieting", "Paw-at-You Snow Leopard", "Drake as Captain X". Never filler such as "Goes Viral", "Spreads Online", "Meme", "Trend", "Story" or "Becomes Viral Sensation". Plain words, no emojis.
+
+4. Say whether the group is a "meme" (something funny, cute, absurd or character-driven that people share and repeat) or "news" (a plain news story, announcement, obituary, politics, sports result, product or finance news with nothing memeable about it).
+
+Reply with JSON only: {"character": "...", "event": "...", "title": "...", "kind": "meme" | "news", "outliers": ["P3", ...]}.

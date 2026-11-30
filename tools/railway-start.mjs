@@ -166,8 +166,11 @@ if (service in MAIN) {
        ★ A FAILED RUN WAITS SIX HOURS (28 Nov): the cap is counted per process, and a run that dies writes no
        report, so `due` started it again every ten minutes. That day each run ran out of memory reading 21 days
        of the archive, after up to 420 live Helius calls and minutes of garbage collection in the projector's
-       container, five times an hour all day; full frames slowed from ~19 to 44 minutes and the lists emptied. */
-    { name: 'launch-intel', everyMs: 600_000, failBackoffMs: 6 * 3_600_000, args: ['tools/launch-intel.ts', 'due'] },
+       container, five times an hour all day; full frames slowed from ~19 to 44 minutes and the lists emptied.
+       ★ HELD SMALL AND CAPPED (30 Nov): launches keep one copy of each wallet and outcomes are folded to the few
+       numbers the report reads (a dry run over 21 days peaked at ~1.4 GB, from >2 GB); the heap is capped at
+       1.8 GB so a run that ever grows past it fails at once rather than collecting garbage beside the frame. */
+    { name: 'launch-intel', everyMs: 600_000, failBackoffMs: 6 * 3_600_000, args: ['--max-old-space-size=1800', 'tools/launch-intel.ts', 'due'] },
     /* Posts that never made For You, slimmed a week after we found them (tools/post-slim.ts,
        Policy.slim): a minute or so a run, one short transaction per 500 posts. Says "off" and exits
        while Policy.slim.on is false. */

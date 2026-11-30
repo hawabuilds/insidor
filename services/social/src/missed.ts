@@ -15,7 +15,7 @@
  * that is not a post is refused here with what to paste instead, and not queued.
  *
  * ★ THE OWNER ONLY, CHECKED HERE ON EVERY CALL, by the same rule as the owner's other calls
- * (owner.ts `ownerRefOf`): a wallet or the X handle of the SIGNED sign-in, listed in Policy.owner.
+ * (owner.ts `callerRefOf`): a wallet or the X handle of the SIGNED sign-in, listed in Policy.owner (or its callerHandles).
  * Anyone else gets 403 and nothing about the list. `owner_ref` is that rule's answer
  * (`wallet:…` or `x:…`), so a paste is tied to the owner identity that made it.
  *
@@ -33,7 +33,7 @@
  * Before 0055 is applied the table is missing; the owner then gets 503 "not set up yet", and no
  * other route is touched.
  *
- * What breaks if changed carelessly: the owner check is owner.ts's `ownerRefOf`, not a copy. A
+ * What breaks if changed carelessly: the owner check is owner.ts's `callerRefOf`, not a copy. A
  * second rule here would drift from the one that guards the owner's other controls.
  */
 
@@ -43,7 +43,7 @@ import type { Person } from '@insidor/contracts/ports/people.ts';
 import type { CoinCheck } from './coin-check.ts';
 import { json, type Reply } from './http.ts';
 import { readPaste, type PasteRead } from './missed-paste.ts';
-import { ownerRefOf } from './owner.ts';
+import { callerRefOf } from './owner.ts';
 import { ownerCoinRoute } from './owner-coin.ts';
 
 export interface MissedDb {
@@ -207,7 +207,7 @@ export async function missedRoute(method: string, body: unknown, me: Person | nu
 
 async function missedCall(method: string, body: unknown, me: Person | null, deps: MissedDeps): Promise<Reply> {
   if (me === null) return json(401, { error: 'Sign in first.' });
-  const ownerRef = ownerRefOf(me, deps.owner);
+  const ownerRef = callerRefOf(me, deps.owner);
   if (ownerRef === null) return json(403, { error: 'Only the owner can add missed posts.' });
   if (method === 'GET') return list(deps);
   if (method !== 'POST') return json(405, { error: 'method not allowed' });

@@ -180,3 +180,37 @@ test('★ a PvP on a post already pushed: only whom the first push reached are t
   await tie(guessed, ['name_guess']);
   assert.equal(await launches(), 0);
 });
+
+test('★ a coin under twenty minutes old waits five minutes: pushed once it holds up, never if it collapses (policy.v277)', async () => {
+  const { db, sent, post, deliver } = await setup();
+  let clock = NOW + 20_000;
+  const launches = () => checkLaunches(db, { policy: P, now: () => clock, onPick: true });
+  await post('x:y1', null);
+  await post('x:y2', null);
+  assert.equal(await launches(), 0, 'the first look');
+  /* Our own trades: a few buys a minute (no screen's pattern), the cap in SOL at each minute's last trade. */
+  const trade = (address: string, minuteMs: number, capSol: number) =>
+    db.query(
+      `insert into internal.coin_trade_minute (address, minute, buys, sells, buyers, new_buyers, buy_sol, sell_sol, net_sol, creator_sold_sol, last_mcap_sol, last_mcap_usd)
+       values ($1, $2, 5, 2, 5, 4, 2, 1, 1, 0, $3, null)`,
+      [address, iso(minuteMs), capSol],
+    );
+  for (const m of [3, 2, 1]) { await trade(mint(21), NOW - m * MIN, 300); await trade(mint(22), NOW - m * MIN, 300); }
+  await post('x:y1', { address: mint(21), ticker: 'HOLDS', cap: 30_000, launchedAgoMin: 5 });
+  await post('x:y2', { address: mint(22), ticker: 'RUGS', cap: 30_000, launchedAgoMin: 5 });
+  assert.equal(await launches(), 0, 'both five minutes old: held, nothing sent');
+  const holds = await db.query<{ key: string }>(`select key from people.pipeline_seen where stream = 'launch' and key like 'y:%' order by key`);
+  assert.deepEqual(holds.map((h) => h.key), [`y:${mint(21)}@${clock}@300`, `y:${mint(22)}@${clock}@300`]);
+  clock = NOW + 2 * MIN + 20_000;
+  assert.equal(await launches(), 0, 'inside the five minutes: still waiting');
+  for (let m = 0; m <= 6; m++) { await trade(mint(21), NOW + m * MIN, 320); await trade(mint(22), NOW + m * MIN, m < 1 ? 280 : 40); }
+  clock = NOW + 6 * MIN + 20_000;
+  assert.equal(await launches(), 1, 'HOLDS kept its price: sent; RUGS fell to 40 of 300: waits');
+  clock = NOW + 31 * MIN;
+  assert.equal(await launches(), 0, 'RUGS never came back: dropped after half an hour');
+  await trade(mint(22), NOW + 32 * MIN, 900);
+  clock = NOW + 33 * MIN;
+  assert.equal(await launches(), 0, 'and spent: a later bounce is never pushed');
+  assert.deepEqual(await deliver(), ['push']);
+  assert.deepEqual(sent, ['$HOLDS launched for a post you may have seen']);
+});

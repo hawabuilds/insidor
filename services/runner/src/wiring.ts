@@ -47,6 +47,7 @@
  */
 
 import { DEFAULT_POLICY } from '@insidor/contracts';
+import type { NarrativeReviewPort } from '@insidor/contracts/ports/narrative-review.ts';
 import type { Author, Item, Millis } from '@insidor/contracts';
 import type { AssetKey, ItemId } from '@insidor/contracts/ids.ts';
 import type { DurableMeter } from '@insidor/meter';
@@ -64,7 +65,7 @@ import type { CoinPostCheckPort, JudgePort } from '@insidor/contracts/ports/judg
 import { LEARN_ENDPOINT_PREFIX, type Meter } from '@insidor/contracts/ports/meter.ts';
 import { charactersClient } from '@insidor/embed-selfhost';
 import { JudgeNotConfigured, SHARED_PROMPT, anthropicJudge, type JudgeQuestion, httpClient, priceFor, type JudgeClient } from '@insidor/judge-anthropic';
-import { KNOWN_MODELS, OPEN_JUDGE_ENDPOINT, accountCredits, isOpenJudgeId, openChatClient, openCoinPostCheck, openJudge, openNamer, openSameCharacter, routerModelFor, openSameSubject, openTitler, openTranslator, type HostModel, type OpenJudgeSetup, type OpenQuestion } from '@insidor/judge-openai-compatible';
+import { KNOWN_MODELS, OPEN_JUDGE_ENDPOINT, accountCredits, isOpenJudgeId, openChatClient, openCoinPostCheck, openJudge, openNamer, openNarrativeReview, openSameCharacter, routerModelFor, openSameSubject, openTitler, openTranslator, type HostModel, type OpenJudgeSetup, type OpenQuestion } from '@insidor/judge-openai-compatible';
 import { describeRoles, openHostModel, postJudgeOrder, postsPerCall, rolesFor, sideName, type JudgeRole, type OpenSide } from './feed-judges.ts';
 import { failoverJudge, failoverState } from './judge-failover.ts';
 import { failoverNamer, failoverSameSubject, failoverTranslator, type SameSubjectPart } from './open-questions.ts';
@@ -130,6 +131,7 @@ import {
   PgStageRunRepo,
   PgStoryRepo,
   PgNarrativeRepo,
+  PgNarrativeReviewRepo,
   PgQuoteTargetRepo,
   PgWatchAccountRepo,
   asDb,
@@ -155,6 +157,7 @@ import { nameGuesser, type NameGuessResult } from './work/name-guesses.ts';
 import { readCryptoAttention, type AttentionResult } from './work/crypto-attention.ts';
 import { refillMemory, refillPosts, type RefillResult } from './work/post-refill.ts';
 import { narrativeGrouper, type CharacterJoined, type NarrativeResult } from './work/narratives.ts';
+import { narrativeReviewer } from './work/narrative-review.ts';
 import { inheritCharacterCoins } from './work/character-coins.ts';
 import { checkPair } from './work/image-pairs.ts';
 import { launchClockPass } from './work/launch-clock.ts';
@@ -498,6 +501,8 @@ function buildOpenQuestions(side: OpenSide, meter: Meter, policy: Policy) {
       const pair = openSameCharacter({ ...common, client: client(tokens) }, tokens);
       return { id: pair.id, sameSubjectPromptId: pair.sameSubjectPromptId, estimateSameSubject: pair.estimateSameSubject, sameSubject: pair.sameSubject };
     },
+    /* The narrative review (Policy.narrative.review, policy.v278): small pictures, sent at low detail. */
+    narrativeReview: (): NarrativeReviewPort => openNarrativeReview({ ...common, client: client(policy.narrative.review.maxOutputTokens) }, policy.narrative.review.maxOutputTokens, policy.narrative.title.maxTitleChars),
     /* ★ Full-size pictures: at the small size the model took a Shiba Inu coin for the Akita post's dog (29 Oct, every time); full size, "no" every time. */
     coinPost: (): CoinPostCheckPort => openCoinPostCheck({ ...common, client: client(policy.judge.pairMaxOutputTokens, null) }),
   };
@@ -1233,6 +1238,13 @@ export async function withRuntime<T>(
             ? null
             : buildOpenQuestions({ setup: characterSetup, model: characterModel }, meter, policy).sameCharacter();
       if (policy.narrative.archive.character.on && characterJudge === null) log.warn('same-character question: its model is not available; the join stays off', { model: characterModelId });
+      /* ★ The narrative review (policy.v278, work/narrative-review.ts): its own model by role, as the same-character
+         question's, on the same router with no provider pin and no backup; a missing or unpriced model leaves it off. */
+      const reviewModelId = policy.narrative.review.on ? routerModelFor(policy.narrative.review.model) : null;
+      const reviewSetup = reviewModelId === null || cfg.openJudge.state !== 'configured' ? null : { ...cfg.openJudge, model: reviewModelId, providers: [] };
+      const reviewModel = reviewSetup === null ? null : characterModel !== null && characterModel.id === reviewModelId ? characterModel : await openHostModel(reviewSetup, policy.judge.timeoutMs, log.child({ step: 'narrative-review' }));
+      const reviewPort: NarrativeReviewPort | null = reviewSetup === null || reviewModel === null ? null : buildOpenQuestions({ setup: reviewSetup, model: reviewModel }, meter, policy).narrativeReview();
+      if (policy.narrative.review.on && reviewPort === null) log.warn('narrative review: its model is not available; narratives are not read whole', { model: reviewModelId });
       const translator = pick<TranslatePort>(askWith.translate, () => ((p) => (p === null ? null : failoverTranslator(p)))(openPair((q) => q.translator(), 'translate')), () => buildTranslator(cfg, meter, policy));
       /* ★ THE ECHO'S SECOND OPINION (Policy.translate.echoModel, work/translate-posts.ts): a post the
          translator gives back in its own words is put to this model on the same router, the router
@@ -2097,6 +2109,7 @@ export async function withRuntime<T>(
             const grouper = narrativeGrouper({
               repo: new PgNarrativeRepo(db),
               save: (pass) => withTransaction(pool, (tx) => new PgNarrativeRepo(tx).save(pass)),
+              outs: (ids) => new PgNarrativeReviewRepo(db).outsOf(ids),
               block: async () => ((b) => ({ cutoff: b?.cutoff ?? null, chosenOn: b?.cutoffModel ?? null }))(await new PgLearningRepo(db).latestApplied()),
               titler:
                 openSide === null
@@ -2179,8 +2192,30 @@ export async function withRuntime<T>(
             const launchTried = new Set<string>();
             const launchToday = { day: '', read: 0 };
             const backAsked = new Set<string>();
+            /* ★ After each pass, the narratives read whole and merged by character and event (policy.v278,
+               work/narrative-review.ts); a failure is logged and never fails the narratives pass. */
+            const reviewer = narrativeReviewer({
+              reviews: new PgNarrativeReviewRepo(db),
+              narratives: new PgNarrativeRepo(db),
+              junk: new PgJunkFilterRepo(db),
+              merge: (from, into) =>
+                withTransaction(pool, async (tx) => {
+                  if (!(await new PgNarrativeRepo(tx).save({ narratives: [], retired: [{ id: from, into, by: 'same_subject' }] }))) return false;
+                  const [state] = await new PgNarrativeRepo(tx).states([from]);
+                  if (state?.state !== 'merged') return false;
+                  await new PgNarrativeReviewRepo(tx).moveVerdicts(from, into);
+                  return true;
+                }),
+              port: reviewPort,
+              meter,
+              mode: cfg.spend.kind,
+              policy,
+              log: log.child({ step: 'narrative-review' }),
+              now: () => Date.now() as Millis,
+            });
             return async () => {
               const r = await grouper.pass();
+              await reviewer.pass().catch((e: unknown) => log.warn('narratives not reviewed this pass', { err: errorText(e) }));
               await launchClockPass(
                 {
                   due: (limit) => new PgNarrativeRepo(db).pageCoinsWithoutChainTime(limit),

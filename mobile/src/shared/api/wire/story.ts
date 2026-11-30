@@ -170,6 +170,8 @@ export interface Story {
    * post for a week, or the server does not say. The tab gathers these under "Twitter World War".
    */
   readonly countries: readonly string[] | null;
+  /** The narrative read as plain news (a story, not a meme): the card and the page say "News". False from a server that does not say. */
+  readonly news: boolean;
   /**
    * The tab's Trending: views a minute over the last 30 minutes (`now`) and over the hour before
    * (`before`), its posts' speeds added up over those whose readings measure both. Null when no post

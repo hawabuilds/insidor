@@ -4418,8 +4418,18 @@ export interface NotifyPolicy {
      * the two-day window kept its old card until a full frame rewrote it — $Joe picked 12:50, pushed 13:16 at $112k
      * against ~$40k. Of 36 picks on For You posts in the two days to 29 Nov, every card later showed exactly the pick.
      * Replayed on the Pot 22-29 Nov (29 buys at 0.1 SOL): +0.68 SOL against +0.36, no real runner lost.
+     * OFF since v276: that replay saw only coins the card-read push sent. Live, it added coins the card's delay had kept
+     * out — a pick that rugs in its first minutes is dropped, or under the floor, before a full frame shows it.
      */
     readonly pickBeforeCard: boolean;
+    /**
+     * policy.v277 (2026-11-30, the owner: "reduce the push of bad coins … keeps the runners"; services/notify
+     * young-hold.ts): a coin push due while the coin is under `youngerThanMs` old waits `waitMs`, then goes once its last
+     * closed minute is at least `keepShare` of its price when held AND `highShare` of its high since; past `giveUpMs` it
+     * is never sent. Replayed on 480 pushes 26 Oct-30 Nov: pure losers 209 -> 150, 3 later-2x coins dropped, no real
+     * runner dropped (none of 31 pushed, none of 63 market-wide at any minute of their first 20).
+     */
+    readonly youngHold: { readonly on: boolean; readonly youngerThanMs: number; readonly waitMs: number; readonly giveUpMs: number; readonly keepShare: number; readonly highShare: number };
     readonly ownerAlarmsPush: boolean;
   };
   /**
@@ -4634,6 +4644,13 @@ export interface OwnerPolicy {
   readonly wallets: readonly string[];
   /** X handles without '@', lower-case. */
   readonly xHandles: readonly string[];
+  /**
+   * X handles (without '@', lower-case) that may make the owner's CALLS and nothing else: "Not a
+   * meme" / "Is a meme", coin and name calls, narrative calls, "Add missed posts". Not the owner:
+   * no Pot, no auto-buy, no owner alerts, no invite numbers. Their rows are saved as `x:<handle>`,
+   * so every call stays traceable to who tapped. Absent or empty means nobody.
+   */
+  readonly callerHandles?: readonly string[];
 }
 
 /**
@@ -5159,6 +5176,68 @@ export interface NarrativePolicy {
        * labels our own character model is trained on until it answers as well. Null: the open judge's model.
        */
       readonly model: string | null;
+    };
+  };
+  /**
+   * ★ EACH NARRATIVE READ WHOLE, BY CHARACTER AND EVENT (policy.v278; the owner, 2026-11-30: "loads of
+   * narratives that are not ripping the characters correctly … multiple narratives for something that should
+   * be one", and "it should be by character and event"). The grouping links posts two at a time, by words,
+   * names and pictures; nothing ever read a narrative's posts together and asked what they are about. So one
+   * leopard came out three times (Pan Baobao on 17 and 25 Nov, and a third narrative of unrelated snow
+   * leopards, a footballer and the fat leopard's news), and the titles named scenes, not characters.
+   *
+   * After each narratives pass (services/runner work/narrative-review.ts, core group/narrative-review.ts):
+   *
+   *   the review   a shown narrative with posts never read is put to the `model` role once: up to `postsPerCall`
+   *                posts (its `anchors` most-viewed posts already read, then the new ones), each with its words
+   *                (`maxChars`) and its picture at low detail. It names the CHARACTER and the EVENT, writes a
+   *                title naming both, says which posts are about something else, and whether the whole group is a
+   *                meme or plain news. The posts it calls outliers leave the narrative and never return to it (the
+   *                owner's removals' path); a post the owner added or called a meme never leaves.
+   *   the junk     before a post is read, For You's own admission rules (`junk`): the junk fit's For You bar,
+   *                the owner's repeat "Not a meme" hold, and a promotion (a small post only copying or pointing at
+   *                another account's bigger one) whose original the narrative already holds — a copy of an original
+   *                it does not hold is the meme spreading and stays. A post they stop leaves every narrative and is
+   *                not grouped again.
+   *   hidden       a narrative the review calls news (`hideNews`), or left with fewer than `narrative.minPosts`
+   *                posts, is taken off the tab (services/project narrative-frame.ts), unless one of its posts is
+   *                linked to a coin that peaked at `judge.ownerRepeat.runnerPeakUsd` or the owner called on it.
+   *   the merge    two reviewed narratives whose characters share a distinctive word (`merge`) are put to the same
+   *                model, three posts each: the same character AND the same event or meme? On a yes the newer
+   *                moves into the older (merged_by 'same_subject'). The same character in another story stays
+   *                apart. Each pair is asked once (internal.narrative_merge_check).
+   *
+   * Cost, measured 30 Nov on live narratives at low picture detail: about $0.003 a review of 8-12 posts and
+   * $0.002 a merge question; `perDay` caps each. Expected about 80 reviews and 20 merge questions a day,
+   * about $0.30 a day. Off: narratives as before v278.
+   */
+  readonly review: {
+    readonly on: boolean;
+    /** The model role that reads the posts (the adapter's MODEL_ROLES), as `archive.character.model`. */
+    readonly model: string;
+    readonly postsPerCall: number;
+    readonly anchors: number;
+    readonly maxChars: number;
+    readonly perPass: number;
+    readonly perDay: number;
+    readonly maxOutputTokens: number;
+    /** Only narratives whose newest post went up this recently are read by the live pass; the one-off sweep reads every one. */
+    readonly lookbackMs: number;
+    readonly hideNews: boolean;
+    readonly junk: { readonly junkBar: boolean; readonly ownerRepeat: boolean; readonly promotion: boolean };
+    readonly merge: {
+      readonly on: boolean;
+      readonly perPass: number;
+      readonly perDay: number;
+      readonly postsEach: number;
+      /** At most this many narratives one narrative is asked about: those sharing the most words of character, event and title. */
+      readonly perNarrative: number;
+      /** A narrative is compared with the reviewed narratives whose newest post is this close to its own. */
+      readonly lookbackMs: number;
+      /** A character word this short is not distinctive enough to pair two narratives ("cat", "man"). */
+      readonly minWordChars: number;
+      /** Words that say what kind of thing, not which one, never pair two narratives on their own. */
+      readonly genericWords: readonly string[];
     };
   };
   /**
@@ -6894,8 +6973,25 @@ const POLICY_V1: Policy = {
      v274 (2026-11-29, the owner, after $Epstein and $WOLF21 were pushed and bought: "improve notifications") adds
      `notify.launch.screens.heavyCreator`: no coin push when the creator opened with 40 to 85 SOL.
      v275 (2026-11-29, the owner, after $Joe was pushed 26 minutes after its pick: "i want to receive the push faster")
-     adds `notify.launch.pickBeforeCard`: a For You post is pushed off the runner's pick when its card has not shown it yet. */
-  version: 'policy.v275',
+     adds `notify.launch.pickBeforeCard`: a For You post is pushed off the runner's pick when its card has not shown it yet.
+     v276 (2026-11-30, the owner: "yes switch it off") turns it off: the card's 20-30 minute delay was also a screen. $SpaceX
+     (picked 04:41, pushed 04:42 at $32k, $1k by 04:48, pick dropped) and $BIB (pushed 04:52 at $26k, $4k when its card showed
+     it) were pushed only because of it.
+     v277 (2026-11-30, the owner: "reduce the push of bad coins … keeps the runners") adds `notify.launch.youngHold`: a coin
+     under 20 minutes old is pushed only if, five minutes on, it still holds half its price and 60% of its high since.
+     v278 (2026-11-30, the owner: narratives "not ripping the characters correctly", "multiple narratives for something that
+     should be one", "it should be by character and event") adds `narrative.review`: each narrative read whole by the
+     `strong-vision` model, which names its character and event, titles it by both, drops posts about something else and
+     calls news; For You's junk bar, repeat hold and promotion rule now keep posts out of narratives too; and two narratives
+     of the same character AND the same event are merged.
+     v279 (2026-11-30, the owner: "the titles are mad long, it should be short and snappy") makes every narrative title
+     2 to 4 words, at most 28 characters asked and 32 kept (`narrative.title.maxTitleChars`, 60 before), a meme's name with
+     no "Goes Viral" filler, for the titler and the review alike.
+     v280 (2026-11-30, the owner: "label them as news instead of hiding") turns `narrative.review.hideNews` off: a narrative
+     the review reads as plain news stays on the tab and its card and page say "News".
+     v281 (2026-11-30, the owner: give defi_woke the "Not a meme" / "Not a narrative" taps) adds `owner.callerHandles`:
+     handles that may make the owner's calls, saved as themselves, but are never the owner (no Pot, alerts or invites). */
+  version: 'policy.v281',
 
   admit: {
     maxAgeMin: 240,
@@ -8415,6 +8511,8 @@ const POLICY_V1: Policy = {
   owner: {
     wallets: ['A1e82D9Lw4irgKMpXRpJbvLw8c7xCCyA42NdcxzKvvdL'],
     xHandles: ['hawabuilds'],
+    /* The owner, 2026-11-30: Wasim (co-founder) taps "Not a meme", "Not a narrative" and the rest too. */
+    callerHandles: ['defi_woke'],
   },
 
   invites: {
@@ -8647,7 +8745,8 @@ const POLICY_V1: Policy = {
         dump: { recentMinutes: 3, minBuyers: 150, newShareBelow: 0.1, peakMinutes: 15, belowPeakShare: 0.4 }, // policy.v273 (see the type)
       },
       postsWithinMs: 172_800_000, // two days, oneCoin.linkMaxAgeMs
-      pickBeforeCard: true, // policy.v275, after $Joe (see the type)
+      youngHold: { on: true, youngerThanMs: 1_200_000, waitMs: 300_000, giveUpMs: 1_800_000, keepShare: 0.5, highShare: 0.6 }, // policy.v277 (see the type)
+      pickBeforeCard: false, // policy.v276: off — it pushed $SpaceX and $BIB, rugged in minutes, that the card's delay had kept out (see the type)
       ownerAlarmsPush: true,
     },
     /* The owner, 2026-10-24: a saved post's first push at $20,000 traded in the last hour, the
@@ -9292,6 +9391,32 @@ const POLICY_V1: Policy = {
     archive: { on: true, pictureBar: 0.97, minShare: 0.5, halfPictureBar: 0.99, samePicture: 0.99, maxPictures: 8, refreshMs: 1_800_000, loadPerPass: 2_000,
       character: { on: true, floor: 0.73, narrativesPerPost: 2, perPass: 8, perDay: 400, maxOutputTokens: 1500, model: 'strong-vision' } },
     ownerName: { on: true, minWords: 2, minLetters: 6, minShare: 0.5 },
+    /* policy.v278, copy-tested 30 Nov on the live board: the mixed leopard narrative's footballer, Neymar and
+       fat-leopard news posts called outliers, Pan Baobao named in both of his narratives, Mike Love's death
+       called news; low picture detail cost $0.0025-0.0031 a review, full detail $0.011. */
+    review: {
+      on: true,
+      model: 'strong-vision',
+      postsPerCall: 12,
+      anchors: 3,
+      maxChars: 280,
+      perPass: 8,
+      perDay: 150,
+      maxOutputTokens: 1500,
+      lookbackMs: 259_200_000, // three days
+      hideNews: false, // policy.v280: news is labelled on the tab, never hidden (the owner)
+      junk: { junkBar: true, ownerRepeat: true, promotion: true },
+      merge: {
+        on: true,
+        perPass: 6,
+        perDay: 60,
+        postsEach: 3,
+        perNarrative: 3,
+        lookbackMs: 2_592_000_000, // thirty days
+        minWordChars: 4,
+        genericWords: ['the', 'and', 'with', 'from', 'that', 'this', 'meme', 'memes', 'viral', 'video', 'post', 'posts', 'image', 'photo', 'picture', 'character', 'person', 'people', 'man', 'woman', 'girl', 'boy', 'baby', 'animal', 'animals', 'cat', 'cats', 'kitten', 'dog', 'dogs', 'puppy', 'bird', 'leopard', 'snow', 'tiger', 'lion', 'bear', 'monkey', 'frog', 'fish', 'horse', 'panda', 'raccoon', 'cartoon', 'anime', 'game', 'player', 'players', 'user', 'users', 'fans', 'internet', 'online', 'social', 'media', 'account', 'news', 'story', 'none', 'unknown', 'various', 'different', 'several', 'group', 'chinese', 'china', 'japanese', 'japan', 'american', 'french', 'zoo'],
+      },
+    },
     everyKindHeld: true,
     /* policy.v242, the live board of 14 Nov: the wrong coins came from 1 of 21 (Starship), 1 of 14 (cats),
        3 of 14 (snow leopard), 3 of 18 (cute animals), 3 of 193 and 15 of 429 posts (Jensen). */
@@ -9366,7 +9491,9 @@ const POLICY_V1: Policy = {
       listWindowHours: 24,
     },
     /* About 600 input and 20 output tokens a call on the open model: $0.00006, under a cent a day. */
-    title: { on: true, perPass: 10, retitleGrowth: 0.5, postsSent: 6, maxChars: 240, maxOutputTokens: 40, maxTitleChars: 60 },
+    /* policy.v279 (the owner, 2026-11-30: "the titles are mad long, it should be short and snappy"): 2 to 4 words, a meme's
+       name, never "Goes Viral"; a longer answer is not kept (both the titler's and the review's). */
+    title: { on: true, perPass: 10, retitleGrowth: 0.5, postsSent: 6, maxChars: 240, maxOutputTokens: 40, maxTitleChars: 32 },
     /* 2026-10-18 on live data, read-only: 9,251 judged-yes posts went up between seven and two days
        back (0.2 s by the judged-time index). The step took 1.4-2.2 s on a pass that read them and
        0.13-0.15 s on the passes between, beside the pass's own 3-8 s; 16 of 109 narratives were given

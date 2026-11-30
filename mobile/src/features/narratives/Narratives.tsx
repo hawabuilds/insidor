@@ -365,7 +365,7 @@ export function Card({ story, place, view, now, line, onOpen, onBuy, onCreate, e
         {/* With the row (the tab's lists), its posts are the pictures; without one, the narrative's picture as before. */}
         {withRow ? null : <Thumb url={story.thumbUrl} file={story.thumbFile} size={64} radius={16} hideEmpty />}
         <div className={styles['text']}>
-          <b className={withRow ? styles['titleWrap'] : styles['title']}>{story.title}</b>
+          <b className={withRow ? styles['titleWrap'] : styles['title']}>{story.news ? <span className={styles['news']}>News</span> : null}{story.title}</b>
           <span className={styles['sub']}>
             {(line ?? cardLine(story, now)).map((w) => <span key={w}>{w}</span>)}
           </span>

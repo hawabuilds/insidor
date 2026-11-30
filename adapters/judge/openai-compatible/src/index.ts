@@ -52,7 +52,7 @@ export { CHAT_ENDPOINT, DEFAULT_BASE_URL, DEFAULT_VENDOR, OpenJudgeNotConfigured
 export type { OpenChatConfig, OpenJudgeResponse } from './client.ts';
 export { MODEL_ROLES, accountCredits, closestModel, keyAllowance, listModels, parseModels, routerModelFor } from './models.ts';
 export type { HostModel } from './models.ts';
-export { OPEN_CHARACTER_ENDPOINT, OPEN_COIN_POST_ENDPOINT, OPEN_NAMES_ENDPOINT, OPEN_PAIR_ENDPOINT, OPEN_TRANSLATE_ENDPOINT, chatBodyFromMessages, coinPostText, messagesReplyOf, openCoinPostCheck, openNamer, openSameCharacter, openSameSubject, openTranslator } from './questions.ts';
+export { OPEN_CHARACTER_ENDPOINT, OPEN_COIN_POST_ENDPOINT, OPEN_NAMES_ENDPOINT, OPEN_NARRATIVE_REVIEW_ENDPOINT, OPEN_PAIR_ENDPOINT, OPEN_SAME_NARRATIVE_ENDPOINT, OPEN_TRANSLATE_ENDPOINT, chatBodyFromMessages, coinPostText, decodeNarrativeReview, decodeSameNarrative, messagesReplyOf, openCoinPostCheck, openNamer, openNarrativeReview, openSameCharacter, openSameSubject, openTranslator } from './questions.ts';
 export type { OpenAsk, OpenQuestionDeps, OpenSameSubject } from './questions.ts';
 export { OPEN_TITLE_ENDPOINT, TITLE_PROMPT_SHA, cleanCountries, cleanTitle, openTitler, titleRequestText } from './titles.ts';
 export type { OpenTitlerDeps } from './titles.ts';

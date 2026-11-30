@@ -14,7 +14,9 @@
  *
  * ★ THE SERVER IS THE GATE; THE APP ONLY HIDES BUTTONS. A person is the owner when a wallet or the
  * X handle in their SIGNED sign-in token is listed in policy `owner` — never anything the request
- * says about itself. Anyone else gets 403 on every /owner route, signed in or not (401 first when
+ * says about itself. The CALLS here (every /owner route, and /me/owner that draws the buttons) are
+ * also open to `owner.callerHandles` (`callerRefOf`); invites, onboarding, the Pot and alerts ask
+ * `ownerRefOf` and stay the owner's alone. Anyone else gets 403 on every /owner route, signed in or not (401 first when
  * not), and /me/owner answers false. An empty owner list means nobody, never everybody.
  *
  * ★ APPEND-ONLY (internal.owner_feedback, 0054). Every tap is a new row with the date; the newest
@@ -95,6 +97,17 @@ export function ownerRefOf(person: Person, owner: OwnerPolicy | undefined): stri
   const handle = person.handle?.replace(/^@/, '').toLowerCase() ?? null;
   if (handle !== null && owner.xHandles.some((h) => h.replace(/^@/, '').toLowerCase() === handle)) return `x:${handle}`;
   return null;
+}
+
+/**
+ * Who may make the owner's calls: the owner, or a handle in `owner.callerHandles` (`x:<handle>`).
+ * Only the call routes ask this; anything that is the owner's alone asks `ownerRefOf`.
+ */
+export function callerRefOf(person: Person, owner: OwnerPolicy | undefined): string | null {
+  const ref = ownerRefOf(person, owner);
+  if (ref !== null || owner?.callerHandles === undefined) return ref;
+  const handle = person.handle?.replace(/^@/, '').toLowerCase() ?? null;
+  return handle !== null && owner.callerHandles.some((h) => h.replace(/^@/, '').toLowerCase() === handle) ? `x:${handle}` : null;
 }
 
 const text = (v: unknown, max: number): string | null | 'bad' => {
@@ -197,11 +210,11 @@ export async function ownerRoute(
   const [head, sub] = r.seg;
   if (head === 'me' && sub === 'owner' && r.seg.length === 2) {
     if (r.method !== 'GET') return bad('method not allowed', 405);
-    return json(200, { owner: me !== null && ownerRefOf(me, deps.owner) !== null });
+    return json(200, { owner: me !== null && callerRefOf(me, deps.owner) !== null });
   }
   if (head !== 'owner' || r.seg.length !== 2) return null;
   if (me === null) return bad('Sign in first.', 401);
-  const ref = ownerRefOf(me, deps.owner);
+  const ref = callerRefOf(me, deps.owner);
   if (ref === null) return bad('Only the owner can do this.', 403);
 
   if (sub === 'feedback' && r.method === 'POST') {
@@ -275,7 +288,12 @@ export async function ownerRoute(
   /* The owner's calls on a narrative (owner-narrative.ts, 0093). */
   if (sub === 'narrative') return ownerNarrativeRoute(r.method, r.body, me.userId, ref, deps.db);
   /* What was on the owner's screen (owner-seen.ts, 0098): the source of the "seen and kept" soft yes. */
-  if (sub === 'seen') return ownerSeenRoute(r.method, r.body, ref, deps.db, Date.now());
+  /* Owner only, not callerHandles: a post scrolled past without a tap is read as a soft yes, and
+     that reading is the owner's eye alone. 403 stops a caller's phone sending quietly (sendSeen). */
+  if (sub === 'seen') {
+    const own = ownerRefOf(me, deps.owner);
+    return own === null ? bad('Only the owner can do this.', 403) : ownerSeenRoute(r.method, r.body, own, deps.db, Date.now());
+  }
 
   return bad('method not allowed', 405);
 }
