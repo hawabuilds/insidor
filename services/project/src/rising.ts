@@ -73,7 +73,9 @@
  *   the owner confirmed a coin for a post about the same story (story-coins.ts) and we hold it
  *                                       → `matched` with that coin, over the narrative's link:
  *                                       the post's own facts when it proves the coin itself,
- *                                       else `storyCoin` ("Coin for this story");
+ *                                       else `storyCoin` ("Coin for this story") — and then,
+ *                                       launched before the post, only while it is alive
+ *                                       (`oneCoin.olderOnCard`, older-on-card.ts);
  *   the post's promoted story names one coin, several, or is unsure → that story's own link,
  *                                       with its story id (if the read has a story, the story
  *                                       decides) — so a Buy button is the board's confident
@@ -99,7 +101,13 @@
  *                                       lookup first saw it, internal.coin_lookup_attempt) →
  *                                       `unchecked`, "Couldn't check", with no button;
  *   nothing searched yet                → `pending`, a dash — never "no coin yet", which
- *                                       would be a claim about the world we had not checked.
+ *                                       would be a claim about the world we had not checked;
+ *   and in live mode, a card left at none, unsure, pending or unchecked whose picture the
+ *                                       same-character question tied to a narrative (and never
+ *                                       denied) → `matched` with that narrative's older coin
+ *                                       while it is alive, `sameCharacter` among its facts
+ *                                       (`withCharacter`, older-on-card.ts). Never `picked` and
+ *                                       never `storyCoin`, so it is never pushed.
  *
  * A search alone never puts a coin on a post: `matched` needs evidence beyond the name, or the
  * owner's word on the post or its story, and the board's `one` only ever comes from a story's row.
@@ -110,8 +118,8 @@
  *
  * ★ AN OLDER COIN TRADING ON THE SUBJECT IS ITS OWN FIELD, `runningOlder` (older-coins.ts, 0060):
  * coins launched before the post, named for its subject, whose trading jumped since it — as
- * dollars and prices, busiest first, empty when none. Never in `coins`, never a Buy: a coin
- * launched before a post cannot be its coin.
+ * dollars and prices, busiest first, empty when none. Never in `coins`, never a Buy: a name alone
+ * does not make an older coin the post's (the same character, above, is the exception).
  *
  * ★ THE OWNER'S CALL WINS OVER THE JUDGE'S (owner-calls.ts). "Not a meme" keeps a post off both
  * feeds, recorded as `owner_not_meme`; "Is a meme" passes it whatever the judge said, judged or
@@ -126,7 +134,7 @@ import { adultAmong } from './adult-posts.ts';
 import { loadOwnerRepeat, withOwnerRepeat } from './owner-repeat.ts';
 import type { Millis } from '@insidor/contracts';
 import { COIN_MODEL_TARGETS, DEFAULT_POLICY, type CoinModelTarget } from '@insidor/contracts/policy.ts';
-import { clearsReachBar, coinVouches, heldKind, passesAsViral, viralEligible, type ViralAnswer, type PostCoinCalls, type StoryCoin, isShillText, passesWithSignal, postRankScore, postScoreReason, postSignals, type CryptoSignal, type HeldKind, type PassRoute, type ReachLevel, type ScoreFit } from '@insidor/core';
+import { clearsReachBar, coinVouches, standsOnCard, heldKind, passesAsViral, viralEligible, type ViralAnswer, type PostCoinCalls, type StoryCoin, isShillText, passesWithSignal, postRankScore, postScoreReason, postSignals, type CryptoSignal, type HeldKind, type PassRoute, type ReachLevel, type ScoreFit } from '@insidor/core';
 import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.ts';
 import { freshForYou, recentGrowthPerMinute } from './fyp-freshness.ts';
 import { overJunkBar } from './junk-bar.ts';
@@ -160,6 +168,7 @@ import { writeSameNameCoins } from './same-name.ts';
 import { copyCandidates, loadCopyFacts, withoutDeadCopies } from './dead-copies.ts';
 import { loadRunningOlder, type WireOlderCoin } from './older-coins.ts';
 import { loadOlderTrading, olderTradingLine } from './older-trading.ts';
+import { loadCharacterCoins, olderVerdictOf } from './older-on-card.ts';
 import { permalinkFor } from './permalinks.ts';
 import { forYouTime, loadShares, projectShare, type WireSharedBy } from './resurfaced.ts';
 import { accountKey, loadTopicLinks, mentionLinks, topicsOf, withVariety, type ShareRule } from './variety.ts';
@@ -1271,6 +1280,38 @@ export async function buildRising(
     assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
     return out;
   };
+  /* ★ THE SAME CHARACTER'S OLDER COIN (Policy.oneCoin.olderOnCard.character, older-on-card.ts; the owner,
+     2026-12-02: "4ねにちわ" said no coin while $hello, the CGI man's coin, traded at $300k). Read in live mode
+     only, as the pick is. It fills a card only where nothing else put a coin: the owner's word, the story's
+     coin, the post's own proof, the pick and the older-trading line all come first, and a coin the owner
+     called wrong, or "No coin is from this", keeps it off. Only an OLDER coin alive now: one made with the
+     post is the pick's to name, not this. The card's coin carries no `picked` and no `storyCoin`, so no push
+     path (notify launch.ts, pipeline.ts `fypCoinEvents`) can take it: the coin gate turns away a coin
+     launched before the post. */
+  const characterOf = live ? await loadCharacterCoins(db, rowIds, policy) : new Map<string, string>();
+  const characterFacts = characterOf.size === 0 ? new Map() : await loadCoinFactsByAddress(db, [...new Set(characterOf.values())]);
+  const withCharacter = (row: RisingRow, post: WireRisingPost): WireRisingPost => {
+    const address = characterOf.get(row.item_id);
+    if (address === undefined) return post;
+    const kind = post.coins.kind;
+    if (kind !== 'none' && kind !== 'unsure' && kind !== 'pending' && kind !== 'unchecked') return post;
+    const check = checks.get(row.item_id);
+    if (check?.none === true || check?.wrong.has(address) === true) return post;
+    const f = characterFacts.get(address);
+    if (f === undefined) return post;
+    const postedAt = toMs(row.posted_at);
+    if (olderVerdictOf(f, postedAt, nowMs, policy) !== 'alive') return post;
+    const coin = projectCoin(f, pickOptions);
+    const evidence: WireCoinEvidence = {
+      linksPost: null,
+      samePicture: null,
+      launchedAfterMs: coin.mintedAt.at === null || postedAt === null ? null : coin.mintedAt.at - postedAt,
+      sameCharacter: true,
+    };
+    const out: WireRisingPost = { ...post, coins: { kind: 'matched', coin, evidence }, storyId: null };
+    assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
+    return out;
+  };
   /* The order model: the latest applied fit, and crypto attention only when the fit weighs it. */
   const scores = new PgScoreModelRepo(db);
   const applied = await scores.latestApplied();
@@ -1362,7 +1403,7 @@ export async function buildRising(
       lateOnly: late.has(row.item_id) && (row.credited === false || atOf(row) < sinceMs),
       score,
       underBar,
-      post: withReply(row, withShared(row, withPick(row, projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
+      post: withReply(row, withShared(row, withCharacter(row, withPick(row, projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
         views: views.map((v) => ({ atMs: v.atMs, value: v.reach })),
         counts: readings.map((x) => ({ atMs: x.atMs, value: x.rate.kind === 'measured' ? x.rate.level : firstCount(x) })),
         perMinute: (() => {
@@ -1370,7 +1411,7 @@ export async function buildRising(
           return g === null ? null : Math.round(g);
         })(),
         tickersInReplies: crypto.get(row.item_id)?.othersTickers ?? null,
-      }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup))),
+      }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup)))),
       sameName: postCoins(row.story_id === null ? undefined : coinsByStory.get(row.story_id), lookup, checks.get(row.item_id) ?? null).sameName,
       at: atOf(row),
       fyp: !coinListHeld && (byViews || byCoin || byRunning || byKeyShare || byKeyAuthor),
@@ -1567,6 +1608,12 @@ async function withMatches(
     if (base.match?.kind === 'matched') continue;
     const f = facts.get(address);
     if (f === undefined) continue;
+    /* ★ AN OLDER STORY COIN STANDS ONLY WHILE ALIVE (Policy.oneCoin.olderOnCard, older-on-card.ts; the owner,
+       2026-12-02: $JAMES, made a month before for Elon's first "Starlink saves lives", with no market left,
+       shown on his second). The owner confirmed it for the story, not for every later post: a coin older than
+       the post with no market now is off the card, and the card falls through to the runner's pick or none.
+       A post whose own evidence proves the coin (above, `story`) keeps it — that is a fact about this post. */
+    if (policy.oneCoin.olderOnCard.on && !standsOnCard(olderVerdictOf(f, postedAt.get(itemId) ?? null, nowMs, policy))) continue;
     const coin = projectCoin(f, options);
     const { weighedHere, launchedAfterMs } = factsAgainst(itemId, address, coin);
     const evidence: WireCoinEvidence = {

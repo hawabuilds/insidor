@@ -3069,6 +3069,35 @@ export interface OneCoinPolicy {
     readonly recheckMs: number;
   };
   /**
+   * ★ AN OLDER COIN ON A NEW POST'S CARD (policy.v289, core match/older-on-card.ts, services/project
+   * older-on-card.ts; the owner, 2026-12-02: a recurring character's coin missing from its new posts, and a
+   * dead $JAMES shown on Elon's "Starlink saves lives" a month after it was made for his first one). A coin
+   * launched more than `launchLeadMs` before the post (or at an unknown time) stands on the post's card only
+   * while it is ALIVE: its newest reading at most `aliveWithinMs` old with a market cap of `minCapUsd` or more,
+   * in a pool of `minLiquidityUsd` or more when the reading has one. A coin we have not read in that time is
+   * not alive: we cannot tell, and the card does not guess.
+   *
+   *   on         the owner's coin for a post's story (story-coins.ts) is held to it; off, any age stands
+   *   character  a post whose picture the same-character question (stored answers, live or nightly) said is
+   *              a narrative's character, and never said otherwise, shows that narrative's picked coin when
+   *              it is older and alive and the card has no coin of its own. Never a push: the card's coin
+   *              carries no `picked`, and the coin gate turns away a coin older than the post
+   *
+   * Measured on the 2,651 For You cards of 26 Nov-2 Dec, each at the time its card was written: 64 showed an
+   * owner's story coin, every one older than its post (17 to 364 days); the rule keeps the 41 on $GTA, maxxing
+   * and DFMt and takes off 23 — 12 with no market or under the bars (both $JAMES cards among them), 11 not read
+   * within the day. Six of the 23 coins ran once (Kim, Learjet, Himmel, Max, Moustache, paws), weeks before
+   * the posts they were on. The same answers would have put an older live coin on 9 cards that had none:
+   * $hello on three CGI-man posts (4ねにちわ among them), $GTA on four, 攀豹豹 and DOOM on one each.
+   */
+  readonly olderOnCard: {
+    readonly on: boolean;
+    readonly character: boolean;
+    readonly aliveWithinMs: number;
+    readonly minCapUsd: number;
+    readonly minLiquidityUsd: number;
+  };
+  /**
    * ★ THE EARLY PICK (policy.v165, core match/early-pick.ts, services/runner work/early-pick.ts): a
    * coin made for the post (a link, one hop through a promotion included, or its stated name) whose
    * fresh reading is in [`minCapUsd`, `maxCapUsd`) and whose rise over `openingCapUsd` is `lead`
@@ -7130,8 +7159,15 @@ const POLICY_V1: Policy = {
      coin's address is pushed to everyone (services/runner work/maker-coin.ts).
      v286 (2026-12-03, the owner, after @woodzek's 67k-like gif was never found) adds `feed.paging.sideBySide`: an ask's
      languages at once, under one deadline.
-     v287 (2026-12-03, the owner, same miss) adds `feed.paging.carryUnread`: a window cut short owes its unread older end. */
-  version: 'policy.v287',
+     v287 (2026-12-03, the owner, same miss) adds `feed.paging.carryUnread`: a window cut short owes its unread older end.
+     v288 (2026-12-02, the owner: "you can't just let famous names through") holds SHOWBIZ (`judge.heldKinds`):
+     celebrity and artist news stays off For You even over the judge's yes, unless the viral exception lifts it
+     as a moment going viral now. Costs no runner-list coin; film and music news stays, for GTA VI's sake.
+     v289 (2026-12-02, the owner, after "no coin" on two new posts of $hello's CGI man and $NAIWA's milk frog, and a
+     dead $JAMES on Elon's second "Starlink saves lives") adds `oneCoin.olderOnCard`: an older coin stands on a new
+     post's card only while it is alive (a reading within the day at $15k in a $10k pool), the owner's story coin
+     included, and a post the same-character question tied to a narrative shows that narrative's older live coin. */
+  version: 'policy.v289',
 
   admit: {
     maxAgeMin: 240,
@@ -7408,8 +7444,16 @@ const POLICY_V1: Policy = {
        OWNER_REPEAT from policy.v250 (the owner, 2026-11-22: "never pick up those type of posts again"): a name
        or account the owner turned down three times and never kept (`ownerRepeat`, store 0183).
        PLUSH, MASCOT and REALITY_TV from policy.v255 (the owner, 2026-11-22: "any type of plushies", "these
-       mascot looking things", "any reality tv"): never wanted on the app, liftable only as viral. */
-    heldKinds: ['ADULT', 'SPORT', 'POLITICS', 'OWNER_REPEAT', 'PLUSH', 'MASCOT', 'REALITY_TV'],
+       mascot looking things", "any reality tv"): never wanted on the app, liftable only as viral.
+       SHOWBIZ held again from policy.v288 (the owner, 2026-12-02: "you can't just let famous names through",
+       unless it is a meme that is going viral now): celebrity and artist news — Taylor Swift's magazine cover,
+       Zendaya at an awards night, Ariana Grande "back in the studio" — the judge said yes to. Fourteen days of
+       For You: 91 posts named SHOWBIZ, 13 called Not a meme, none called a meme, and not one of the 286
+       runner-list coins with a picked post loses its every post to it. `viral.liftsKinds` already lifts
+       SHOWBIZ, so a famous person in a moment that is going viral (huge and fast, and the moment question
+       says people coin it) still shows. MEDIA_NEWS (film, music and game-release news) is NOT held: on the
+       same count it would take six runner coins whose only posts were GTA VI release news. */
+    heldKinds: ['ADULT', 'SPORT', 'POLITICS', 'OWNER_REPEAT', 'PLUSH', 'MASCOT', 'REALITY_TV', 'SHOWBIZ'],
     /* policy.v246: about $0.0002 a post on the open model, asked only of posts that could show. */
     adult: { on: true },
     /* policy.v250, measured 2026-11-22 on the owner's 2,733 "Not a meme" taps (reports/not-a-meme-types-2026-11-22.md):
@@ -9079,6 +9123,9 @@ const POLICY_V1: Policy = {
        bar on top let in the same 12, so there is none. Two days of picks: 344 such coins, about 40 a
        pass reads the never-read ones within the hour. */
     olderTrading: { on: true, minCarriers: 2, minCapUsd: 15_000, minLiquidityUsd: 10_000, withinMs: 172_800_000, readsPerPass: 40, recheckMs: 21_600_000 },
+    /* policy.v289: the older-trading coin's own bars ($15k in a $10k pool), alive within the day — the tape's own
+       "traded in the last day" (services/market tapeCoins). See the type for what it kept and took off. */
+    olderOnCard: { on: true, character: true, aliveWithinMs: 86_400_000, minCapUsd: 15_000, minLiquidityUsd: 10_000 },
     /* policy.v165 (the owner, 2026-10-24: "make sure I would've caught the right baldcat coin early
        before it took off"). The bar is the read-only replay's best under $20K (tools/sub20k-replay.ts,
        21-24 Oct, "climb 5x cap≥12K ≤30m link"): 12.7 picks a day, 9.3 on posts on For You before the

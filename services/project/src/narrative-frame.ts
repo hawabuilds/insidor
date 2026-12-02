@@ -283,7 +283,9 @@ async function cardCoins(db: Db, itemIds: readonly string[], nowMs: number): Pro
       itemId: c.item_id,
       /* The card does not say when the owner confirmed it; the newest call is decided on the card. */
       confirmed: confirmed && address !== null ? { address, atMs: 0, owner: evidence['ownerChecked'] === true } : null,
-      proven: matched && !confirmed ? address : null,
+      /* A card showing the same character's older coin (older-on-card.ts) took it from a narrative's own
+         pick: counted here as this post's proof, the narrative would be proving its pick with itself. */
+      proven: matched && !confirmed && evidence['sameCharacter'] !== true ? address : null,
       listed: kind === 'pending' || kind === 'unchecked' || kind === undefined ? null : listed.get(c.item_id) ?? [],
     });
   }

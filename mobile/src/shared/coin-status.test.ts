@@ -101,6 +101,16 @@ test('★ the owner\'s coin for the story says "Coin for this story", never "Lin
   assert.deepEqual(evidenceFacts({ linksPost: true, samePicture: null, launchedAfterMs: null, storyCoin: true }), ['Links this post']);
 });
 
+test('★ the same character\'s older coin says "Same character" and when it launched, never "Coin for this post"', () => {
+  const e = decodeCoinEvidence({ linksPost: null, samePicture: null, launchedAfterMs: -1_209_600_000, sameCharacter: true });
+  assert.equal(e.sameCharacter, true);
+  assert.deepEqual(evidenceFacts(e), ['Same character', 'Launched 14d before']);
+  /* Only a literal true from the server is said. */
+  assert.equal(decodeCoinEvidence({ linksPost: null, samePicture: null, launchedAfterMs: null, sameCharacter: 'yes' }).sameCharacter, undefined);
+  /* The post's own proof is what the card says when it has one. */
+  assert.deepEqual(evidenceFacts({ linksPost: true, samePicture: null, launchedAfterMs: null, sameCharacter: true }), ['Links this post']);
+});
+
 test("a coin the poster's own profile names says so, as a fact beside the others", async () => {
   const { decodeCoinEvidence } = await import('./api/decode.ts');
   const e = decodeCoinEvidence({ linksPost: null, samePicture: null, launchedAfterMs: 3_600_000, posterBioNamesCoin: true });

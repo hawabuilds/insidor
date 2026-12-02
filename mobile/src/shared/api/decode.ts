@@ -1173,6 +1173,8 @@ export function decodeCoinEvidence(raw: unknown, path = '$.evidence'): CoinEvide
     launchedAfterMs: typeof after === 'number' && Number.isFinite(after) ? after : null,
     /* Only a literal true: anything else is not the owner's coin for the story. */
     ...(o['storyCoin'] === true ? { storyCoin: true as const } : {}),
+    /* Only a literal true: the same character's coin, made before the post. */
+    ...(o['sameCharacter'] === true ? { sameCharacter: true as const } : {}),
     /* The server's `posterBioNamesCoin`; only a literal true is said. */
     ...(o['posterBioNamesCoin'] === true ? { posterBio: true as const } : {}),
     /* The coin picked for the post (one post, one coin); only a literal true. */

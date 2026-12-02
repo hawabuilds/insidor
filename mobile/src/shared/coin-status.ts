@@ -212,6 +212,10 @@ function gap(ms: number): string {
  * ★ "Coin for this story" (the owner, 2026-10-14): the owner confirmed this coin on another post
  * about the same story. Said instead of "Links this post", never with it: when the post proves
  * the coin itself, the proof is what the card says.
+ *
+ * ★ "Same character" (the owner, 2026-12-02, $hello's CGI man in a new scene): the post's picture was
+ * said to show the same character as posts this coin was made for, and the coin is older than the post
+ * (its "Launched … before" says so beside it). A fact about two pictures, never "Coin for this post".
  */
 /**
  * Whether the card's coin is the post's own: always, but for the highest of the post's trading coins
@@ -228,6 +232,7 @@ export function evidenceFacts(e: CoinEvidence): readonly string[] {
   const out: string[] = [];
   if (e.linksPost === true) out.push('Links this post');
   else if (e.storyCoin === true) out.push('Coin for this story');
+  else if (e.sameCharacter === true) out.push('Same character');
   if (e.samePicture === true) out.push('Same picture');
   if (e.posterBio === true) out.push("The poster's bio names this coin");
   if (e.launchedAfterMs !== null) out.push(e.launchedAfterMs >= 0 ? `Launched ${gap(e.launchedAfterMs)} after` : `Launched ${gap(-e.launchedAfterMs)} before`);

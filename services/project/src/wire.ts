@@ -210,6 +210,12 @@ export interface WireCoinEvidence {
       itself: the card says "Coin for this story", never "Links this post" (services/project
       story-coins.ts). Absent on every coin this post's own evidence or the owner's call on it settled. */
   readonly storyCoin?: true;
+  /** The post's picture was asked about beside a narrative's picture and the answer was the same character
+      (Policy.oneCoin.olderOnCard.character, services/project older-on-card.ts): this is that narrative's coin,
+      launched before the post and trading now. The card says "Same character", a fact about the pictures —
+      never "Coin for this post", never the owner's confirmation. Never on a coin that is `picked`, so no push
+      reads it as one. Absent on every other coin. */
+  readonly sameCharacter?: true;
   /** One post, one coin (Policy.oneCoin.mode 'live'): this is the coin picked for the post by who is
       buying it — the card says "Coin for this post". The facts above still say only what holds. */
   readonly picked?: true;

@@ -228,6 +228,9 @@ export type { RaceBars } from './match/coin-race.ts';
 /* An older coin the post's own coins name, still trading: listed with the post's coins (match/older-trading.ts). */
 export { carriedNames, olderTradingCoins } from './match/older-trading.ts';
 export type { OlderCoin, OlderTradingBars, TiedCoin } from './match/older-trading.ts';
+/* Whether an older coin may stand on a new post's card, and the coin a post's picture names by its character (match/older-on-card.ts). */
+export { characterCoin, olderCoinVerdict, standsOnCard } from './match/older-on-card.ts';
+export type { CharacterAnswer, OlderCoinBars, OlderCoinReading, OlderCoinVerdict } from './match/older-on-card.ts';
 /* The coin-first route onto For You: what the runner does for a post a running coin links, and whether it joins (match/coin-first.ts). */
 export { coinFirstAdmits, coinFirstBars, coinFirstStep, firstTie, inRouteAge } from './match/coin-first.ts';
 export type { CoinFirstAdmitFacts, CoinFirstBars, CoinFirstStep, CoinFirstTarget, CoinFirstTie } from './match/coin-first.ts';

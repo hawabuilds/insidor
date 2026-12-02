@@ -62,3 +62,13 @@ test('a held post is recorded with its kind; anything else with no detail', () =
 test('the owner\'s "Is a meme" still wins over a held kind', () => {
   assert.equal(postStanding({ ...ROW, kind_label: 'SPORT', owner_call: 'meme' }, P), 'passes');
 });
+
+test('★ live policy holds celebrity news over a yes, and lets it back only as a viral moment (policy.v288, the owner: "you can\'t just let famous names through")', () => {
+  const swift = { ...ROW, item_id: 'x:2128113256459907179', body: 'TAYLOR SWIFT FOR THE HOLLYWOOD REPORTER', proposed_name: 'SWIFT', kind_label: 'SHOWBIZ' };
+  assert.equal(postStanding(swift, DEFAULT_POLICY), 'not_memeable');
+  assert.equal(postHeldKind(swift, DEFAULT_POLICY), 'SHOWBIZ');
+  assert.ok(DEFAULT_POLICY.judge.viral.liftsKinds.includes('SHOWBIZ'), 'the viral exception still lifts it');
+  assert.ok(DEFAULT_POLICY.judge.viral.passKinds.includes('SHOWBIZ'), 'and a SHOWBIZ kind answer passes that route');
+  const filmNews = { ...swift, kind_label: 'MEDIA_NEWS' };
+  assert.equal(postStanding(filmNews, DEFAULT_POLICY), 'passes', 'film and game-release news is not held (GTA VI runners)');
+});
