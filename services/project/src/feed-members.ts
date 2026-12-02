@@ -20,6 +20,15 @@
  *   - ★ And so does a post named ADULT (store 0181 internal.adult_post; the owner, 2026-11-19: porn never
  *     reaches the app). The one judge's answer that takes a member out: not a matter of taste but of
  *     what the picture shows. Nothing restores it but the owner deleting its mark.
+ *   - ★ And so does a post LET IN BEFORE ITS CHECK FINISHED (`withdrawPendingKind`, Policy.rising.pendingKind;
+ *     the owner's 2 Dec taps on a rain mascot, a plush bear and a Sarkozy verdict). The judge's yes and the
+ *     kind question's answer about that yes are one check filed in two steps, a minute or more apart, and a
+ *     frame in between can show the post. When the kind answer for the very answer that let it in arrives
+ *     within the window after it joined, is a held kind, and the live frame holds it for that kind now, the
+ *     post was never meant to be shown: it is withdrawn, after the owner's calls, unless his newest call is
+ *     "meme" (that call passes it, and restores it as for any withdrawal). This is NOT the judge changing its
+ *     mind: a re-score, a new prompt or a kind asked long after leaves the member where it is, as above.
+ *     Nothing else restores it.
  *
  * ★ EACH MEMBER'S CARD IS KEPT CURRENT WHILE IT CAN BE. A member in this run's frame or day window
  * gets this run's card; older members are re-projected a few at a time, longest-untried first
@@ -34,6 +43,8 @@
  * the savepoint would let a membership failure abort the whole frame.
  */
 
+import type { Policy } from '@insidor/contracts/policy.ts';
+import { heldKind } from '@insidor/core';
 import type { Db } from '@insidor/store';
 
 /** A projected card (rising.ts `WireRisingPost`), stored whole; only its id is read here, so this
@@ -182,4 +193,74 @@ export async function writeMembership(
       [now],
     );
   });
+}
+
+/** What the store says about one For You member whose kind check may have finished after it joined. */
+export interface PendingKindFact {
+  /** When it joined For You (`first_shown_at`). */
+  readonly firstShownMs: number;
+  /** The kind question's answer for the judge answer that let it in (internal.kind_asked), and when it came. */
+  readonly kind: string | null;
+  readonly kindAtMs: number;
+  /** The owner's newest call on the post (0054), or null. */
+  readonly ownerCall: string | null;
+}
+
+/**
+ * Whether a member let in before its kind check finished is withdrawn (the header): the kind answer came
+ * after the join and within `rising.pendingKind.windowMs` of it, it names a held kind by exactly the
+ * projector's test (core `heldKind` over `judge.heldKinds`, as rising.ts `postHeldKind`), the live frame
+ * holds the post for that same kind now (`frameHeld`, rising.ts `RisingFrame.heldBy`), and the owner's
+ * newest call is not "meme".
+ */
+export function pendingKindWithdraws(fact: PendingKindFact, frameHeld: string | undefined, policy: Policy): boolean {
+  const w = policy.rising.pendingKind;
+  if (!w.on || fact.ownerCall === 'meme') return false;
+  const after = fact.kindAtMs - fact.firstShownMs;
+  if (!(after > 0 && after <= w.windowMs)) return false;
+  const held = heldKind(fact.kind, policy.judge.heldKinds);
+  return held !== null && frameHeld === held;
+}
+
+/**
+ * After the owner's calls (writeMembership): For You's members the live frame holds by a kind (`held`, the
+ * frame's `heldBy` for the posts not on it now) that were let in before their kind check finished are
+ * withdrawn. The judge answer that let one in is its newest post-question answer at or before it joined; its
+ * kind answer is the kind question's note on that very answer (0095). Its own savepoint, so a failed read
+ * leaves the members as they were and the frame still commits. Returns the posts withdrawn.
+ */
+export async function withdrawPendingKind(db: Db, nowMs: number, held: ReadonlyMap<string, string>, policy: Policy): Promise<readonly string[]> {
+  if (!policy.rising.pendingKind.on || held.size === 0 || !(await migrated(db))) return [];
+  const out = await guarded(db, 'feed_members_pending_kind', async () => {
+    const rows = await db.query<{ item_id: string; first_shown_at: Date | string; kind: string | null; asked_at: Date | string; owner_call: string | null }>(
+      `select f.item_id, f.first_shown_at, ka.kind, ka.asked_at,
+              (select o.verdict from internal.owner_feedback o
+                where o.subject_kind = 'post' and o.item_id = f.item_id
+                order by o.created_at desc, o.id desc limit 1) as owner_call
+         from public.feed_post f
+         join lateral (select pj.judged_at from internal.post_judgement pj
+                        where pj.item_id = f.item_id and pj.prompt_id not like 'post-kind%' and pj.judged_at <= f.first_shown_at
+                        order by pj.judged_at desc, pj.id desc limit 1) a on true
+         join internal.kind_asked ka on ka.item_id = f.item_id and ka.answer_judged_at = a.judged_at
+        where f.feed_id = 'fyp' and f.withdrawn_at is null and f.item_id = any($1::text[])`,
+      [[...held.keys()]],
+    );
+    const ids = rows
+      .filter((r) => pendingKindWithdraws({
+        firstShownMs: new Date(r.first_shown_at).getTime(),
+        kind: r.kind,
+        kindAtMs: new Date(r.asked_at).getTime(),
+        ownerCall: r.owner_call,
+      }, held.get(r.item_id), policy))
+      .map((r) => r.item_id);
+    if (ids.length > 0) {
+      await db.query(
+        `update public.feed_post set withdrawn_at = $1::timestamptz where feed_id = 'fyp' and withdrawn_at is null and item_id = any($2::text[])`,
+        [new Date(nowMs).toISOString(), ids],
+      );
+      console.log(`feed members: withdrew ${ids.length} For You post(s) let in before their kind check held them: ${ids.join(', ')}`);
+    }
+    return ids;
+  });
+  return out ?? [];
 }

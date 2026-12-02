@@ -337,6 +337,16 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       /* ★ A key person's post about a running coin (services/runner work/key-people.ts): "@rajgokal just posted,
          and $JENSEN is running" / '"if you're in high fashion…". $170K cap, $1.9M traded in the last hour.' Facts only: who
          posted, the coin, and its market — never why we tied them. */
+      /* ★ A coined post's maker posted the coin's address (services/runner work/maker-coin.ts): "@AbhinavXJ posted
+         $Jellykit's address" / '"Someone launched a coin on pumpfun for Jellykit…". $52K cap, $40K traded in the last
+         hour.' Facts only: who posted the address, the coin, its market — never that we call them its maker. */
+      if (f['makerPost'] === true) {
+        const v = n(f['mcUsd']);
+        const traded = n(f['volume1hUsd']);
+        const market = [v === null || v <= 0 ? null : `$${compact(v)} cap`, traded === null || traded <= 0 ? null : `$${compact(traded)} traded in the last hour`].filter((x): x is string => x !== null);
+        const said = words !== null ? `"${words}".` : 'A new post.';
+        return { title: `${who === '' ? 'The poster' : who} posted ${possessive(ticker(f))} address`, body: market.length === 0 ? said : `${said} ${market.join(', ')}.` };
+      }
       if (f['keyPerson'] === true) {
         const v = n(f['mcUsd']);
         const traded = n(f['volume1hUsd']);

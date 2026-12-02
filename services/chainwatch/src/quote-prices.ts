@@ -50,6 +50,9 @@ export function createQuotePrices(deps: {
   let failures = 0;
 
   const refresh = async (): Promise<void> => {
+    /* A price past `FRESH_MS` prices nothing; let it go, so the keep holds only tokens still traded in (a
+       trade in one asks for it again). Without this every token ever priced stayed for the process's life. */
+    for (const [m, p] of prices) if (deps.now() - p.at >= FRESH_MS) prices.delete(m);
     const mints = [...new Set([...asked, ...prices.keys()])].slice(0, KEEP_MAX);
     if (mints.length === 0) return;
     for (let i = 0; i < mints.length; i += deps.source.batch) {

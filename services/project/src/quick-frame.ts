@@ -52,12 +52,12 @@ import { PgFeedRejectionRepo, type Db } from '@insidor/store';
 
 import { recordAdmitted } from './coin-first.ts';
 import { beyondCap } from './late-no-coin.ts';
-import { loadMembership, writeMembership } from './feed-members.ts';
+import { loadMembership, withdrawPendingKind, writeMembership } from './feed-members.ts';
 import { keepFeedHistory } from './feed-history.ts';
 import { changedPosts, lockForYou, type QuickCursor } from './for-you-lock.ts';
 import { loadNameIdeas, writeNameIdeas } from './post-match.ts';
 import { onePolicy, type AnswerPolicies } from './judge-cutoff.ts';
-import { buildRising, forYouBarCheck, kindDetail, loadCandidates, mergeForYou, varied, writeRising, type WireRisingPost } from './rising.ts';
+import { buildRising, forYouBarCheck, heldOffForYou, kindDetail, loadCandidates, mergeForYou, varied, writeRising, type WireRisingPost } from './rising.ts';
 import { barCrossers } from './bar-cross.ts';
 import { replaceSameNameCoins } from './same-name.ts';
 import type { WireCoinLink } from './wire.ts';
@@ -251,6 +251,8 @@ export async function quickForYou(db: Db, nowMs: Millis, cursor: QuickCursor, po
   await writeNameIdeas(db, await loadNameIdeas(db, fresh), fresh);
   await writeRising(db, 'fyp', fyp);
   if (membership !== null) await writeMembership(db, nowMs, { fyp: [...added, ...replaced, ...lateJoins], popular: [] }, [], []);
+  /* ★ A changed member let in before its kind check finished, which that check now holds (feed-members.ts, policy.v283). */
+  if (membership !== null) await withdrawPendingKind(db, nowMs, heldOffForYou(frame.heldBy, [...fyp, ...lateJoins]), policy);
   await recordAdmitted(db, added.filter((p) => frame.coinFirst?.has(p.id) === true).map((p) => p.id), nowMs);
   await keepFeedHistory(db, nowMs);
   return { changed: ids.length, added: added.length, removed: left.length, wrote: true };

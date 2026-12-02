@@ -78,6 +78,7 @@ export { PgResurfacingRepo, type ResurfaceAsk, type StoredShare } from './repo/r
 export type { ShadowPair } from './repo/judge-shadow.ts';
 export { PgOwnerAlertRepo } from './repo/owner-alerts.ts';
 export { PgKeyPeopleRepo, type KeyPostAnswer } from './repo/key-people.ts';
+export { PgMakerCoinRepo, type AddressPost, type MakerCoinedPost } from './repo/maker-coin.ts';
 export type { OwnerAlert } from './repo/owner-alerts.ts';
 export { PgRecallRepo } from './repo/recall.ts';
 export { PgFinderRepo } from './repo/finders.ts';

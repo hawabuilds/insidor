@@ -14,7 +14,7 @@ import type { PushSender } from '@insidor/contracts/ports/people.ts';
 import { deliverQueued, type Db } from '@insidor/notify/deliver.ts';
 import { checkLaunches } from '@insidor/notify/launch.ts';
 
-import { migratedDb } from './db.ts';
+import { chartLive, migratedDb } from './db.ts';
 
 const P = DEFAULT_POLICY.notify;
 const MIN = 60_000;
@@ -23,12 +23,14 @@ const iso = (ms: number) => new Date(ms).toISOString();
 /* A separator after the number, so Coin1 and Coin11 never pad to the same address. */
 const mint = (i: number) => `Coin${i}Z`.padEnd(40, '1');
 
-async function setup() {
+async function setup(opts: { readonly chainwatch?: false } = {}) {
   const db = (await migratedDb()) as unknown as Db;
   const sent: string[] = [];
   const push: PushSender = { configured: true, publicKey: 'PUB', send: async (_t, m) => (sent.push(m.title), 'sent') };
   await db.query(`insert into people.profile (user_id, name) values ('u1', 'u1')`);
   await db.query(`insert into people.push_subscription (endpoint, user_id, p256dh, auth) values ('https://push.example/u1', 'u1', 'p', 'a')`);
+  /* Chainwatch writing through every clock below (the latest is NOW + 33 min): pushes are not held for an outage. */
+  if (opts.chainwatch !== false) await chartLive(db, NOW + 60 * MIN);
   /* A post first on For You an hour ago; its card's coin as the projector writes a pick. */
   const post = async (id: string, coin: { address: string; ticker: string; cap: number; launchedAgoMin: number; launchpad?: false; racingCoins?: readonly unknown[] } | null) => {
     /* The launchpad's own row for the coin (notify coin-gate.ts): only a coin it saw launch is pushed. */
@@ -213,4 +215,24 @@ test('★ a coin under twenty minutes old waits five minutes: pushed once it hol
   assert.equal(await launches(), 0, 'and spent: a later bounce is never pushed');
   assert.deepEqual(await deliver(), ['push']);
   assert.deepEqual(sent, ['$HOLDS launched for a post you may have seen']);
+});
+
+test('★ chainwatch down: a due push is held, unspent, and sent once the chart is live again (policy.v282)', async () => {
+  /* 1-2 Dec: chainwatch down 29 hours, every screen blind, six $BUFFETT copies pushed to everyone unscreened. */
+  const { db, sent, post, deliver } = await setup({ chainwatch: false });
+  let clock = NOW;
+  const launches = () => checkLaunches(db, { policy: P, now: () => clock, onPick: true });
+  await post('x:o1', null);
+  assert.equal(await launches(), 0, 'the first look');
+  await post('x:o1', { address: mint(31), ticker: 'BUFFETT', cap: 90_000, launchedAgoMin: 40 });
+  await chartLive(db, NOW - 20 * MIN);
+  assert.equal(await launches(), 0, 'the newest candle is twenty minutes old: held');
+  const spent = await db.query<{ key: string }>(`select key from people.pipeline_seen where stream = 'launch' and key <> '#seeded'`);
+  assert.deepEqual(spent, [], 'held, not spent');
+  clock = NOW + 2 * MIN;
+  await chartLive(db, NOW + MIN);
+  assert.equal(await launches(), 1, 'chainwatch writes again: judged by the screens and sent');
+  assert.equal(await launches(), 0, 'once');
+  assert.deepEqual(await deliver(), ['push']);
+  assert.deepEqual(sent, ['$BUFFETT launched for a post you may have seen']);
 });

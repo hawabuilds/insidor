@@ -162,9 +162,26 @@ test('a reply names the first post of its thread; a first post and an unsaid one
     AT,
   );
   assert.equal(reply.threadOf, 'x:2125478838293651888');
+  /* The post it answers is @bruceflips's reply, not the zoo's post: the two are told apart. */
+  assert.equal(reply.replyTo, 'x:2125479743613292653');
+  assert.equal(reply.replyToAuthor, undefined);
   const first = toItem({ id: '2125478838293651888', text: 'first steps', author: { id: '4886662988' }, isReply: false, conversationId: '2125478838293651888' }, AT);
   assert.equal(first.threadOf, undefined);
   assert.equal(toItem(PLAIN, AT).threadOf, undefined);
+  assert.equal(first.replyTo, undefined);
+  assert.equal(toItem(PLAIN, AT).replyTo, undefined);
+});
+
+/* A reply to the thread's first post, with the account it answers: both named, so the card can
+   draw the post above the reply with its account's face. */
+test('a reply names the post it answers and that post’s account', () => {
+  const reply = toItem(
+    { id: '2128142545326944482', text: '@ngnchiikawa まぁそういうこともあるわな', author: { id: '77' }, isReply: true, inReplyToId: '2128142252660904086', inReplyToUserId: '1234', conversationId: '2128142252660904086' },
+    AT,
+  );
+  assert.equal(reply.replyTo, 'x:2128142252660904086');
+  assert.equal(reply.replyToAuthor, 'x:1234');
+  assert.equal(reply.threadOf, 'x:2128142252660904086');
 });
 
 /* The vendor nests the quoted post whole inside a quote post. Shaped on the owner's example

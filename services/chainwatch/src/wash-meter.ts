@@ -22,6 +22,17 @@
  * quiet for `ROUND_TRIP_MS` keeps only its sizes. A restart starts again: `since` says when, so the tab
  * shows "since 17:44" rather than an hour it did not watch.
  *
+ * ★ A QUIET WALLET IS THREE NUMBERS, NOT THREE TRADES (2026-12-02, the out-of-memory crashes of 29 Nov
+ * and 1 Dec). An hour of the relay is about 1.5 million trade legs (435 a second, chart.ts), many of them
+ * a wallet's only trade of a coin, so the hour holds the best part of a million (coin, wallet) entries.
+ * Kept as trade objects in two arrays each they came to about 500 MB, replayed at the relay's rate: a
+ * quarter of the process's heap. So a wallet's trades are objects only while the round-trip window can
+ * still match them (`recent`, null once quiet), and its last sizes are plain numbers on the wallet with a
+ * bit each for "already counted": about 250 MB on the same replay. The counting is unchanged, trade for
+ * trade (checked against the old meter on random streams): a leg still inside the window and still among
+ * the last sizes is marked counted in both places (`seq` ties the two), so a round trip is never counted
+ * again as a repeat.
+ *
  * What breaks if changed carelessly: counting a trade twice. Each leg carries whether it was counted, and a
  * repeat run only adds the earlier trades not already counted; without that a bot's round trips would be
  * counted twice and its "real" share go below nothing.
@@ -36,6 +47,7 @@ export const ROUND_TRIP_SHARE = 0.05;
 /** V2: a dollar size within this share of the wallet's last this many trades. */
 export const REPEAT_SHARE = 0.01;
 export const REPEAT_RUN = 3;
+/* A wallet holds its REPEAT_RUN sizes as three fields (`Wallet.s0`–`s2`): a longer run needs a field more. */
 /** A wallet's trades held for the round-trip check, at most. */
 const RECENT_PER_WALLET = 20;
 /** Coins held at once; past it the longest quiet is forgotten first. */
@@ -46,14 +58,29 @@ interface Leg {
   readonly tokens: number;
   readonly usd: number | null;
   readonly t: number;
+  /** Which of the wallet's priced trades this was (0, 1, …); -1 when unpriced, so never a size. */
+  readonly seq: number;
   counted: boolean;
 }
 
 interface Wallet {
-  recent: Leg[];
-  /** The last sizes, newest last, each with whether it was counted already. */
-  sizes: Leg[];
+  /** Its trades within `ROUND_TRIP_MS`, oldest first, at most `RECENT_PER_WALLET`; null once quiet that long. */
+  recent: Leg[] | null;
+  /** Its last priced trades' dollars, oldest first: `n` of `s0`, `s1`, `s2` are set (REPEAT_RUN of them). */
+  s0: number;
+  s1: number;
+  s2: number;
+  n: number;
+  /** Bit i set: size i was counted already. */
+  counted: number;
+  /** How many priced trades it has made: the next one's `seq`. */
+  priced: number;
+  /** Its last priced trade's time (its last trade's is `recent`'s last, while it has one). */
+  sizedAt: number;
 }
+
+/** Size i of a wallet, oldest first. */
+const sizeAt = (w: Wallet, i: number): number => (i === 0 ? w.s0 : i === 1 ? w.s1 : w.s2);
 
 interface Minute {
   total: number;
@@ -106,28 +133,34 @@ export class WashMeter {
 
     let w = c.wallets.get(wallet);
     if (w === undefined) {
-      w = { recent: [], sizes: [] };
+      w = { recent: null, s0: 0, s1: 0, s2: 0, n: 0, counted: 0, priced: 0, sizedAt: 0 };
       c.wallets.set(wallet, w);
     }
-    w.recent = w.recent.filter((l) => atMs - l.t <= ROUND_TRIP_MS);
-    const leg: Leg = { buy, tokens, usd: dollars, t: atMs, counted: false };
+    const recent = w.recent === null ? [] : w.recent.filter((l) => atMs - l.t <= ROUND_TRIP_MS);
+    w.recent = recent;
+    const leg: Leg = { buy, tokens, usd: dollars, t: atMs, seq: dollars === null ? -1 : w.priced, counted: false };
+    /* The seq of size 0; size i is seq `first + i`. */
+    const first = w.priced - w.n;
 
     /* V1: the other side within the window, for about the same tokens, not yet counted. */
-    const other = w.recent.find((l) => l.buy !== buy && !l.counted && tokens > 0 && Math.abs(l.tokens - tokens) <= ROUND_TRIP_SHARE * Math.max(l.tokens, tokens));
+    const other = recent.find((l) => l.buy !== buy && !l.counted && tokens > 0 && Math.abs(l.tokens - tokens) <= ROUND_TRIP_SHARE * Math.max(l.tokens, tokens));
     if (other !== undefined) {
       other.counted = true;
+      if (other.seq >= first) w.counted |= 1 << (other.seq - first);
       leg.counted = true;
       m.round += (other.usd ?? 0) + (dollars ?? 0);
     }
 
     /* V2: the same dollar size as the wallet's last REPEAT_RUN trades. */
     if (dollars !== null) {
-      const run = w.sizes.slice(-REPEAT_RUN);
-      if (run.length === REPEAT_RUN && run.every((s) => s.usd !== null && Math.abs(s.usd - dollars) <= REPEAT_SHARE * dollars)) {
-        for (const s of run) {
-          if (!s.counted) {
-            s.counted = true;
-            m.repeat += s.usd ?? 0;
+      let run = w.n === REPEAT_RUN;
+      for (let i = 0; run && i < w.n; i += 1) run = Math.abs(sizeAt(w, i) - dollars) <= REPEAT_SHARE * dollars;
+      if (run) {
+        for (let i = 0; i < w.n; i += 1) {
+          if ((w.counted & (1 << i)) === 0) {
+            w.counted |= 1 << i;
+            m.repeat += sizeAt(w, i);
+            for (const l of recent) if (l.seq === first + i) l.counted = true;
           }
         }
         if (!leg.counted) {
@@ -135,11 +168,18 @@ export class WashMeter {
           m.repeat += dollars;
         }
       }
-      w.sizes.push(leg);
-      if (w.sizes.length > REPEAT_RUN) w.sizes.shift();
+      /* The new size goes last; past REPEAT_RUN the oldest goes, and its bit with it. */
+      const bit = leg.counted ? 1 : 0;
+      if (w.n === 0) { w.s0 = dollars; w.counted = bit; }
+      else if (w.n === 1) { w.s1 = dollars; w.counted |= bit << 1; }
+      else if (w.n === 2) { w.s2 = dollars; w.counted |= bit << 2; }
+      else { w.s0 = w.s1; w.s1 = w.s2; w.s2 = dollars; w.counted = (w.counted >> 1) | (bit << 2); }
+      if (w.n < REPEAT_RUN) w.n += 1;
+      w.priced += 1;
+      w.sizedAt = atMs;
     }
-    w.recent.push(leg);
-    if (w.recent.length > RECENT_PER_WALLET) w.recent.shift();
+    recent.push(leg);
+    if (recent.length > RECENT_PER_WALLET) recent.shift();
   }
 
   /** The coin's last hour (or since the meter started); null for a coin not traded in it. */
@@ -169,9 +209,9 @@ export class WashMeter {
         continue;
       }
       for (const [wallet, w] of c.wallets) {
-        const last = w.recent[w.recent.length - 1]?.t ?? w.sizes[w.sizes.length - 1]?.t ?? 0;
+        const last = w.recent?.[w.recent.length - 1]?.t ?? (w.n > 0 ? w.sizedAt : 0);
         if (nowMs - last > MINUTES * MINUTE_MS) c.wallets.delete(wallet);
-        else if (nowMs - last > ROUND_TRIP_MS) w.recent = [];
+        else if (nowMs - last > ROUND_TRIP_MS) w.recent = null;
       }
     }
   }

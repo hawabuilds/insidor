@@ -67,7 +67,7 @@ test('★ the bar holds a post back only when set, with a number, and never over
 
 test('★ the safety net: a plain no with a net score passes only while it is on, never over a held kind, a shill or the owner', () => {
   const NET = { ...DEFAULT_POLICY, judge: { ...DEFAULT_POLICY.judge, coinModel: { ...DEFAULT_POLICY.judge.coinModel, on: true } } };
-  const net = { ...NO, net_add: true };
+  const net = { ...NO, net_add: true, kind_label: 'OTHER' };
   assert.equal(postRoute(net).route, null, 'off (the default): the stored score is not read');
   assert.deepEqual(postRoute(net, NET), { why: 'passes', route: 'net' });
   assert.equal(postRoute({ ...NO, net_add: false }, NET).route, null, 'a score under the threshold');
@@ -75,4 +75,22 @@ test('★ the safety net: a plain no with a net score passes only while it is on
   assert.equal(postRoute(net, NET, { others: false, shill: true }).route, null, 'a shill never');
   assert.equal(postRoute({ ...net, owner_call: 'not' }, NET).route, null, "the owner's Not a meme wins");
   assert.equal(postRoute({ ...ROW, confidence: 0.1, net_add: true }, NET).route, null, 'an unsure yes is not a no');
+});
+
+test('★ the safety net carries only the kinds it lists: no headline, fan post, ad or tragedy, and nothing not yet asked (policy.v283)', () => {
+  const NET = { ...DEFAULT_POLICY, judge: { ...DEFAULT_POLICY.judge, coinModel: { ...DEFAULT_POLICY.judge.coinModel, on: true } } };
+  const net = { ...NO, net_add: true };
+  assert.equal(postRoute({ ...net, kind_label: 'OTHER' }, NET).route, 'net');
+  assert.equal(postRoute({ ...net, kind_label: ' other ' }, NET).route, 'net', 'read as the model may vary it');
+  /* The owner's 2 Dec Not a meme taps: @WatcherGuru's Goldman Sachs and Instagram headlines, both CORP_NEWS. */
+  for (const kind_label of ['CORP_NEWS', 'MEDIA_NEWS', 'FANDOM', 'AD', 'TRAGEDY', 'SHOWBIZ']) assert.equal(postRoute({ ...net, kind_label }, NET).route, null, kind_label);
+  assert.equal(postRoute({ ...net, kind_label: null }, NET).route, null, 'no kind for this answer yet: no pass yet');
+  assert.equal(postRoute({ ...net, kind_label: 'POLITICS' }, NET).route, null, 'a held kind as before');
+  /* Only the net: a yes the kind question named a fan post or film news still passes, as `heldKinds` says. */
+  assert.equal(postRoute({ ...ROW, kind_label: 'FANDOM' }, NET).route, 'judge');
+  assert.equal(postRoute({ ...ROW, kind_label: 'CORP_NEWS' }, NET).route, 'judge');
+  const EMPTY = { ...NET, judge: { ...NET.judge, coinModel: { ...NET.judge.coinModel, netKinds: [] } } };
+  assert.equal(postRoute({ ...net, kind_label: 'OTHER' }, EMPTY).route, null, 'an empty list closes the route');
+  const ADULT_LISTED = { ...NET, judge: { ...NET.judge, heldKinds: [], coinModel: { ...NET.judge.coinModel, netKinds: ['OTHER', 'ADULT'] } } };
+  assert.equal(postRoute({ ...net, kind_label: 'ADULT' }, ADULT_LISTED).route, null, 'ADULT never, whatever either list says');
 });

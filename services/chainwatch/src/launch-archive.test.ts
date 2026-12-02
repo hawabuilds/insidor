@@ -136,3 +136,35 @@ test('take-off marks: the first time a coin reached each cap and each multiple o
   assert.equal(b.outcomeRecord(c, '24h').reachedAt['100k'], T0 + 3 * H);
   assert.equal(b.outcomeRecord(c, '24h').reachedAt['10x'], T0 + 3 * H);
 });
+
+test('★ holders are counted as they come, never by listing them per trade: the cap at 5,000 holds, also on a state saved before the count', () => {
+  const b = launched();
+  const c = b.coins.get(COIN)!;
+  for (let i = 0; c.heldN! < 5_000; i += 1) tr(b, 'buy', `h${i}`, T0 + 40_000, 9_000, 10);
+  assert.equal(Object.keys(c.held).length, 5_000);
+  assert.equal(c.heldCapped, false);
+  tr(b, 'buy', 'one-too-many', T0 + 41_000, 9_000, 10);
+  assert.equal(c.heldCapped, true);
+  assert.equal(c.held['one-too-many'], undefined);
+  tr(b, 'sell', 'h0', T0 + 42_000, 9_000, 10);
+  assert.equal(c.held['h0'], 0, 'a wallet already held still moves');
+
+  /* A state saved before `heldN` existed: counted once, on its next trade. */
+  const saved = JSON.parse(JSON.stringify(c)) as typeof c;
+  delete saved.heldN;
+  saved.heldCapped = false;
+  const r = new LaunchBook();
+  r.coins.set(COIN, saved);
+  tr(r, 'buy', 'another', T0 + 43_000, 9_000, 10);
+  assert.equal(saved.heldN, 5_000);
+  assert.equal(saved.heldCapped, true);
+});
+
+test('the follow state compressed off the event loop is the same file as before, and comes back the same', async () => {
+  const b = launched();
+  const bytes = await b.saveAsync(T0 + 20 * M);
+  assert.deepEqual(Buffer.from(bytes), Buffer.from(b.save(T0 + 20 * M)));
+  const back = new LaunchBook();
+  assert.equal(back.restore(bytes, T0 + 50 * M), true);
+  assert.deepEqual(back.coins.get(COIN)?.held, b.coins.get(COIN)?.held);
+});

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
-import { botBuying, dumping, fakePrice, heavyCreator, wholeCurve, NO_FACTS, screenFacts, screenPush, teamBundle, type ScreenFacts, type TradeMinute } from './push-screens.ts';
+import { botBuying, chainDown, dumping, newestCandleMs, fakePrice, heavyCreator, wholeCurve, NO_FACTS, screenFacts, screenPush, teamBundle, type ScreenFacts, type TradeMinute } from './push-screens.ts';
 
 const S = DEFAULT_POLICY.notify.launch.screens;
 const MIN = 60_000;
@@ -190,4 +190,25 @@ test('a bot-pumped coin still at its high, or a dip with real new buyers, is not
   assert.equal(dumping(dip, BED_OPEN + 41_000, S.dump), false);
   /* Selling not read: not judged. */
   assert.equal(dumping(bed.map((m) => ({ ...m, sellSol: null })), BED_OPEN + 41_000, S.dump), false);
+});
+
+test('★ chainwatch down holds every push: no candle on any coin for five minutes, or the chart not read (policy.v282)', async () => {
+  /* 1-2 Dec: the newest candle stood at 11:02 UTC for 29 hours, and six $BUFFETT copies were pushed unscreened. */
+  assert.equal(S.outageHold.on, true);
+  assert.equal(S.outageHold.staleMs, 5 * MIN);
+  assert.equal(chainDown(NOW - MIN, NOW, S.outageHold), false);
+  assert.equal(chainDown(NOW - 5 * MIN, NOW, S.outageHold), false);
+  assert.equal(chainDown(NOW - 5 * MIN - 1, NOW, S.outageHold), true);
+  assert.equal(chainDown(NOW - 29 * 60 * MIN, NOW, S.outageHold), true);
+  /* Nothing charted or the read failed: the screens cannot be shown to work, so held. */
+  assert.equal(chainDown(null, NOW, S.outageHold), true);
+  /* Switched off: as before v282, never held. */
+  assert.equal(chainDown(null, NOW, { ...S.outageHold, on: false }), false);
+
+  const newest = new Date(NOW - 2 * MIN);
+  assert.equal(await newestCandleMs({ query: async () => [{ newest }] as never }), newest.getTime());
+  assert.equal(await newestCandleMs({ query: async () => [{ newest: null }] as never }), null);
+  const logged: string[] = [];
+  assert.equal(await newestCandleMs({ query: async () => { throw new Error('timeout'); } }, (msg) => logged.push(msg)), null);
+  assert.equal(logged.length, 1);
 });

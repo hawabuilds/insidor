@@ -52,3 +52,40 @@ test('a round trip is never also a repeat; the window is an hour, or since the m
   m.prune(T0 + 200 * 60_000);
   assert.equal(m.read('C', T0 + 200 * 60_000), null, 'a coin quiet past the window is forgotten');
 });
+
+test('★ a leg counted as a round trip is not counted again as a repeat, and a repeat is not a round trip', () => {
+  /* The two rules share each leg's "counted" mark; a quiet wallet keeps its sizes as numbers (2026-12-02), so this holds the tie. */
+  const m = new WashMeter(T0 - 3_600_000);
+  m.trade('C', 'w', true, 100, 10, T0);
+  m.trade('C', 'w', false, 100, 10, T0 + 10_000);
+  m.trade('C', 'w', true, 300, 10, T0 + 20_000);
+  m.trade('C', 'w', true, 700, 10, T0 + 30_000);
+  const a = m.read('C', T0 + 40_000);
+  assert.deepEqual({ round: a?.roundTripUsd, repeat: a?.repeatUsd, total: a?.totalUsd }, { round: 20, repeat: 20, total: 40 });
+
+  const n = new WashMeter(T0 - 3_600_000);
+  for (let i = 0; i < 4; i += 1) n.trade('C', 'v', true, 100, 10, T0 + i * 1_000);
+  n.trade('C', 'v', false, 100, 12, T0 + 5_000);
+  const b = n.read('C', T0 + 10_000);
+  assert.deepEqual({ round: b?.roundTripUsd, repeat: b?.repeatUsd, total: b?.totalUsd }, { round: 0, repeat: 40, total: 52 });
+});
+
+test('★ a wallet quiet past the round-trip window keeps its sizes for the hour, and is forgotten after it', () => {
+  const m = new WashMeter(T0 - 3_600_000);
+  const at = (min: number): number => T0 + min * 60_000;
+  for (let i = 0; i < 3; i += 1) m.trade('C', 'slow', true, 100 + i, 10, at(0) + i * 1_000);
+  for (let i = 0; i < 3; i += 1) m.trade('C', 'gone', true, 100 + i, 20, at(0) + i * 1_000);
+  /* Another wallet keeps the coin trading, and the meter is pruned every minute as chart.ts does. */
+  const minutes = (from: number, to: number): void => {
+    for (let min = from; min <= to; min += 1) {
+      m.trade('C', `other${min}`, true, 5, 1 + min, at(min));
+      m.prune(at(min));
+    }
+  };
+  minutes(1, 29);
+  m.trade('C', 'slow', true, 100, 10, at(30));
+  assert.equal(m.read('C', at(30))?.repeatUsd, 40, 'thirty minutes on, the same size again is a repeat: four trades of $10');
+  minutes(30, 61);
+  m.trade('C', 'gone', true, 100, 20, at(61) + 30_000);
+  assert.equal(m.read('C', at(62))?.repeatUsd, 40, 'past the hour its sizes were forgotten: $20 again is not a repeat');
+});

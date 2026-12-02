@@ -267,8 +267,9 @@ async function main(): Promise<void> {
          asked by name every few minutes, its own loop, deadline and daily cap (loops/account-watch.ts). */
       accountWatchLoop(runtime.loopDeps.policy.feed.accountWatch.everyMs, runtime.accountWatch),
       /* The key people (`feed.keyPeople`, the owner 2026-11-24): their own posts every minute, judged at
-         once, tied to a running coin and pushed; its own loop, deadline and daily cap (loops/key-people.ts). */
-      keyPeopleLoop(runtime.loopDeps.policy.feed.keyPeople.everyMs, runtime.keyPeople),
+         once, tied to a running coin and pushed; its own loop, deadline and daily cap (loops/key-people.ts).
+         The maker step (`feed.makerCoin`) rides in the same turn: a coined post's maker posting a coin's address. */
+      keyPeopleLoop(runtime.loopDeps.policy.feed.keyPeople.everyMs, runtime.keyPeople, runtime.makerCoin),
       /* Early judging (`judge.early`, work/early-judge.ts): the likeliest catch-all posts judged before
          their views clear For You's bar. Its own loop, cadence and daily cap, never in the discovery
          pass, so a slow judge here cannot hold up the normal judging or the feed. */

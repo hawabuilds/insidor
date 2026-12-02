@@ -133,7 +133,15 @@ export const RISING_POST_FIELDS = [
   'thumbSize',
   /* Every picture of a post that holds several (services/read card-media.ts): the sideways row. */
   'gallery',
+  /* A reply's accounts and the post above it (services/project reply.ts `reply`). */
+  'reply',
 ] as const;
+
+/** A reply's context on a card (`RisingPost.reply`). */
+export const POST_REPLY_FIELDS = ['to', 'above', 'aboveIs'] as const;
+
+/** One account a reply answers (`PostReply.to`). */
+export const REPLY_TO_FIELDS = ['label', 'authorPictureUrl', 'authorPictureFile'] as const;
 
 /** A huge account's share of a card's post (`RisingPost.sharedBy`). */
 export const SHARED_BY_FIELDS = [

@@ -377,6 +377,16 @@ export interface Item {
   readonly threadOf?: ItemId;
 
   /**
+   * For a reply: the very post it answers, as the source named it — `threadOf` when it answers the
+   * thread's first post, another reply under it when it does not. Absent when the post is not a
+   * reply, or the source did not say. The feed card draws this post above the reply, as the source
+   * draws a reply under its parent; `threadOf` alone cannot say whether the reply answers it.
+   */
+  readonly replyTo?: ItemId;
+  /** The account that posted `replyTo`, as the source named it; absent whenever `replyTo` is, or the source did not say. */
+  readonly replyToAuthor?: AuthorKey;
+
+  /**
    * The post `reproductionOf` names, as the source sent it INSIDE this post's own payload: its
    * words, its pictures and who posted it, at no extra read. Absent when the source sent only the
    * pointer (or none). Kept apart from the post itself, never stored as a post row: a post we only

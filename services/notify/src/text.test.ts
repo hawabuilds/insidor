@@ -256,6 +256,14 @@ test("★ a key person's post and a running coin: who posted, the coin, its mark
   assert.deepEqual(alertText('coin_launched', { keyPerson: true, symbol: 'JENSEN', author: '@rajgokal', mcUsd: null, volume1hUsd: null }), { title: '@rajgokal just posted, and $JENSEN is running', body: 'A new post.' }, 'no market read: left out, never a zero');
 });
 
+test("★ a coined post's maker posted the coin's address: who, the coin, its market — never that we call them its maker", () => {
+  const t = alertText('coin_launched', { makerPost: true, symbol: 'Jellykit', author: '@AbhinavXJ', excerpt: 'Someone launched a coin on pumpfun for Jellykit and send the fees to me.', mcUsd: 52_000, volume1hUsd: 40_000 });
+  assert.equal(t.title, "@AbhinavXJ posted $Jellykit's address");
+  assert.equal(t.body, '"Someone launched a coin on pumpfun for Jellykit…". $52K cap, $40K traded in the last hour.');
+  assert.deepEqual(alertText('coin_launched', { makerPost: true, symbol: 'PAW', author: '', mcUsd: null }), { title: "The poster posted $PAW's address", body: 'A new post.' }, 'no market read: left out, never a zero');
+  assert.doesNotMatch(t.title + t.body, /maker|creator|endorse/i);
+});
+
 test('★ the one push says the coin, the post and its cap, and nothing of why', () => {
   assert.deepEqual(alertText('coin_launched', { symbol: 'FALCON', excerpt: 'Falcon 9 lands on the drone ship again tonight, the tenth time', author: '@SpaceX', mcUsd: 48_200 }), {
     title: '$FALCON launched for a post you may have seen',

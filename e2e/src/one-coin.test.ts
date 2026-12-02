@@ -23,7 +23,7 @@ import { newOneCoinState, oneCoinPass } from '@insidor/runner/src/work/one-coin.
 import { PgOneCoinRepo, type Db } from '@insidor/store';
 
 import { loadCases } from '@insidor/project/src/onecoin-cases.ts';
-import { migratedDb } from './db.ts';
+import { chartLive, migratedDb } from './db.ts';
 /* These cases were written for the matcher in shadow; the live cards and pushes have their own cases. */
 const SHADOW_POLICY = { ...DEFAULT_POLICY, oneCoin: { ...DEFAULT_POLICY.oneCoin, mode: 'shadow' as const } };
 
@@ -148,6 +148,8 @@ test('★ the live card shows the pick with its facts, or Create and the top coi
 
 test('★ the one push: the post\'s first pick, launched after For You showed it, to everyone — never its hand-over; the saver hears of that coin once, and of the hand-over once', async () => {
   const ndb = db as unknown as NotifyDb;
+  /* Chainwatch writing: coin pushes are not held for an outage (policy.v282). */
+  await chartLive(db, NOW + MIN);
   const sent: { to: string; title: string }[] = [];
   const push: PushSender = { configured: true, publicKey: 'PUB', send: async (t, m) => (sent.push({ to: t.endpoint, title: m.title }), 'sent') };
   for (const u of ['u1', 'u2']) {
@@ -192,6 +194,8 @@ test('★ the one push: the post\'s first pick, launched after For You showed it
 
 test('★ the pick before the card (v275, $Joe): an older post off the frame is pushed when its coin is picked, and its card catching up is nothing', async () => {
   const ndb = db as unknown as NotifyDb;
+  /* Chainwatch writing: coin pushes are not held for an outage (policy.v282). */
+  await chartLive(db, NOW + MIN);
   /* x:1002 on For You 25 minutes ago, scrolled off the frame (no rising_row); its card still says "See 2 coins". */
   await ndb.query(`insert into public.feed_post (feed_id, item_id, first_shown_at, last_shown_at, payload, payload_at) values ('fyp', 'x:1002', $1, $2, $3, $2)`, [iso(NOW - 25 * MIN), iso(NOW), JSON.stringify({ authorLabel: '@catposter', excerpt: 'Pancake the cat again', coins: { kind: 'unsure', claimCount: 2 } })]);
   await reading(UNREL, NOW - MIN, 20_000);

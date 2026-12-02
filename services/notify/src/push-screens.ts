@@ -65,6 +65,14 @@
  * run. Replayed on the 220 coins pushed 10-26 Nov it refuses $StareCat alone; on the 17 real runners with our candles
  * and a market reading in their first three hours, it never once put a runner under half its reading.
  *
+ * ★ AN OUTAGE HOLDS THE PUSH (policy.v282, `outageHold`). "Not recorded is not judged" is right for one coin chainwatch
+ * missed, and wrong when chainwatch itself is down: then nothing is recorded, nothing is judged, and every push goes out
+ * unscreened. Chainwatch ran out of memory at 11:00 UTC on 1 Dec and stayed down 29 hours; six Warren Buffett copy
+ * coins were pushed to everyone in that time and all six were at ~$2K within hours. So while our chart has had no
+ * candle on any coin for `staleMs`, `chainDown` says so and the callers hold the push (keys unspent): it is screened in
+ * full once chainwatch writes again, inside its usual timing window, or never sent. A failed read of the chart is held
+ * the same way: the screens cannot be shown to work, and a held push is late, never lost to a scam.
+ *
  * Pure judging here, the reads at the foot. What breaks if changed carelessly: reading an unknown as a match (a coin
  * not watched would never be pushed), or dropping the whole-life half of `bot` (real runners would be refused).
  */
@@ -196,6 +204,12 @@ export function screenPush(f: ScreenFacts, cardCapUsd: number | null, nowMs: num
   return { refused: null, capUsd };
 }
 
+/** Chainwatch is not writing: our newest candle on any coin is older than `staleMs`, or it could not be read. */
+export function chainDown(newestCandleMs: number | null, nowMs: number, h: Screens['outageHold']): boolean {
+  if (!h.on) return false;
+  return newestCandleMs === null || newestCandleMs < nowMs - h.staleMs;
+}
+
 /* ── the reads (store 0196) ─────────────────────────────────────────── */
 
 const num = (v: unknown): number | null => {
@@ -206,6 +220,17 @@ const ms = (v: unknown): number | null => {
   const n = v instanceof Date ? v.getTime() : Date.parse(String(v));
   return Number.isFinite(n) ? n : null;
 };
+
+/** The newest candle's minute on our chart (store 0198), epoch ms; null when none or the read failed (logged). */
+export async function newestCandleMs(db: Db, log?: (msg: string, f: Record<string, unknown>) => void): Promise<number | null> {
+  try {
+    const rows = await db.query<{ newest: unknown }>('select public.push_chart_newest() as newest', []);
+    return rows[0]?.newest == null ? null : ms(rows[0].newest);
+  } catch (e) {
+    log?.('push screens: the chart could not be read; pushes are held this pass', { err: e instanceof Error ? e.message.slice(0, 200) : String(e) });
+    return null;
+  }
+}
 
 /** At most this many coins a read: a push pass names a handful. */
 const MAX_COINS = 200;

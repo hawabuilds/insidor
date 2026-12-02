@@ -29,7 +29,9 @@
  *
  * What breaks if changed carelessly: the ties kept. A name tie here would hand every post of a big
  * narrative its dozens of same-name copies (14 Nov's "MEME" coins), and the older-coin path would judge
- * them all. And the path: as `launch`, an older coin would be judged as if made for the post.
+ * them all. And the path: as `launch`, an older coin would be judged as if made for the post. And the asks:
+ * sent all at once, or one per write rather than one per picture pair, they pass the day's cap and pay for
+ * the same question many times over (2 Dec: about $4.50 in a day).
  */
 
 import type { CandidateRow, PgOneCoinRepo } from '@insidor/store';
@@ -38,6 +40,10 @@ import type { CharacterJoined } from './narratives.ts';
 
 /** The ties that say the coin's creators made it for this narrative's character. */
 const CREATOR_TIES: ReadonlySet<string> = new Set(['link', 'picture']);
+
+/* Asks in flight at once: few enough that the day's cap, counted from stored answers, is passed by at most this
+   many less one; enough that a big narrative's coins are asked in minutes, not the length of a pass. */
+const ASKS_AT_ONCE = 4;
 
 export interface CharacterCoinDeps {
   readonly coins: Pick<PgOneCoinRepo, 'candidatesOf' | 'upsertCandidates' | 'watch'>;
@@ -86,15 +92,30 @@ export async function inheritCharacterCoins(deps: CharacterCoinDeps, joins: read
   }
   if (writes.length === 0) return 0;
   const [posts, logos] = await Promise.all([deps.postPictures([...new Set(writes.map((w) => w.itemId))]), deps.coinPictures([...new Set(writes.map((w) => w.address))])]);
-  const agreed = (
-    await Promise.all(writes.map(async (w) => {
-      const a = posts.get(w.itemId);
-      const b = logos.get(w.address);
-      const answer = a === undefined || b === undefined ? null : await deps.ask(a, b);
-      const pictureTied = Array.isArray(w.evidence['fromTies']) && (w.evidence['fromTies'] as unknown[]).includes('picture');
-      return answer === 'yes' || (answer === null && pictureTied) ? w : null;
-    }))
-  ).filter((w): w is CandidateRow => w !== null);
+  /* ★ ONE ASK A PICTURE PAIR, A FEW AT A TIME (2026-12-02, the owner: "fix the leak"). Copies of one coin share
+     its logo, so many writes are the same two pictures; and the day's cap (`checkPair`) counts answers already
+     stored, so asks sent all at once each saw the cap unspent. Every write was asked in parallel until then: on
+     2 Dec 2,592 paid same-character calls left 497 answers (the rest the same pair again, stored once) and the
+     400-a-day cap was passed by hundreds in a minute — about $4.50 of $5.76 that day bought nothing. */
+  const pairKey = (a: string, b: string): string => (a < b ? `${a}\n${b}` : `${b}\n${a}`);
+  const pairs = new Map<string, readonly [string, string]>();
+  for (const w of writes) {
+    const a = posts.get(w.itemId);
+    const b = logos.get(w.address);
+    if (a !== undefined && b !== undefined && !pairs.has(pairKey(a, b))) pairs.set(pairKey(a, b), [a, b]);
+  }
+  const answers = new Map<string, 'yes' | 'no' | 'unsure' | null>();
+  const queue = [...pairs.entries()];
+  await Promise.all(Array.from({ length: Math.min(ASKS_AT_ONCE, queue.length) }, async () => {
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) answers.set(next[0], await deps.ask(next[1][0], next[1][1]));
+  }));
+  const agreed = writes.filter((w) => {
+    const a = posts.get(w.itemId);
+    const b = logos.get(w.address);
+    const answer = a === undefined || b === undefined ? null : (answers.get(pairKey(a, b)) ?? null);
+    const pictureTied = Array.isArray(w.evidence['fromTies']) && (w.evidence['fromTies'] as unknown[]).includes('picture');
+    return answer === 'yes' || (answer === null && pictureTied);
+  });
   if (agreed.length === 0) return 0;
   const wrote = await deps.coins.upsertCandidates(agreed, nowMs);
   await deps.coins.watch([...new Set(agreed.map((w) => w.address))], 'character', nowMs, nowMs + deps.watchMs);

@@ -27,7 +27,7 @@ import { postPicFile } from '../post-pic.ts';
 import { posterPicFile } from '../poster-pic.ts';
 import type { BoardProvenance, BoardRow, BoardTick, Spark, SparkPoint, Tone } from './wire/board.ts';
 import type { Coin, CoinEvidence, CoinLink, CoinOrigin, MarketCapBasis, PostCoinLink, RacingCoin } from './wire/coin.ts';
-import type { CardVideo, Gallery, GalleryItem, OlderCoin, PictureSize, PostInStory, PostTranslation, QuotedPost, RisingFeed, SharedBy, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
+import type { CardVideo, Gallery, GalleryItem, OlderCoin, PictureSize, PostInStory, PostReply, PostTranslation, QuotedPost, ReplyAboveIs, ReplyTo, RisingFeed, SharedBy, RisingPage, PostSortBy, PostSortWindow, PostSpeeds, RisingPost, RisingSorted } from './wire/rising.ts';
 import type { DiscussionPost, EarliestPost, Evidence, InWindow, NarrativesList, NarrativesPage, PostViews, RowPost, Story, StoryProvenance, ViewsGained, WarCoin } from './wire/story.ts';
 import type { Candle, CoinMarket, MarketPair, MarketTimeframe, MarketTrade } from './wire/market.ts';
 import type { CreatedCoin, Gain, Holding, Portfolio, PortfolioRange } from './wire/wallet.ts';
@@ -38,7 +38,9 @@ import {
   FORBIDDEN_KEYS,
   FORBIDDEN_SUBSTRINGS,
   OLDER_COIN_FIELDS,
+  POST_REPLY_FIELDS,
   QUOTED_POST_FIELDS,
+  REPLY_TO_FIELDS,
   RISING_POST_FIELDS,
   SHARED_BY_FIELDS,
   STORY_FIELDS,
@@ -739,7 +741,32 @@ export function decodeRisingPost(raw: unknown, path = '$.post'): RisingPost {
     ...decodeQuote(o.quote, `${path}.quote`),
     ...decodeDeleted(o.deletedAt),
     ...decodeSharedBy(o.sharedBy, `${path}.sharedBy`),
+    ...decodeReply(o.reply, `${path}.reply`),
   };
+}
+
+/**
+ * A reply's context: the accounts it answers and the post above it. Absent or null: none, and the
+ * card shows as before (a card kept on the phone from before the field existed has none). Like a
+ * quote, another account's post is never a reason to refuse the card: an unreadable post above is
+ * dropped with its `aboveIs`, an unreadable account is dropped from `to`, and a reply left with
+ * nothing to say is no field at all.
+ */
+export function decodeReply(raw: unknown, path = '$.reply'): { reply?: PostReply } {
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const o = pick(raw as Record<string, unknown>, POST_REPLY_FIELDS);
+  const to: ReplyTo[] = (Array.isArray(o.to) ? o.to : []).flatMap((t): ReplyTo[] => {
+    if (typeof t !== 'object' || t === null || Array.isArray(t)) return [];
+    const r = pick(t as Record<string, unknown>, REPLY_TO_FIELDS);
+    const label = typeof r.label === 'string' ? r.label.trim() : '';
+    if (!/^@\w{1,15}$/.test(label)) return [];
+    return [{ label, authorPictureUrl: httpsOrNull(r.authorPictureUrl), authorPictureFile: posterPicFile(r.authorPictureFile) }];
+  });
+  const aboveIs: ReplyAboveIs | null = o.aboveIs === 'parent' || o.aboveIs === 'threadStart' || o.aboveIs === 'unsure' ? o.aboveIs : null;
+  const above = aboveIs === null ? undefined : decodeQuote(o.above, `${path}.above`).quote;
+  const size = typeof o.above === 'object' && o.above !== null ? decodeThumbSize((o.above as Record<string, unknown>)['thumbSize']) : {};
+  if (above === undefined || aboveIs === null) return to.length === 0 ? {} : { reply: { to } };
+  return { reply: { to, above: { ...above, ...size }, aboveIs } };
 }
 
 /**

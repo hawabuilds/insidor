@@ -31,3 +31,23 @@ test('with too few samples to judge, a sample is kept; once they age out the pri
   assert.equal(hub.stats().solUsd, 150);
   hub.stop();
 });
+
+test('★ a listener that stops reading is cut off once its unsent ticks pass the cap, not held for ever', async () => {
+  const hub = createLiveHub();
+  const COIN = 'HwFM5tAJA99h7PDwXYVaXyd8suubFjtvG31rAdVipump';
+  let destroyed = false;
+  const res = { writeHead: () => res, write: () => true, on: () => res, end: () => undefined, destroy: () => { destroyed = true; }, writableLength: 0 };
+  const req = { url: `/live?coins=${COIN}`, on: () => req };
+  assert.equal(hub.serve(req as never, res as never), true);
+  assert.equal(hub.stats().listeners, 1);
+  const tick = { coin: COIN, signature: 's', side: 'buy' as const, quoteAmount: 1, tokens: 1, trader: 't', capQuote: null, priceQuote: null, quoteMint: 'So11111111111111111111111111111111111111112', pool: 'pump', poolAddress: null, poolQuote: null, atMs: 0, seenAtMs: 0 };
+  hub.hooks.onTick(tick);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(hub.stats().listeners, 1, 'a reader that keeps up stays');
+  res.writableLength = 64 * 1024 * 1024;
+  hub.hooks.onTick(tick);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(destroyed, true);
+  assert.deepEqual([hub.stats().listeners, hub.stats().coins], [0, 0]);
+  hub.stop();
+});

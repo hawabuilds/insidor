@@ -115,6 +115,8 @@ export interface Runtime {
   readonly charts: Charts;
   /** Every launch and what it did, to the private archive bucket (launch-archive.ts); idle with no bucket configured. */
   readonly archive: LaunchArchive;
+  /** Closes every socket and timer the runtime opened. Called by `withRuntime` however `run` ends; safe twice. */
+  readonly stop: () => void;
 }
 
 /**
@@ -132,19 +134,23 @@ export interface Runtime {
  * satisfy it, and neither file references the other. This function is the only
  * thing that knows both exist.
  */
-function createFeed(cfg: ChainwatchConfig, log: Logger): MintFeed {
+function createFeed(cfg: ChainwatchConfig, log: Logger): { readonly feed: MintFeed; readonly stop: () => void } {
   if (cfg.transport !== 'stream') {
     return {
-      id: cfg.feedId,
-      transport: cfg.transport,
-      read: () =>
-        Promise.reject(
-          new NotImplemented(
-            `mint feed ${cfg.feedId} (${cfg.transport}) — call the venue adapter's creation ` +
-              'listing, confirm each mint time against the chain, and return a page whose ' +
-              '`pageFull` is true when the source returned exactly the limit',
+      feed: {
+        id: cfg.feedId,
+        transport: cfg.transport,
+        read: () =>
+          Promise.reject(
+            new NotImplemented(
+              `mint feed ${cfg.feedId} (${cfg.transport}) — call the venue adapter's creation ` +
+                'listing, confirm each mint time against the chain, and return a page whose ' +
+                '`pageFull` is true when the source returned exactly the limit',
+            ),
           ),
-        ),
+      },
+      /* Nothing was opened. */
+      stop: () => undefined,
     };
   }
 
@@ -199,12 +205,15 @@ function createFeed(cfg: ChainwatchConfig, log: Logger): MintFeed {
   // opened per read would make every cycle its own outage.
   stream.start();
 
-  return createStreamFeed({
-    feedId: cfg.feedId,
-    stream,
-    now: () => Date.now(),
-    note: (msg, fields) => feedLog.warn(msg, fields),
-  });
+  return {
+    feed: createStreamFeed({
+      feedId: cfg.feedId,
+      stream,
+      now: () => Date.now(),
+      note: (msg, fields) => feedLog.warn(msg, fields),
+    }),
+    stop: () => stream.stop(),
+  };
 }
 
 /**
@@ -494,14 +503,21 @@ function buildRuntime(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime {
       ? createRelayLaunches(lp.maxAgeMs, () => Date.now() as Millis)
       : null;
   const { listing, relayListing } = buildListing(cfg, assets, log, archive, relayLaunches);
+  const feed = createFeed(cfg, log);
+  const trades = buildTrades(cfg, db, log, live, charts, archive, relayLaunches);
   return {
-    feed: createFeed(cfg, log),
+    feed: feed.feed,
     listing,
     relayListing,
-    trades: buildTrades(cfg, db, log, live, charts, archive, relayLaunches),
+    trades,
     live,
     charts,
     archive,
+    stop: () => {
+      feed.stop();
+      trades?.stop();
+      live.stop();
+    },
 
     sink: {
       // A MintEvent already carries a whole Asset — the feed's job is to have
@@ -630,7 +646,17 @@ export async function withRuntime(
         chain: cfg.chain,
         transport: cfg.transport,
       });
-      await run(buildRuntime(cfg, db, log));
+      /* ★ STOPPED HOWEVER `run` ENDS (2026-12-02). A boot that fails after this point (the cursor not read)
+         is tried again in this process (main.ts `boot`), and each try builds a runtime of its own. Left
+         running, the failed one's sockets stayed open — a second connection to the trade relay, which allows
+         one per address — and its launch archive went on following every launch the socket heard, with no
+         loop ever writing or forgetting them: memory that only grew, once per failed boot. */
+      const runtime = buildRuntime(cfg, db, log);
+      try {
+        await run(runtime);
+      } finally {
+        runtime.stop();
+      }
       return true;
     });
 

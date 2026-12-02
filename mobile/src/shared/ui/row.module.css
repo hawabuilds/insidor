@@ -150,6 +150,24 @@
   line-height: 1;
 }
 
+/* X's "Replying to" over a reply's words (PostRow ReplyingTo): a quiet line, each account with its face. */
+.replying {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+
+.replyingTo {
+  white-space: nowrap;
+}
+
+.replyingTo b {
+  font-weight: 600;
+  color: var(--text-1);
+}
+
 /* A post deleted from its source: one quiet line, a fact about the post, not an alarm. */
 .gone {
   font-size: 13px;

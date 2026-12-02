@@ -97,6 +97,10 @@
  * unpushed; every push says the cap of our own trades when it is fresh, and the $8k floor reads that number. Read
  * as the push is queued, never a wait. The every-pick push passes the same screens.
  *
+ * ★ WHILE CHAINWATCH IS DOWN NOTHING IS PUSHED (policy.v282, push-screens.ts `chainDown`). The screens read only what
+ * chainwatch records; in its 29-hour outage of 1-2 Dec they judged nothing and six $BUFFETT copies went to everyone
+ * unscreened. A due push is held, keys unspent, until our chart is live again, then judged by every screen as usual.
+ *
  * ★ A LAUNCHPAD COIN ONLY (the owner, 2026-10-23: "coins that are launched from pumpfun"): a coin
  * whose stored row is not the launchpad's seen launch is not pushed (coin-gate.ts). Its keys are
  * remembered all the same, so the post's later coins never follow as a hand-over.
@@ -129,7 +133,7 @@ import { tokenHref } from './pipeline.ts';
 import { lineCoin } from './post-watch.ts';
 import { startedTitle, startRows } from './starting-post.ts';
 import { isRunning, lastHours } from './saved-post.ts';
-import { NO_FACTS, screenFacts, screenPush } from './push-screens.ts';
+import { chainDown, newestCandleMs, NO_FACTS, screenFacts, screenPush } from './push-screens.ts';
 import { capMinutes, holdDecision, holdKey, holdOf, type CapMinute } from './young-hold.ts';
 
 export const LAUNCH_STREAM = 'launch';
@@ -661,7 +665,13 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
   let queued = 0;
   /* ★ Held for want of a real cap (launch.minPushCapUsd): their keys stay unspent for a later pass. */
   const held = new Set<string>();
-  if (due.length > 0) {
+  /* ★ Chainwatch down: the screens cannot judge, so every due push waits, unspent (the header). */
+  const down = due.length > 0 && chainDown(await newestCandleMs(db, ports.log), nowMs, L.screens.outageHold);
+  if (down) {
+    for (const d of due) for (const k of eventKeys(d)) held.add(k);
+    ports.log?.('launch pushes held: chainwatch is not writing, so the screens cannot judge', { held: due.map((d) => d.ticker || d.address) });
+  }
+  if (due.length > 0 && !down) {
     /* The cap the push says: the card's own when it has one, else a fresh read (free). */
     const caps = await coinFacts(db, ports.quotes, due.filter((d) => d.capUsd === null).map((d) => d.address));
     /* ★ The post that started a narrative: its public title, said instead of the normal wording (starting-post.ts). */
@@ -819,8 +829,14 @@ export async function queuePicks(db: Db, ports: LaunchPorts): Promise<number> {
   const onPad = due.filter((d) => onLaunchpad(gate.get(`${d.itemId}|${d.address}`)));
   /* Off the launchpad: never pushed, so spent now. */
   const spent = due.filter((d) => !onPad.includes(d)).map((d) => pickKey(d.address));
-  const caps = await coinFacts(db, ports.quotes, onPad.map((d) => d.address));
   const nowMs = ports.now();
+  /* ★ Chainwatch down: nothing on the pad is pushed or spent; each is screened when it is back (as the one push). */
+  if (onPad.length > 0 && chainDown(await newestCandleMs(db, ports.log), nowMs, L.screens.outageHold)) {
+    ports.log?.('every pick pushes held: chainwatch is not writing, so the screens cannot judge', { held: onPad.length });
+    await remember(spent);
+    return 0;
+  }
+  const caps = await coinFacts(db, ports.quotes, onPad.map((d) => d.address));
   const screened = await screenFacts(db, onPad.map((d) => d.address), nowMs, L.screens, ports.log);
   let queued = 0;
   for (const d of [...onPad].sort((a, b) => (caps.get(b.address)?.mcUsd ?? -1) - (caps.get(a.address)?.mcUsd ?? -1))) {

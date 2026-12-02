@@ -241,6 +241,16 @@ export function toItem(raw: unknown, at: Millis): Item {
       return isReply && thread !== null && thread !== id ? { threadOf: itemId(SOURCE, thread) } : {};
     })(),
 
+    // The post a reply answers (`inReplyToId`) and its account (`inReplyToUserId`), on the same
+    // payload: the thread's first post above cannot say whether a reply answers it or another reply
+    // under it, and the card draws the post it answers. Never the post itself.
+    ...(() => {
+      const parent = str(r.inReplyToId) ?? str(r.in_reply_to_status_id_str);
+      if (parent === null || parent === id) return {};
+      const by = str(r.inReplyToUserId) ?? str(r.in_reply_to_user_id_str);
+      return { replyTo: itemId(SOURCE, parent), ...(by === null ? {} : { replyToAuthor: authorKey(SOURCE, by) }) };
+    })(),
+
     ...(() => {
       const quoted = reproducedPost(r.quoted_tweet, at);
       return quoted === null ? {} : { reproducedPost: quoted };

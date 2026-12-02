@@ -51,3 +51,34 @@ test('nothing is folded before the table has answered once', () => {
   charts.hooks.onTrades(COIN, [tick()], true, T0);
   assert.deepEqual(ask(charts, `/trades?coin=${COIN}`), { held: false });
 });
+
+test('★ with every candle write failing, the memory is still kept in bounds: launches handed over, the volume meter pruned', async () => {
+  /* 29 Nov and 1 Dec 2026: these ran only after a write that succeeded, so a database that timed out let
+     the meter keep every wallet of every coin until the heap ran out. */
+  let now = T0;
+  let loops = 0;
+  const ac = new AbortController();
+  const opens: string[] = [];
+  const LAUNCH = 'Launch11111111111111111111111111111111111pump';
+  const charts = createCharts({
+    store: { charted: async () => [], listed: async () => new Set([COIN]), write: async () => { throw new Error('statement timeout'); }, prune: async () => 0, writeOpens: async (rows) => void opens.push(...rows.map((r) => r.address)) },
+    solUsd: () => 200,
+    now: () => now,
+    note: () => undefined,
+    sleep: async (ms) => {
+      if (loops === 0) {
+        charts.hooks.onTrades(LAUNCH, [tick({ coin: LAUNCH })], true, now);
+        charts.hooks.onTrades(COIN, [tick({ atMs: now })], false, now);
+      }
+      loops += 1;
+      now += ms;
+      /* Past the meter's hour, and short of the 60 failed writes after which the candles are dropped. */
+      if (now - T0 > 65 * 60_000) ac.abort();
+    },
+  });
+  assert.equal((ask(charts, `/volume?coin=${COIN}`) as { held: boolean }).held, false);
+  await charts.run(ac.signal);
+  assert.ok(loops < 60, `${loops} failed writes`);
+  assert.ok(opens.includes(LAUNCH), 'the launch row was handed over though no candle was written');
+  assert.deepEqual(ask(charts, `/volume?coin=${COIN}`), { held: false }, 'a coin quiet past the hour was forgotten by the meter');
+});

@@ -36,3 +36,18 @@ export async function migratedDb(): Promise<Db> {
   await migrate(db, (fn) => pg.transaction((tx) => fn(dbOf(tx))));
   return db;
 }
+
+/**
+ * Chainwatch writing: a candle on our chart at `atMs` (a coin of its own, no screen reads it). Every coin push is held
+ * while the chart's newest candle is old (policy.v282 notify.launch.screens.outageHold), so a test of a push that is
+ * sent puts the chart live through its clock; a minute after the test's last moment keeps it live throughout.
+ */
+export async function chartLive(db: Pick<Db, 'query'>, atMs: number): Promise<void> {
+  const at = new Date(Math.floor(atMs / 60_000) * 60_000).toISOString();
+  await db.query(`insert into internal.chart_coin (address, recorded_from, from_launch, last_trade_at, pool) values ('ChartLive', $1, true, $1, 'pump') on conflict (address) do nothing`, [at]);
+  await db.query(
+    `insert into internal.coin_candle_1m (coin_id, bucket, o, h, l, c, volume_usd, buys, sells, o_ms, c_ms)
+     select id, $1, 1, 1, 1, 1, 1, 1, 0, 0, 0 from internal.chart_coin where address = 'ChartLive' on conflict do nothing`,
+    [at],
+  );
+}

@@ -98,6 +98,41 @@ export interface RisingPost {
    * video with no file the app can play, and from an older server: the card shows its still.
    */
   readonly video?: CardVideo;
+  /**
+   * The post is a reply: the accounts it answers ("Replying to"), and the post drawn above it, as X
+   * draws a reply under its parent (shared/ui/ReplyAbove.tsx). Absent from a post not known to be a
+   * reply, from one with nothing to say, and from an older server or a card kept on the phone from
+   * before it existed: the card then shows as it always did.
+   */
+  readonly reply?: PostReply;
+}
+
+/** One account a reply answers: "@handle", with its face when the server holds it. */
+export interface ReplyTo {
+  readonly label: string;
+  readonly authorPictureUrl: string | null;
+  readonly authorPictureFile: string | null;
+}
+
+/** The post drawn above a reply: a quoted post's facts, and its picture's size when the source reported one. */
+export interface ReplyAbove extends QuotedPost {
+  readonly thumbSize?: PictureSize;
+}
+
+/**
+ * What the post above is to the reply, as the server could tell it:
+ *   parent       the very post the reply answers
+ *   threadStart  the first post of the thread; the reply answers another post under it
+ *   unsure       the first post of the thread; whether the reply answers it directly is not known
+ */
+export type ReplyAboveIs = 'parent' | 'threadStart' | 'unsure';
+
+/** A reply's context on its card. `above` and `aboveIs` come together or not at all. */
+export interface PostReply {
+  /** In the order the reply's words name them; empty when they name none (a reply in one's own thread). */
+  readonly to: readonly ReplyTo[];
+  readonly above?: ReplyAbove;
+  readonly aboveIs?: ReplyAboveIs;
 }
 
 /** A picture's width and height in pixels, both above zero. A fact about the picture, as its source reported it. */

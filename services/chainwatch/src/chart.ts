@@ -71,6 +71,15 @@ export interface ChartTick {
   readonly atMs: number;
 }
 
+/**
+ * ★ A STRING THAT HOLDS ONLY ITSELF (2026-12-02). The relay socket names a frame's coin by slicing it out
+ * of the frame's text without parsing it (relay-trade-socket.ts `firstMint`), and V8 keeps a slice's whole
+ * parent string alive behind it: a coin address kept as a key held its ~2 KB launch frame with it, for as
+ * long as the key lived — a day and more in the launch archive's book. Measured: 20,000 such keys held
+ * 54 MB, their copies 2 MB. Any coin this service keeps past the frame is copied through here first.
+ */
+export const ownCopy = (s: string): string => Buffer.from(s, 'utf8').toString('utf8');
+
 export interface ChartStorePort {
   /** Coins charted since `sinceMs`, with their last trade. */
   charted(sinceMs: number): Promise<readonly { readonly address: string; readonly lastTradeMs: number }[]>;
@@ -137,9 +146,11 @@ export function createCharts(deps: ChartDeps): Charts {
 
   return {
     hooks: {
-      onTrades: (coin, ticks, launch, seenAtMs) => {
+      onTrades: (frameCoin, ticks, launch, seenAtMs) => {
         if (!ready) return;
         const now = deps.now();
+        /* A launch's coin is a key kept for minutes (the first-second book) to days (a charted coin asleep). */
+        const coin = launch ? ownCopy(frameCoin) : frameCoin;
         if (launch) opens.launched(coin, ticks[0]?.atMs ?? seenAtMs, now);
         if (ticks.length === 0) {
           if (launch) book.launched(coin, seenAtMs, now);
@@ -200,22 +211,6 @@ export function createCharts(deps: ChartDeps): Charts {
             book.list(await deps.store.listed(now));
           }
           await pass();
-          book.sweep(now);
-          /* A launch's first second is a fact worth a row but not a retry: a write that fails (0150 not
-             applied, say) drops those rows, noted, and the candles carry on. */
-          if (now - meterPrunedAt >= 60_000) {
-            meterPrunedAt = now;
-            meter.prune(now);
-          }
-          const opened = opens.take(now);
-          if (opened.length > 0 && deps.store.writeOpens !== undefined) {
-            try {
-              await deps.store.writeOpens(opened);
-            } catch (e) {
-              opensFailed += 1;
-              if (opensFailed === 1 || opensFailed % 100 === 0) deps.note('warn', 'charts: launch first seconds not written (is 0150 applied?)', { rows: opened.length, failures: opensFailed, err: e instanceof Error ? e.message : String(e) });
-            }
-          }
           if (now - prunedAt >= PRUNE_EVERY_MS) {
             prunedAt = now;
             const gone = await deps.store.prune(now - MINUTE_RETENTION_MS, PRUNE_BATCH);
@@ -226,6 +221,28 @@ export function createCharts(deps: ChartDeps): Charts {
         } catch (e) {
           failures += 1;
           if (failures === 1 || failures % 20 === 0) deps.note('warn', 'charts: write failed; the trades wait for the next pass', { err: e instanceof Error ? e.message : String(e), failures });
+        }
+        /* ★ THE MEMORY IS KEPT IN BOUNDS WHETHER OR NOT THE DATABASE ANSWERED (2026-12-02). These three
+           ran after the candle write, inside its try, so a database that timed out stopped them all: the
+           volume meter kept every wallet of every coin (about 600 MB an hour at the relay's rate), the
+           first-second book every launch, and the process ran out of heap (29 Nov, 1 Dec). None of them writes
+           candles: the sweep lets go only of coins with nothing unwritten (a failed write's candles are
+           put back first, `restore`), and the meter is memory alone. */
+        book.sweep(now);
+        if (now - meterPrunedAt >= 60_000) {
+          meterPrunedAt = now;
+          meter.prune(now);
+        }
+        /* A launch's first second is a fact worth a row but not a retry: a write that fails (0150 not
+           applied, the database away) drops those rows, noted, and the candles carry on. */
+        const opened = opens.take(now);
+        if (opened.length > 0 && deps.store.writeOpens !== undefined) {
+          try {
+            await deps.store.writeOpens(opened);
+          } catch (e) {
+            opensFailed += 1;
+            if (opensFailed === 1 || opensFailed % 100 === 0) deps.note('warn', 'charts: launch first seconds not written (is 0150 applied?)', { rows: opened.length, failures: opensFailed, err: e instanceof Error ? e.message : String(e) });
+          }
         }
         if (now - reportAt >= 15 * 60_000) {
           deps.note('info', 'charts: the last quarter hour', { ...book.stats(), ...writes, msPerWrite: writes.statements === 0 ? null : Math.round((writes.ms * 3) / writes.statements) });

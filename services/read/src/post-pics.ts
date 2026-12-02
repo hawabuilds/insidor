@@ -1,6 +1,6 @@
 /**
  * OUR COPY OF EACH POST PICTURE, NAMED ON THE CARD AT READ TIME (0119 public.post_picture): a card
- * (and the post it quotes), a narrative and its posts, and the post sheet's picture carry `thumbFile` / `posterFile` — the
+ * (and the post it quotes, and the post a reply answers drawn above it), a narrative and its posts, and the post sheet's picture carry `thumbFile` / `posterFile` — the
  * 32-hex name of the copy in our storage — beside the source's link, and the app loads
  * `post-pics/<name>` first, because the source's signed link may have expired (on 2026-10-21, 297
  * of the 311 short-video posts on the feeds had a cover that no longer loaded).
@@ -57,12 +57,20 @@ export function fileOf(files: ReadonlyMap<string, string>, link: unknown): strin
   return typeof link === 'string' ? files.get(linkPath(link)) : undefined;
 }
 
-/** The picture links a payload carries: its own, its quoted post's, and its evidence's (a narrative's posts). */
+/** The post a reply answers, drawn above it on its card (services/project reply.ts), or null. */
+function replyAbove(p: Json): Json | null {
+  const r = p['reply'];
+  return isObj(r) && isObj(r['above']) ? r['above'] : null;
+}
+
+/** The picture links a payload carries: its own, its quoted post's, the post above a reply's, and its evidence's (a narrative's posts). */
 export function pictureLinks(p: unknown): string[] {
   if (!isObj(p)) return [];
   const out: string[] = [];
   if (typeof p['thumbUrl'] === 'string') out.push(p['thumbUrl']);
   if (isObj(p['quote']) && typeof p['quote']['thumbUrl'] === 'string') out.push(p['quote']['thumbUrl']);
+  const above = replyAbove(p);
+  if (above !== null && typeof above['thumbUrl'] === 'string') out.push(above['thumbUrl']);
   if (Array.isArray(p['evidence'])) for (const e of p['evidence']) if (isObj(e) && typeof e['thumbUrl'] === 'string') out.push(e['thumbUrl']);
   return out;
 }
@@ -73,8 +81,10 @@ export function withFile<T>(p: T, files: ReadonlyMap<string, string>): T {
   const own = fileOf(files, p['thumbUrl']);
   const q = p['quote'];
   const quoteFile = isObj(q) ? fileOf(files, q['thumbUrl']) : undefined;
+  const above = replyAbove(p);
+  const aboveFile = above === null ? undefined : fileOf(files, above['thumbUrl']);
   let evidence: unknown = p['evidence'];
-  let changed = own !== undefined || quoteFile !== undefined;
+  let changed = own !== undefined || quoteFile !== undefined || aboveFile !== undefined;
   if (Array.isArray(evidence)) {
     const list = evidence.map((e) => {
       const f = isObj(e) ? fileOf(files, e['thumbUrl']) : undefined;
@@ -90,6 +100,7 @@ export function withFile<T>(p: T, files: ReadonlyMap<string, string>): T {
     ...p,
     ...(own !== undefined ? { thumbFile: own } : {}),
     ...(quoteFile !== undefined && isObj(q) ? { quote: { ...q, thumbFile: quoteFile } } : {}),
+    ...(aboveFile !== undefined && above !== null ? { reply: { ...(p['reply'] as Json), above: { ...above, thumbFile: aboveFile } } } : {}),
     ...(Array.isArray(evidence) ? { evidence } : {}),
   } as T;
 }

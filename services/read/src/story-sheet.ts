@@ -181,11 +181,12 @@ async function membersOut(db: Db, rows: readonly Row[]) {
   const cards = translated.map((p, i) => {
     const file = rec(pictured[i])['thumbFile'];
     const quote = rec(pictured[i])['quote'];
+    const reply = rec(pictured[i])['reply'];
     const video = videos[i] === posts[i] ? undefined : rec(videos[i])['video'];
     const thumbSize = media[i] === posts[i] ? undefined : rec(media[i])['thumbSize'];
     const gallery = media[i] === posts[i] ? undefined : rec(media[i])['gallery'];
-    /* The quoted post with our copy of its picture (post-pics.ts) and its account's face (quote-faces.ts). */
-    const withQuote = quote === undefined ? p : { ...rec(p), quote };
+    /* The quoted post, and the post above a reply, with our copy of its picture (post-pics.ts) and its account's face (quote-faces.ts). */
+    const withQuote = quote === undefined && reply === undefined ? p : { ...rec(p), ...(quote === undefined ? {} : { quote }), ...(reply === undefined ? {} : { reply }) };
     const withVideo = video === undefined ? withQuote : { ...rec(withQuote), video };
     const withMedia = thumbSize === undefined && gallery === undefined ? withVideo : { ...rec(withVideo), ...(thumbSize === undefined ? {} : { thumbSize }), ...(gallery === undefined ? {} : { gallery }) };
     return withQuoteFace(typeof file === 'string' ? { ...rec(withMedia), thumbFile: file } : withMedia, faces);

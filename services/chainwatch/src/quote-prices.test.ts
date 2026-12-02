@@ -66,3 +66,15 @@ test('held tokens are priced again on every refresh, in batches', async () => {
   await q.refresh();
   assert.equal(asked.length, 4, 'the held 45 are read again');
 });
+
+test('★ a price gone stale is let go: the keep holds only tokens still traded in, and one traded again is asked again', async () => {
+  const { q, asked, advance } = book((m) => new Map(m.map((a) => [a, { priceUsd: 3.23 }])));
+  q.usd(AMC);
+  await q.refresh();
+  advance(FRESH_MS + 1);
+  await q.refresh();
+  assert.deepEqual(asked, [[AMC]], 'no trade in it since: not asked again');
+  assert.equal(q.usd(AMC), null);
+  await q.refresh();
+  assert.equal(q.usd(AMC), 3.23);
+});

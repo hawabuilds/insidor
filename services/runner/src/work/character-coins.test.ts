@@ -55,3 +55,25 @@ test('★ a coin whose own picture the model says is another character is not ha
   await inheritCharacterCoins(s.deps, [{ itemId: 'x', narrativeId: 'n' }], 5_000);
   assert.deepEqual(s.written.map((w) => w.address), [HELLO, 'nologo2']);
 });
+
+test('★ the 2 Dec leak: thirty copies sharing one logo are asked once, all still handed over; never more than four asks at once', async () => {
+  const copies = Array.from({ length: 30 }, (_, i) => `copy${i}`);
+  const distinct = Array.from({ length: 12 }, (_, i) => `own${i}`);
+  const s = setup([...copies, ...distinct].map((a) => row('a', a, ['picture'])), { n: ['a', 'x'] });
+  s.deps.coinPictures = async (addresses: readonly string[]) => new Map(addresses.map((a) => [a, a.startsWith('copy') ? 'coin:sharedlogo' : `coin:${a}`] as const));
+  const asked: string[] = [];
+  let inFlight = 0;
+  let most = 0;
+  s.deps.ask = async (_post: string, coin: string) => {
+    asked.push(coin);
+    inFlight += 1;
+    most = Math.max(most, inFlight);
+    await new Promise((r) => setTimeout(r, 2));
+    inFlight -= 1;
+    return 'yes' as const;
+  };
+  assert.equal(await inheritCharacterCoins(s.deps, [{ itemId: 'x', narrativeId: 'n' }], 5_000), 42);
+  assert.equal(asked.filter((c) => c === 'coin:sharedlogo').length, 1, 'the shared logo is one question');
+  assert.equal(asked.length, 13);
+  assert.ok(most <= 4, `at most four in flight (saw ${most})`);
+});

@@ -206,6 +206,7 @@ export class PgItemRepo implements ItemRepo {
     }
     await this.#writeReferences(items);
     await this.#writeThreads(items);
+    await this.#writeReplies(items);
     await this.#writeReproduced(items);
     return items.length;
   }
@@ -231,6 +232,31 @@ export class PgItemRepo implements ItemRepo {
        select t.item_id, t.thread_of, now() from unnest($1::text[], $2::text[]) as t(item_id, thread_of)
        on conflict (item_id) do update set thread_of = excluded.thread_of, read_at = excluded.read_at`,
       [said.map((i) => i.itemId), said.map((i) => i.threadOf as string)],
+    );
+  }
+
+  /** Whether 0204's internal.post_reply is there; looked up, never found missing by a failed statement. */
+  #repliesPresent: boolean | null = null;
+
+  /**
+   * The post each reply answers and that post's account (`Item.replyTo`, `Item.replyToAuthor`, 0204),
+   * for the replies whose source said. Skipped before 0204, looked up first, for `#writeReferences`'
+   * reason. A later read that names no account keeps the one an earlier read named.
+   */
+  async #writeReplies(items: readonly Item[]): Promise<void> {
+    const said = items.filter((i) => i.replyTo !== undefined && i.replyTo !== i.itemId);
+    if (said.length === 0) return;
+    if (this.#repliesPresent !== true) {
+      const rows = await this.#db.query<{ t: string | null }>(`select to_regclass('internal.post_reply')::text as t`);
+      this.#repliesPresent = (rows[0]?.t ?? null) !== null;
+      if (!this.#repliesPresent) return;
+    }
+    await this.#db.query(
+      `insert into internal.post_reply (item_id, reply_to, reply_to_author, read_at)
+       select t.item_id, t.reply_to, t.reply_to_author, now() from unnest($1::text[], $2::text[], $3::text[]) as t(item_id, reply_to, reply_to_author)
+       on conflict (item_id) do update set reply_to = excluded.reply_to,
+         reply_to_author = coalesce(excluded.reply_to_author, internal.post_reply.reply_to_author), read_at = excluded.read_at`,
+      [said.map((i) => i.itemId), said.map((i) => i.replyTo as string), said.map((i) => i.replyToAuthor ?? null)],
     );
   }
 

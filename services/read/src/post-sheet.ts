@@ -45,7 +45,7 @@ import type { CoinQuote } from '@insidor/market-dexscreener';
 import type { Logger } from './log.ts';
 import type { Db, Row } from './queries.ts';
 import { buildStoryPosts, buildStorySheet } from './story-sheet.ts';
-import { fileOf, pictureFiles, withFile } from './post-pics.ts';
+import { fileOf, pictureFiles, pictureLinks, withFile } from './post-pics.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { scamAmong } from './scam-coins.ts';
 import { withTranslations } from './translations.ts';
@@ -353,7 +353,7 @@ export function createPostSheet(deps: PostSheetDeps) {
     const [translated, storyRows, files, faces, quotedRows] = await Promise.all([
       withTranslations(deps.db, [row['payload']]),
       readOr(deps.db, SHEET_STORY_SQL, SHEET_STORY_LEGACY_SQL, [itemId]),
-      pictureFiles(deps.db, [rec(row['payload'])['thumbUrl'], quote['thumbUrl'], own?.posterUrl].filter((l): l is string => typeof l === 'string')),
+      pictureFiles(deps.db, [...pictureLinks(row['payload']), own?.posterUrl].filter((l): l is string => typeof l === 'string')),
       quoteFaces(deps.db, [row['payload']]),
       quotedId === null ? Promise.resolve([]) : readOr(deps.db, SHEET_QUOTED_MEDIA_SQL, SHEET_QUOTED_MEDIA_LEGACY_SQL, [quotedId]),
     ]);

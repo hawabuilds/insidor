@@ -1,0 +1,57 @@
+/* The post a reply answers, above the reply (ReplyAbove.tsx), in X's conversation layout: the faces in
+   one column joined by a line, the post's words and picture indented under its name.
+
+   ★ THE LINE. It runs down the middle of HeadLine's 36px card face, from just under the post above's
+   face to the top of the reply's, crossing the card's 10px row gap (row.module.css `.card`). The words
+   start where the handle does: the face's 36px plus HeadLine's 10px column gap. */
+
+.above {
+  --reply-face: 36px;
+  --reply-indent: 46px;
+  position: relative;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.above::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--reply-face) / 2 - 1px);
+  top: calc(var(--reply-face) + 4px);
+  bottom: -6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--border);
+}
+
+.body {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  padding-left: var(--reply-indent);
+}
+
+.body > * {
+  max-width: 100%;
+}
+
+.words {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  font-size: 15.5px;
+  font-weight: 400;
+  line-height: 1.38;
+  letter-spacing: -0.005em;
+  color: var(--text-1);
+}
+
+/* Replies between the thread's first post and this one: said on the line, the way X marks a gap. */
+.gap {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-3);
+}

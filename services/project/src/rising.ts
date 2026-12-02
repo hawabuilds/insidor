@@ -59,7 +59,8 @@
  * (without the trailing short links X appends), its picture (a video's preview counts, flagged
  * so the card draws a play icon), when, how many saw it and when we read that, and the views
  * line; and the post it quotes, when it quotes one we hold (quoted.ts) — whose picture leads the card
- * when the post has none of its own. Never the score, never anything
+ * when the post has none of its own; and for a reply, the accounts it answers and the post it answers
+ * (or its thread's first post, said which) when we hold one (reply.ts). Never the score, never anything
  * TRACK or the judge computed.
  *
  * ★ EVERY ROW SAYS WHERE ITS COIN STANDS. `coins` is never null; it is one of these, decided in
@@ -129,7 +130,7 @@ import { clearsReachBar, coinVouches, heldKind, passesAsViral, viralEligible, ty
 import { onePolicy, policyForAnswer, type AnswerPolicies } from './judge-cutoff.ts';
 import { freshForYou, recentGrowthPerMinute } from './fyp-freshness.ts';
 import { overJunkBar } from './junk-bar.ts';
-import { loadMembership, writeMembership, type Membership } from './feed-members.ts';
+import { loadMembership, withdrawPendingKind, writeMembership, type Membership } from './feed-members.ts';
 import { writeScrollVariety } from './scroll-variety.ts';
 import { changedPosts, frameCursor, lockForYou, type QuickCursor } from './for-you-lock.ts';
 import type { BarCheck } from './bar-cross.ts';
@@ -140,6 +141,7 @@ import { keyAuthorLets } from './key-author.ts';
 
 import { loadCoinFactsByAddress, loadReach, pictureOf, sourceLabel } from './db.ts';
 import { loadQuotedPosts, mainPicture, type QuotedRow } from './quoted.ts';
+import { loadReplyContext, projectReply, type WireReply } from './reply.ts';
 
 /** The source whose posts are held to the short-video bars. */
 const SHORT_VIDEO_SOURCE = 'tiktok';
@@ -220,6 +222,12 @@ export interface WireRisingPost {
    * age from `sharedBy.at`; `postedAt` above is still the post's own time.
    */
   readonly sharedBy?: WireSharedBy;
+  /**
+   * ★ The post is a reply (reply.ts): the accounts it answers ("Replying to"), and the post drawn above
+   * it — the post it answers, or its thread's first post, said which. Absent from a post not known to be
+   * a reply, and from a row projected before it existed. Never changes which posts are on a feed.
+   */
+  readonly reply?: WireReply;
 }
 
 /**
@@ -337,6 +345,16 @@ export interface RisingRow {
  */
 export const postHeldKind = (row: Pick<RisingRow, 'kind_label'>, policy = DEFAULT_POLICY): HeldKind | null => heldKind(row.kind_label ?? null, policy.judge.heldKinds);
 
+/**
+ * The posts a frame holds by a kind (`RisingFrame.heldBy`) that are not on the For You list it writes (`on`):
+ * the frame's own decision, so a post the viral exception or the owner's "meme" lets through is never among
+ * them. What feed-members.ts `withdrawPendingKind` may take off For You's scroll.
+ */
+export const heldOffForYou = (heldBy: ReadonlyMap<string, HeldKind>, on: readonly { readonly id: string }[]): ReadonlyMap<string, HeldKind> => {
+  const shown = new Set(on.map((p) => p.id));
+  return new Map([...heldBy].filter(([id]) => !shown.has(id)));
+};
+
 const toMs = (value: Date | string | null): Millis | null => {
   if (value === null) return null;
   const ms = value instanceof Date ? value.getTime() : Date.parse(value);
@@ -417,8 +435,9 @@ export async function loadCandidates(
      target is one of COIN_MODEL_TARGETS, so it is spelled into the query rather than bound. */
   /* ★ AT A STEP'S OWN BAR (0201, judge-cutoff.ts `withJudgeStage`): with a bar, the score itself is held to it
      — never the fit's would-add, which for the memeable target sits at the live judge's volume (about 0.5) —
-     and only a post the kind question has answered may pass, so a news post, an ad or sport is held as on every
-     other route. The bar is a number from the policy or the stage row, spelled in like the target. */
+     and only a post the kind question has answered may pass. Which kinds pass is `postRoute`'s (`netKindLets`,
+     policy.v283): `heldKinds` alone let news, fan posts and ads through, since they hold nothing over a yes.
+     The bar is a number from the policy or the stage row, spelled in like the target. */
   const bar = netBar !== null && Number.isFinite(netBar) && netBar > 0 && netBar <= 1 ? netBar : null;
   const netColumn = net !== null && COIN_MODEL_TARGETS.includes(net)
     ? bar === null
@@ -905,6 +924,16 @@ export function barReadings(readings: readonly ReachReading[], policy = DEFAULT_
  */
 export type RisingRoute = PassRoute | 'net' | 'viral';
 
+/**
+ * Whether the safety net may carry a judge-"no" post of this kind (`judge.coinModel.netKinds`): never a held
+ * kind (ADULT whatever the list says), and only a listed one; no kind is none.
+ */
+export function netKindLets(kind: string | null, policy = DEFAULT_POLICY): boolean {
+  if (heldKind(kind, policy.judge.heldKinds) !== null) return false;
+  const k = (kind ?? '').trim().toUpperCase();
+  return k !== '' && policy.judge.coinModel.netKinds.some((n) => n.trim().toUpperCase() === k);
+}
+
 export function postRoute(row: RisingRow, policy = DEFAULT_POLICY, signal: CryptoSignal | null = null): { readonly why: FeedRejectionReason | 'passes'; readonly route: RisingRoute | null } {
   const similarity = row.picture_similarity === null ? null : Number(row.picture_similarity);
   const answer =
@@ -921,8 +950,11 @@ export function postRoute(row: RisingRow, policy = DEFAULT_POLICY, signal: Crypt
   /* ★ THE SAFETY NET (the owner, 2026-10-18): the judge said no, our own coin model is sure. Only a
      plain "no" — never an unsure yes, a held kind or the close-match hold (filed as a kind), a shill,
      or the owner's Not a meme (returned above) — and every gate after this one still applies: the
-     score bar, the reach bar, the age bar, variety. */
-  if (policy.judge.coinModel.on && row.net_add === true && answer !== null && !answer.coinable && heldKind(kind, policy.judge.heldKinds) === null && signal?.shill !== true) {
+     score bar, the reach bar, the age bar, variety.
+     ★ AND ONLY A KIND THE NET MAY CARRY (`judge.coinModel.netKinds`, policy.v283): the kind question's answer
+     for this very answer (the loader reads none for an older one) must be listed — OTHER, not the headlines,
+     fan posts, ads and tragedies `heldKinds` lets past a yes. No kind yet is no pass yet. */
+  if (policy.judge.coinModel.on && row.net_add === true && answer !== null && !answer.coinable && netKindLets(kind, policy) && signal?.shill !== true) {
     return { why: 'passes', route: 'net' };
   }
   /* ★ THE VIRAL EXCEPTION (Policy.judge.viral, core viral.ts): a "no", or a politics or showbiz hold,
@@ -1165,6 +1197,8 @@ export async function buildRising(
   const older = await loadRunningOlder(db, rows.map((row) => row.item_id));
   /* The posts these quote (quoted.ts): the card draws each inside it. */
   const quoted = await loadQuotedPosts(db, rows.map((row) => row.reproduction_of));
+  /* ★ The posts these reply to (reply.ts): the card draws the post a reply answers above it. */
+  const replies = await loadReplyContext(db, rowIds);
   /* ★ ONE POST, ONE COIN (one-coin-cards.ts): only in live mode is the runner's pick read, and then
      it is the card's coin, or Create; in shadow nothing here is read and every card is as before. */
   const live = policy.oneCoin.mode === 'live';
@@ -1197,6 +1231,20 @@ export async function buildRising(
     if (sharedBy === null) return post;
     const out: WireRisingPost = { ...post, sharedBy };
     assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
+    return out;
+  };
+  /* ★ The post a reply answers, above it (reply.ts): facts about the source only, after every route has spoken. */
+  const withReply = (row: RisingRow, post: WireRisingPost): WireRisingPost => {
+    const reply = projectReply({ itemId: row.item_id, body: row.body, handle: row.handle }, replies, projectQuote);
+    if (reply === null) return post;
+    const out: WireRisingPost = { ...post, reply };
+    try {
+      assertNoInternalVocabulary(out, `$.rising[${row.item_id}]`);
+    } catch (error: unknown) {
+      /* Another account's post never withholds the card: it goes out as it was, without the reply's context. */
+      if (error instanceof WireLeakError) return post;
+      throw error;
+    }
     return out;
   };
   const withPick = (row: RisingRow, post: WireRisingPost, lookup: PostLookup | null): WireRisingPost => {
@@ -1314,7 +1362,7 @@ export async function buildRising(
       lateOnly: late.has(row.item_id) && (row.credited === false || atOf(row) < sinceMs),
       score,
       underBar,
-      post: withShared(row, withPick(row, projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
+      post: withReply(row, withShared(row, withPick(row, projectRisingPost(row, readings, coinsByStory, sparkWindowMs, lookup, older.get(row.item_id) ?? [], {
         views: views.map((v) => ({ atMs: v.atMs, value: v.reach })),
         counts: readings.map((x) => ({ atMs: x.atMs, value: x.rate.kind === 'measured' ? x.rate.level : firstCount(x) })),
         perMinute: (() => {
@@ -1322,7 +1370,7 @@ export async function buildRising(
           return g === null ? null : Math.round(g);
         })(),
         tickersInReplies: crypto.get(row.item_id)?.othersTickers ?? null,
-      }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup)),
+      }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup))),
       sameName: postCoins(row.story_id === null ? undefined : coinsByStory.get(row.story_id), lookup, checks.get(row.item_id) ?? null).sameName,
       at: atOf(row),
       fyp: !coinListHeld && (byViews || byCoin || byRunning || byKeyShare || byKeyAuthor),
@@ -1671,6 +1719,8 @@ export async function projectRisingFeeds(
   const written = (await writeRising(db, 'fyp', frame.fyp)) + (await writeRising(db, 'popular', frame.popular));
   /* The late route's posts under the cut join For You's list beside the frame's own (late-no-coin.ts). */
   if (membership !== null) await writeMembership(db, nowMs, { fyp: [...frame.fyp, ...(frame.lateJoins ?? [])], popular: frame.popular }, frame.members, membership.refresh, [...(frame.promotions ?? [])]);
+  /* ★ A member let in before its kind check finished, which that check now holds (feed-members.ts, policy.v283). */
+  if (membership !== null) await withdrawPendingKind(db, nowMs, heldOffForYou(frame.heldBy, [...frame.fyp, ...(frame.lateJoins ?? [])]), policy);
   /* The scroll under the live list keeps the same topic and account shares (scroll-variety.ts, 0182). */
   if (membership !== null) await writeScrollVariety(db, nowMs, policy);
   /* The posts shown by the coin-first route alone: recorded once, so each joins by it once (0116). */

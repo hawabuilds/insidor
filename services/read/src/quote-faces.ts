@@ -4,6 +4,7 @@
  * to it — `authorPictureUrl` and `authorPictureFile`, the same two fields the card's own poster has
  * (the owner's rule: every @handle shown has its picture beside it). The same for `sharedBy`, the huge
  * account that just shared the card's post (services/project resurfaced.ts): found through its post.
+ * And for `reply.above`, the post a reply answers drawn above it (services/project reply.ts).
  *
  * ★ ADDED HERE, NOT IN THE PROJECTED PAYLOAD, for the poster picture's reason (queries.ts): the
  * copier writes a face copy within minutes, and a scroll member's card may not be projected again
@@ -45,19 +46,36 @@ export interface Face {
   readonly file: string | null;
 }
 
-/** The id of the post a payload's `field` names (its quoted post, or the huge account's share), or null. */
+/**
+ * The card fields that name another account's post and get that account's face: the quoted post,
+ * the huge account that just shared the post (`sharedBy`, services/project resurfaced.ts), and the
+ * post a reply answers (`reply.above`, services/project reply.ts). Each a path from the card.
+ */
+const FACE_FIELDS = [['quote'], ['sharedBy'], ['reply', 'above']] as const;
+type FaceField = (typeof FACE_FIELDS)[number];
+
+/** The object at a field's path in a payload, or null. */
+function objectAt(p: unknown, field: readonly string[]): Json | null {
+  let at: unknown = p;
+  for (const key of field) {
+    if (!isObj(at)) return null;
+    at = at[key];
+  }
+  return isObj(at) ? at : null;
+}
+
+/** The id of the post a payload's `field` names (its quoted post, the huge account's share, the post a reply answers), or null. */
 function postIdIn(p: unknown, field: FaceField): string | null {
-  if (!isObj(p) || !isObj(p[field])) return null;
-  const id = p[field]['id'];
+  const id = objectAt(p, field)?.['id'];
   return typeof id === 'string' && id !== '' ? id : null;
 }
 
-/**
- * The card fields that name another account's post and get that account's face: the quoted post,
- * and the huge account that just shared the post (`sharedBy`, services/project resurfaced.ts).
- */
-const FACE_FIELDS = ['quote', 'sharedBy'] as const;
-type FaceField = (typeof FACE_FIELDS)[number];
+/** The payload with the object at `field` replaced; the payload's other fields untouched. */
+function withAt(p: Json, field: readonly string[], value: Json): Json {
+  const [head, ...rest] = field;
+  if (head === undefined) return value;
+  return { ...p, [head]: rest.length === 0 ? value : withAt(isObj(p[head]) ? p[head] : {}, rest, value) };
+}
 
 async function faces(db: Db, ids: readonly string[]): Promise<ReadonlyMap<string, Face>> {
   if (ids.length === 0) return new Map();
@@ -89,8 +107,9 @@ export function withQuoteFace<T>(p: T, found: ReadonlyMap<string, Face>): T {
   for (const field of FACE_FIELDS) {
     const id = postIdIn(out, field);
     const face = id === null ? undefined : found.get(id);
-    if (face === undefined || !isObj(out)) continue;
-    out = { ...out, [field]: { ...(out[field] as Json), authorPictureUrl: face.url, authorPictureFile: face.file } };
+    const at = objectAt(out, field);
+    if (face === undefined || !isObj(out) || at === null) continue;
+    out = withAt(out, field, { ...at, authorPictureUrl: face.url, authorPictureFile: face.file });
   }
   return out as T;
 }

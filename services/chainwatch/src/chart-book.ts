@@ -95,6 +95,14 @@ const HELD_MAX = 60;
 const IDLE_UNCHARTED_MS = 60 * 60_000;
 /** A charted coin's memory (its latest trades) is let go after this much quiet; it stays charted. */
 const IDLE_CHARTED_MS = 6 * 3_600_000;
+/**
+ * The most charted coins whose latest trades are held at once; past it the longest quiet are let go first,
+ * as `IDLE_CHARTED_MS` lets them go (they stay charted, asleep). About 200 trades of ~300 bytes a coin, so
+ * this caps the trades at some 700 MB. Replayed at the relay's rate (2026-12-02) six hours of charted coins
+ * came to about 7,000, so a normal day never reaches it: it is the bound for a day that is not normal.
+ * A coin let go answers `recent` null, and the read service asks the market source, as after a restart.
+ */
+export const MAX_CHARTED_HELD = 12_000;
 /** A charted coin quiet this long is no longer remembered as charted (its rows stay). */
 const FORGET_CHARTED_MS = 7 * 86_400_000;
 /** The latest trades kept per charted coin. */
@@ -321,15 +329,24 @@ export class ChartBook {
 
   /** Let go of quiet coins. Call after a take, so nothing unwritten is dropped. */
   sweep(nowMs: number): void {
+    let charted = 0;
     for (const [address, c] of this.#coins) {
       const quiet = nowMs - c.lastSeenMs;
       if (!c.charted && quiet > IDLE_UNCHARTED_MS) this.#coins.delete(address);
-      else if (c.charted && quiet > IDLE_CHARTED_MS && c.minutes.size === 0 && !c.rowDirty) {
-        this.#coins.delete(address);
-        this.#asleep.set(address, c.lastTradeMs);
-      }
+      else if (c.charted && quiet > IDLE_CHARTED_MS && c.minutes.size === 0 && !c.rowDirty) this.#sleep(address, c);
+      else if (c.charted) charted += 1;
+    }
+    /* ★ PAST THE CEILING, THE LONGEST QUIET GO FIRST (MAX_CHARTED_HELD): only coins with nothing unwritten. */
+    if (charted > MAX_CHARTED_HELD) {
+      const idle = [...this.#coins].filter(([, c]) => c.charted && c.minutes.size === 0 && !c.rowDirty).sort(([, a], [, b]) => a.lastSeenMs - b.lastSeenMs);
+      for (const [address, c] of idle.slice(0, charted - MAX_CHARTED_HELD)) this.#sleep(address, c);
     }
     for (const [address, last] of this.#asleep) if (nowMs - last > FORGET_CHARTED_MS) this.#asleep.delete(address);
+  }
+
+  #sleep(address: string, c: Coin): void {
+    this.#coins.delete(address);
+    this.#asleep.set(address, c.lastTradeMs);
   }
 
   stats(): { readonly held: number; readonly charted: number; readonly asleep: number; readonly unpriced: number } {

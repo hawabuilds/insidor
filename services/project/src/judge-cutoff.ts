@@ -61,7 +61,8 @@ export async function loadAnswerPolicies(db: Db, base: Policy): Promise<AnswerPo
  * applied here so every caller of loadAnswerPolicies — the full frame, the quick frame and the tools that
  * replay them — holds For You to the same step. In `sample`, the safety-net route reads the memeable
  * model at the step's own bar: a judge-"no" post whose memeable score is at least `bar`, and that the
- * kind question has answered (rising.ts), may join For You. `shadow`, or no step: the policy as written.
+ * kind question has answered with a kind the net may carry (`judge.coinModel.netKinds`, rising.ts
+ * `netKindLets`), may join For You. `shadow`, or no step: the policy as written.
  */
 export function withJudgeStage(base: Policy, stage: JudgeStage): Policy {
   if (stage.stage !== 'sample' || stage.bar === null) return base;

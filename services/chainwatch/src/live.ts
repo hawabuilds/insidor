@@ -43,6 +43,14 @@ const SOL_MIN_SAMPLES = 5;
 const SOL_MAX_SAMPLES = 200;
 /** A comment line this often, so a quiet stream is not taken for a dead one. */
 const HEARTBEAT_MS = 15_000;
+/**
+ * A listener that has this much unsent is cut off; it reconnects (`retry` below) and asks again. Node keeps
+ * whatever a stream cannot send yet in this process's memory, so a listener that stops reading — a
+ * half-open connection after a redeploy of the read service — would otherwise hold every tick for its
+ * coins from then on (2026-12-02, looking for the out-of-memory crashes). A reader that keeps up holds
+ * next to nothing; this is seconds of the busiest coins.
+ */
+const MAX_UNSENT_BYTES = 32 * 1024 * 1024;
 /** The relay's name for wrapped SOL. */
 const WRAPPED_SOL = 'So11111111111111111111111111111111111111112';
 /** A coin address as the relay writes it. */
@@ -105,7 +113,12 @@ export function createLiveHub(now: () => number = Date.now): LiveHub {
     if (pending.length === 0) return;
     const batch = pending;
     pending = [];
-    for (const l of listeners) {
+    for (const l of [...listeners]) {
+      if (l.res.writableLength > MAX_UNSENT_BYTES) {
+        remove(l);
+        l.res.destroy();
+        continue;
+      }
       const mine = batch.filter((t) => l.coins.has(t.a));
       if (mine.length > 0) l.res.write(`data: ${JSON.stringify({ ticks: mine, solUsd: solUsd?.usd ?? null })}\n\n`);
     }

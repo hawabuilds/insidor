@@ -25,6 +25,12 @@
  * and has not traded for `QUIET_MS` is dropped; it gets no 7-day record. Without this every launch of
  * the week would be held in memory (about 300,000).
  *
+ * ★ ITS MEMORY IS THE HOLDERS (2026-12-02, looking for the out-of-memory crashes). Replayed at the relay's
+ * rate the book held some 5 million wallet balances ten hours in and 1.1 GB a day in, most of it busy coins
+ * at `MAX_HOLDERS`, and its save outgrew one string at about 16 hours (`CHECKPOINT_TOO_BIG_RETRY_MS`). It is
+ * bounded by the day and the cap, not by the heap. A lower cap, or a save without the balances, would bound
+ * it; both change what the files say, so neither is made here.
+ *
  * What breaks if changed carelessly: the snapshot rule. A horizon's figures are taken from the trades
  * BEFORE launch + horizon (the first trade past it snapshots first), so a file written up to an hour
  * later still says what the coin had done by exactly that horizon.
@@ -36,9 +42,10 @@ import {
   encodeRecords, graduationsPath, launchesPath, outcomesPath, TRACKER_STATE_PATH,
   type GraduationRecord, type LaunchRecord, type OutcomeRecord,
 } from '@insidor/storage-supabase/launch-archive.ts';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzipSync, gzip, gzipSync } from 'node:zlib';
 
-import type { ChartTick } from './chart.ts';
+import { ownCopy, type ChartTick } from './chart.ts';
 
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
@@ -48,6 +55,18 @@ const HORIZONS = { '1h': HOUR_MS, '24h': 24 * HOUR_MS, '7d': 7 * 24 * HOUR_MS } 
 type Horizon = keyof typeof HORIZONS;
 /* Every 3 minutes: a redeploy's own save on the way out did not land in time (9 Nov), so a restart loses at most this. */
 const CHECKPOINT_EVERY_MS = 3 * MINUTE_MS;
+/**
+ * ★ A SAVE THAT CANNOT FIT IS NOT TRIED EVERY 3 MINUTES (2026-12-02). The state is one JSON string, and V8
+ * refuses a string past about 512 million characters ("Invalid string length") only after building that
+ * much: replayed at the relay's rate the book passed it about 16 hours in, and from then on each attempt
+ * put half a gigabyte or more on a heap already near its limit. Past it the save is tried again this much
+ * later, said each time; the boot after a restart reads the last save that fit, as it already did.
+ */
+const CHECKPOINT_TOO_BIG_RETRY_MS = 60 * MINUTE_MS;
+/* Compressed on the thread pool, not the event loop. Replayed, a save four hours into the book held the loop
+   about 3.7 s, 3.2 s of it compressing (the JSON 0.5 s), and 20 s fifteen hours in — every 3 minutes, with
+   the relay's frames waiting behind it. */
+const gzipAsync = promisify(gzip);
 const PASS_EVERY_MS = MINUTE_MS;
 /** Kept past 24 hours only when at least this big, or when it traded within `QUIET_MS`. */
 const ALIVE_CAP_USD = 5_000;
@@ -90,6 +109,9 @@ interface Coin {
   grad: number | null; trades: number; buys: number; last: number;
   /** Each wallet's tokens from its own trades (buys less sells); wallet moves are not seen. */
   held: Record<string, number>; heldCapped: boolean;
+  /** How many wallets `held` has: counted as they are added, never by listing them on every trade (a
+   *  coin at `MAX_HOLDERS` made each of its trades list 5,000 keys). Absent on a state saved before it. */
+  heldN?: number;
   /** When each take-off mark was first reached (CAP_MARKS, RUN_MARKS). */
   reached: Record<string, number>;
   snaps: Partial<Record<Horizon, Snap>>;
@@ -146,7 +168,7 @@ export class LaunchBook {
     this.coins.set(address, {
       a: address, t: atMs, pool: null, creator: creator ?? pm?.creator ?? null,
       name: pm?.name ?? null, symbol: pm?.symbol ?? null, uri: pm?.metadataUri ?? null,
-      buys1m: [], firstSec: [], devBuySol: null, devBuyUsd: null,
+      buys1m: [], firstSec: [], devBuySol: null, devBuyUsd: null, heldN: 0,
       blockTokens: 0, devTokens: 0, devSold: 0, devFirstSell: null,
       bundle: [], bundleTokens: 0, bundleSold: 0, bundleFirstSell: null,
       openCap: null, peak: null, peakAt: null, end: null, crashAt: null, grad: null, trades: 0, buys: 0, last: atMs, held: {}, heldCapped: false, reached: {}, snaps: {},
@@ -184,8 +206,12 @@ export class LaunchBook {
     else if (t.pool !== c.pool && c.grad === null) { c.grad = t.atMs; grad = { address: c.a, seenAt: t.atMs, pool: t.pool }; }
     const isDev = c.creator !== null && t.maker === c.creator;
     if (c.held !== undefined) {
-      if (c.held[t.maker] !== undefined || Object.keys(c.held).length < MAX_HOLDERS) c.held[t.maker] = (c.held[t.maker] ?? 0) + (t.side === 'buy' ? t.tokens : -t.tokens);
-      else c.heldCapped = true;
+      const had = c.held[t.maker];
+      c.heldN ??= Object.keys(c.held).length;
+      if (had !== undefined || c.heldN < MAX_HOLDERS) {
+        if (had === undefined) c.heldN += 1;
+        c.held[t.maker] = (had ?? 0) + (t.side === 'buy' ? t.tokens : -t.tokens);
+      } else c.heldCapped = true;
     }
     if (t.side === 'buy') {
       c.buys += 1;
@@ -276,7 +302,16 @@ export class LaunchBook {
   }
 
   save(now: number): Uint8Array {
-    return gzipSync(Buffer.from(JSON.stringify({ savedAt: now, gaps: this.gaps, written: [...this.written].map(([h, s]) => [h, [...s]]), grads: [...this.grads], coins: [...this.coins.values()] })));
+    return gzipSync(Buffer.from(this.stateJson(now)));
+  }
+
+  /** The same bytes as `save`, compressed off the event loop. */
+  async saveAsync(now: number): Promise<Uint8Array> {
+    return gzipAsync(Buffer.from(this.stateJson(now)));
+  }
+
+  private stateJson(now: number): string {
+    return JSON.stringify({ savedAt: now, gaps: this.gaps, written: [...this.written].map(([h, s]) => [h, [...s]]), grads: [...this.grads], coins: [...this.coins.values()] });
   }
 
   /** Restores a saved book; the time since it was saved becomes a gap. False when there was nothing usable. */
@@ -313,7 +348,8 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
     onTrades: (coin, ticks, launch, seenAtMs) => {
       if (deps.archive === null) return;
       try {
-        if (launch) book.launched(coin, ticks[0]?.atMs ?? seenAtMs, ticks[0]?.trader ?? null);
+        /* A copy, not the socket's slice of the frame: the book keeps the key a day and more (chart.ts `ownCopy`). */
+        if (launch) book.launched(ownCopy(coin), ticks[0]?.atMs ?? seenAtMs, ticks[0]?.trader ?? null);
         for (const t of ticks) {
           const q = quoteUsd(t.quoteMint);
           const priceUsd = q === null || t.priceQuote === null ? null : t.priceQuote * q;
@@ -341,6 +377,7 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
       }
       ready = true;
       let savedAt = deps.now();
+      let saveAgainAt = Number.NEGATIVE_INFINITY;
       let reportAt = deps.now();
       let filesWritten = 0;
       while (!signal.aborted) {
@@ -350,9 +387,11 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
             deps.note('warn', 'launch archive: file not stored; tried again next pass', { path: f.path, err: e instanceof Error ? e.message : String(e) });
           }
         }
-        if (now - savedAt >= CHECKPOINT_EVERY_MS) {
-          try { await archive.put(TRACKER_STATE_PATH, book.save(now)); savedAt = now; } catch (e) {
-            deps.note('warn', 'launch archive: follow state not saved', { err: e instanceof Error ? e.message : String(e) });
+        if (now - savedAt >= CHECKPOINT_EVERY_MS && now >= saveAgainAt) {
+          try { await archive.put(TRACKER_STATE_PATH, await book.saveAsync(now)); savedAt = now; } catch (e) {
+            const tooBig = e instanceof RangeError;
+            if (tooBig) saveAgainAt = now + CHECKPOINT_TOO_BIG_RETRY_MS;
+            deps.note('warn', tooBig ? 'launch archive: follow state too big to save as one file; tried again in an hour' : 'launch archive: follow state not saved', { err: e instanceof Error ? e.message : String(e), coins: book.coins.size });
           }
         }
         if (now - reportAt >= HOUR_MS) {
@@ -362,7 +401,7 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
         }
         await deps.sleep(PASS_EVERY_MS, signal);
       }
-      try { await archive.put(TRACKER_STATE_PATH, book.save(deps.now())); } catch { /* the next boot records the gap */ }
+      try { await archive.put(TRACKER_STATE_PATH, await book.saveAsync(deps.now())); } catch { /* the next boot records the gap */ }
     },
   };
 }

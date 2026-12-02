@@ -17,7 +17,7 @@ import { checkLaunches } from '@insidor/notify/launch.ts';
 import { buildRising, writeRising } from '@insidor/project/src/rising.ts';
 import type { Db } from '@insidor/store';
 
-import { migratedDb } from './db.ts';
+import { chartLive, migratedDb } from './db.ts';
 
 const MIN = 60_000;
 const DAY = 1_440 * MIN;
@@ -80,6 +80,7 @@ test('â˜… while $BI runs: the original is on For You with $BI, the quote never â
   assert.deepEqual((await fyp(off)).map((p) => p.id), [PROMO], 'before the rule: the quote, at 0 views, by its running coin');
 
   const notify = db as unknown as NotifyDb;
+  await chartLive(db, NOW + MIN);
   const launches = () => checkLaunches(notify, { policy: DEFAULT_POLICY.notify, now: () => NOW, onPick: true, revivals: true });
   assert.equal(await launches(), 0, 'the first look sends nothing');
 

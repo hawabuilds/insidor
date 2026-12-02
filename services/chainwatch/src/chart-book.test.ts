@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ChartBook, GATE_TRADES, RECENT_MAX, type ChartTrade } from './chart-book.ts';
+import { ChartBook, GATE_TRADES, MAX_CHARTED_HELD, RECENT_MAX, type ChartTrade } from './chart-book.ts';
 
 const COIN = 'HwFM5tAJA99h7PDwXYVaXyd8suubFjtvG31rAdVipump';
 const T0 = Date.UTC(2026, 9, 27, 12, 0, 0);
@@ -114,4 +114,26 @@ test('quiet coins are let go: a held one forgotten, a charted one remembered as 
   assert.deepEqual([b.stats().held, b.stats().charted, b.stats().asleep], [0, 0, 1]);
   b.apply(trade({ atMs: T0 + 8 * 3_600_000 }), false, T0 + 8 * 3_600_000);
   assert.equal(b.take().minutes.length, 1);
+});
+
+test('★ past MAX_CHARTED_HELD charted coins the longest quiet are let go first, asleep, never one with candles unwritten', () => {
+  const b = new ChartBook();
+  const coins = Array.from({ length: MAX_CHARTED_HELD + 3 }, (_, i) => `coin${i}`);
+  b.list(new Set(coins));
+  /* Each coin charted on its first trade, a second apart: coin0 the longest quiet. */
+  coins.forEach((coin, i) => b.apply(trade({ coin, atMs: T0 + i * 1_000 }), false, T0 + i * 1_000));
+  const end = T0 + coins.length * 1_000;
+  b.sweep(end);
+  assert.equal(b.stats().charted, MAX_CHARTED_HELD + 3, 'nothing written yet: nothing let go');
+  b.take();
+  b.apply(trade({ coin: 'coin1', atMs: end }), false, end);
+  b.sweep(end);
+  assert.deepEqual([b.stats().charted, b.stats().asleep], [MAX_CHARTED_HELD, 3]);
+  assert.equal(b.recent('coin0'), null);
+  assert.equal(b.recent('coin2'), null);
+  assert.equal(b.recent('coin3'), null);
+  assert.notEqual(b.recent('coin1'), null, 'coin1 traded again and has a candle unwritten: kept');
+  assert.notEqual(b.recent('coin4'), null);
+  b.apply(trade({ coin: 'coin0', atMs: end + 1_000 }), false, end + 1_000);
+  assert.notEqual(b.recent('coin0'), null, 'a coin let go is charted again on its next trade');
 });

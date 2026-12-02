@@ -125,6 +125,7 @@ import {
   PgDiskSampleRepo,
   PgOwnerAlertRepo,
   PgKeyPeopleRepo,
+  PgMakerCoinRepo,
   PgSourceHealthRepo,
   PgSpendRepo,
   PgRecallRepo,
@@ -201,6 +202,7 @@ import { embedCoinPictures, pictureCoinMatches } from './work/coin-match.ts';
 import { newOneCoinState, oneCoinPass, type OneCoinResult } from './work/one-coin.ts';
 import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
 import { keyPeoplePass, keyPeopleState, type KeyPeopleResult } from './work/key-people.ts';
+import { makerCoinPass, makerCoinState, type MakerCoinResult } from './work/maker-coin.ts';
 import { missedRunnerPass, newMissedRunnerState } from './work/missed-runners.ts';
 import { newStorySurgeState, storySurgePass } from './work/story-surge.ts';
 import { gifThumbHashes, hashPictures } from './work/picture-hashes.ts';
@@ -271,6 +273,8 @@ export interface Runtime {
   readonly accountWatch: () => Promise<AccountWatchResult>;
   /** The key people's own posts every minute: judged, tied to a running coin, pushed. See work/key-people.ts. */
   readonly keyPeople: () => Promise<KeyPeopleResult>;
+  /** A coined post's maker posting a coin's address: pushed. Runs in the key people's loop. See work/maker-coin.ts. */
+  readonly makerCoin: () => Promise<MakerCoinResult>;
   /** Embed the first image of each new post once, for GROUP's image evidence. */
   readonly embedImages: () => Promise<unknown>;
   /** Follow promoted stories' quotes back to where they started. See work/backfill.ts. */
@@ -1703,6 +1707,22 @@ export async function withRuntime<T>(
                   mode: cfg.spend.kind,
                   policy,
                   log: log.child({ step: 'key-people' }),
+                  now: () => Date.now() as Millis,
+                },
+                state,
+              );
+          })(),
+          makerCoin: (() => {
+            const state = makerCoinState();
+            return () =>
+              makerCoinPass(
+                {
+                  repo: new PgMakerCoinRepo(db),
+                  search: freeSearch,
+                  push: new PgOwnerAlertRepo(db),
+                  policy,
+                  mode: cfg.spend.kind,
+                  log: log.child({ step: 'maker-coin' }),
                   now: () => Date.now() as Millis,
                 },
                 state,

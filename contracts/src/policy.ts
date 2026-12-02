@@ -1090,6 +1090,23 @@ export interface JudgePolicy {
     readonly liveTarget: CoinModelTarget;
     readonly viral: { readonly settleMs: number };
     readonly threshold: number | null;
+    /**
+     * ★ THE KINDS A JUDGE-"NO" POST MAY CARRY ON THE SAFETY NET (policy.v283; the owner, 2026-12-02, Not a
+     * meme on three @WatcherGuru headlines it let in). The kind question's answer for the post's newest answer
+     * (internal.kind_asked) must be one of these; a kind not listed, a kind asked of an older answer, or no
+     * kind yet keeps the post off this route. Only this route: a post the judge said yes to is held by
+     * `heldKinds` alone, so a fan post or film news the judge passed still shows.
+     *
+     * Why not `heldKinds`: those are the kinds held even over the judge's yes, and CORP_NEWS, MEDIA_NEWS,
+     * FANDOM, AD and TRAGEDY are not among them. 0201 said the sampled posts would be "no news, ads, sport",
+     * but read through `heldKinds` alone the net let all of those in: of the 38 posts it put on For You from
+     * 28 Nov to 2 Dec, 21 were named CORP_NEWS, MEDIA_NEWS, FANDOM, AD, TRAGEDY or POLITICS (this last asked of an older answer),
+     * 4 of the 6 the owner called Not a meme among them, and none had a runner-list coin picked, listed or linked.
+     *
+     * What breaks if changed carelessly: emptying it closes the route whatever stage internal.judge_stage
+     * is on; adding a news kind brings the headlines back.
+     */
+    readonly netKinds: readonly string[];
     readonly l2s: readonly number[];
     readonly validationShare: number;
     readonly negativeShare: number;
@@ -2439,6 +2456,54 @@ export interface FeedPolicy {
     readonly cap: LaneCapPolicy;
   };
   /**
+   * ★ THE MAKER POSTS THE COIN'S ADDRESS (policy.v284; the owner, 2026-12-02, after @AbhinavXJ's Jellykit:
+   * "these type of coins only matter if the product creator engages with it ... notify us as early as
+   * possible"). His "college students thank me later" post (30 Nov, 576k views) was coined; on 2 Dec at
+   * 08:43 UTC he posted $Jellykit's address ("I'm claiming fees from this coin"). We stored that post at
+   * 08:53 and did nothing with it; the coin was near $50K and went past $1.4M by noon.
+   *
+   * Every key-people pass (it runs in that loop, services/runner work/maker-coin.ts), the posts first seen
+   * in the last `foundWithinMs` that carry a launchpad address in their own words are checked. One is
+   * pushed when ALL of these hold:
+   *
+   *   maker    its author has another, earlier post that coins linked, read at `minCoinedReach` views or
+   *            more, posted at most `coinedWithinMs` before this one
+   *   own      not a repost; posted at most `maxPostAgeMs` ago; no warning word around the address
+   *            (scam, fake, not mine…: a maker warning people off a copy is not a claim)
+   *   one      the author named at most `maxAddressesPerAuthor` addresses in the stored posts of the last
+   *            `addressesLookbackMs` — the accounts that post an address a day are callers, not makers
+   *   about    the coin is about the maker's post: one of the coins that linked it, or the same name or
+   *            ticker as one of them, or a name or ticker written in this post's own words
+   *   alive    the market search lists it on the launchpad at `minCapUsd` or more with `minTrades1h`
+   *            trades in the last hour
+   *
+   * The address is in the maker's own words, so no judge is asked and nothing is spent: the coin search
+   * is the keyless one. It is pushed to everyone as the launch push (`coin_launched`, `makerPost` in the
+   * facts), and the deliverer's one-coin-one-push rule still holds. Like the key people's push it may name
+   * a coin launched before we had the post: here that is the point.
+   *
+   * Replayed on 21 days of stored posts to 2 Dec: 1,472 posts by a coined post's author named an address;
+   * with the maker and about rules 5, with the views floor 2 (@chanchan_mr's $PAW, 15 Nov, 3 minutes after
+   * posting; @AbhinavXJ's $Jellykit, 11 minutes). Found only as fast as a search finds the post: the
+   * makers are not watched by name (that costs; not switched on).
+   *
+   * What breaks if changed carelessly: dropping the `about` rule pushes every coin a big account shills;
+   * dropping `one` pushes the callers. Off: nothing is read.
+   */
+  readonly makerCoin: {
+    readonly on: boolean;
+    readonly foundWithinMs: number;
+    readonly maxPostAgeMs: number;
+    readonly coinedWithinMs: number;
+    readonly minCoinedReach: number;
+    readonly maxAddressesPerAuthor: number;
+    readonly addressesLookbackMs: number;
+    readonly minCapUsd: number;
+    readonly minTrades1h: number;
+    readonly maxPostsPerPass: number;
+    readonly push: boolean;
+  };
+  /**
    * ★ THE POST A COIN LINKS, READ AGAIN WHILE PEOPLE LOOK AT THE COIN (the owner, 2026-11-24: the token
    * page showed "0 views" on posts that went viral). The coin's link step fetches the post a launch
    * links once, usually seconds after it was posted, and nothing fetched it again, so the token page's
@@ -3437,6 +3502,28 @@ export interface RisingPolicy {
    */
   readonly kindCatchUpPerPass: number;
   /**
+   * ★ A POST LET IN BEFORE ITS KIND CHECK FINISHED (policy.v283; the owner's 2 Dec Not a meme taps on a
+   * rain mascot, a plush bear and a Sarkozy verdict). The kind question answers after the judge's yes —
+   * a minute at the median, 11 at the 90th percentile — and a frame in between shows the post, which then
+   * stays on For You's scroll for good (0075). With `on`, a For You member is withdrawn when the kind
+   * answer for the very judge answer that let it in came at most `windowMs` after it joined, that kind is
+   * held (`judge.heldKinds`), the live frame holds it for that same kind now, and the owner's newest call
+   * on it is not "meme" (feed-members.ts `withdrawPendingKind`). Joins are never delayed for it.
+   *
+   * Not "a later answer takes a post off": a re-score, a new prompt or a kind asked long after still
+   * leaves a member in the scroll, as 0075 says. One hour from the 7 days to 2 Dec: of 135 members whose
+   * first kind answer held them after they joined, the slowest answer came 51 minutes after the join
+   * (median 2.4, 90th percentile 20); 131 would have been withdrawn (the others re-scored since, or
+   * lifted by the viral exception), and none had a runner-list coin picked, listed or linked.
+   *
+   * What breaks if changed carelessly: a long window turns this into the judge changing its mind on old
+   * members; a short one misses the slow kind answers the catch-up asks.
+   */
+  readonly pendingKind: {
+    readonly on: boolean;
+    readonly windowMs: number;
+  };
+  /**
    * ★ THE ORDER MODEL'S PASS BAR. For You is ordered by the re-tune's applied fit (core
    * `postRankScore`, internal.score_model) whatever this is; a number here also holds back a post
    * the rules passed but the fit puts under it. Null: no extra gate, today's rules decide. The
@@ -4409,6 +4496,16 @@ export interface NotifyPolicy {
        * At each push 10-28 Nov: $Bedlington alone. Before the peak of every runner-list coin: four, all owner-called scams.
        */
       readonly dump: { readonly recentMinutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly peakMinutes: number; readonly belowPeakShare: number };
+      /**
+       * policy.v282 (2026-12-02, the owner: "do 1"): every screen above reads what chainwatch records, and a fact not
+       * recorded is not judged, so while chainwatch is down every push goes out unscreened. It was down 29 hours from
+       * 11:00 UTC on 1 Dec (out of memory, restarts used up), and six Warren Buffett copy coins were pushed to everyone,
+       * all six at ~$2K within hours. Now, while our chart's newest candle on any coin is more than `staleMs` old (or
+       * cannot be read), a coin push is HELD: its keys stay unspent and it is judged again, by every screen, once
+       * chainwatch writes again, inside its usual timing window. Five days of candles to 2 Dec: outside the two crashes
+       * no minute was ever without one, so five minutes of none is an outage, never a quiet market.
+       */
+      readonly outageHold: { readonly on: boolean; readonly staleMs: number };
     };
     readonly postsWithinMs: number;
     /**
@@ -6990,8 +7087,18 @@ const POLICY_V1: Policy = {
      v280 (2026-11-30, the owner: "label them as news instead of hiding") turns `narrative.review.hideNews` off: a narrative
      the review reads as plain news stays on the tab and its card and page say "News".
      v281 (2026-11-30, the owner: give defi_woke the "Not a meme" / "Not a narrative" taps) adds `owner.callerHandles`:
-     handles that may make the owner's calls, saved as themselves, but are never the owner (no Pot, alerts or invites). */
-  version: 'policy.v281',
+     handles that may make the owner's calls, saved as themselves, but are never the owner (no Pot, alerts or invites).
+     v282 (2026-12-02, the owner, after six $BUFFETT copies were pushed unscreened while chainwatch was down) adds
+     `notify.launch.screens.outageHold`: no coin push while chainwatch is not writing; it waits to be screened.
+     v283 (2026-12-02, the owner tapped Not a meme on three @WatcherGuru headlines the judge had said no to) adds
+     `judge.coinModel.netKinds`: the safety net lets a judge-"no" post onto For You only when the kind question named it
+     OTHER for that very answer; news, fan posts, ads and tragedies stay off it, as 0201 meant. And, after a rain
+     mascot, a plush bear and a Sarkozy verdict the judge passed sat on For You because a frame showed them in the
+     minute before the kind question held them, `rising.pendingKind`: a member let in before its kind check
+     finished is withdrawn when that check, answering within the hour, holds it; joins are never delayed.
+     v284 (2026-12-02, the owner, after @AbhinavXJ's $Jellykit) adds `feed.makerCoin`: a coined post's maker posting a
+     coin's address is pushed to everyone (services/runner work/maker-coin.ts). */
+  version: 'policy.v284',
 
   admit: {
     maxAgeMin: 240,
@@ -7395,6 +7502,8 @@ const POLICY_V1: Policy = {
       liveTarget: 'coined',
       viral: { settleMs: 86_400_000 }, // a day: the scorecard's 24-hour views
       threshold: null,
+      /* policy.v283: the kind question's plain answer only (see the type). */
+      netKinds: ['OTHER'],
       l2s: [1, 3, 10, 30, 100],
       validationShare: 0.25,
       negativeShare: 0.35,
@@ -8266,6 +8375,19 @@ const POLICY_V1: Policy = {
       push: true,
       cap: { dailyUsd: 0.3, judgeUsdPerPost: 0.00046, judgedShare: 1 },
     },
+    makerCoin: {
+      on: true,
+      foundWithinMs: 600_000, // posts first seen in the last 10 minutes (a pass is a minute; the rest is slack)
+      maxPostAgeMs: 10_800_000, // posted in the last 3 hours
+      coinedWithinMs: 1_209_600_000, // the maker's coined post at most 14 days earlier
+      minCoinedReach: 100_000, // views on that post, as last read
+      maxAddressesPerAuthor: 2, // distinct addresses in the author's stored posts, this one included
+      addressesLookbackMs: 2_592_000_000, // 30 days
+      minCapUsd: 8_000, // the launch push's floor
+      minTrades1h: 20, // the saved-post running bar's trades
+      maxPostsPerPass: 60, // ~2-4 such posts arrive in ten minutes (2 Dec); the cap only bounds a flood
+      push: true,
+    },
     linkedReread: {
       on: true,
       everyMs: 300_000, // every 5 minutes
@@ -8743,6 +8865,7 @@ const POLICY_V1: Policy = {
         wholeCurve: { devBuySolFrom: 80 }, // policy.v272, after $Bedlington; the curve is ~85 SOL (see the type)
         heavyCreator: { devBuySolFrom: 40, devBuySolBelow: 85 }, // policy.v274, after $Epstein and $WOLF21 (see the type)
         dump: { recentMinutes: 3, minBuyers: 150, newShareBelow: 0.1, peakMinutes: 15, belowPeakShare: 0.4 }, // policy.v273 (see the type)
+        outageHold: { on: true, staleMs: 300_000 }, // policy.v282: no candle in five minutes = chainwatch down, pushes wait (see the type)
       },
       postsWithinMs: 172_800_000, // two days, oneCoin.linkMaxAgeMs
       youngHold: { on: true, youngerThanMs: 1_200_000, waitMs: 300_000, giveUpMs: 1_800_000, keepShare: 0.5, highShare: 0.6 }, // policy.v277 (see the type)
@@ -9060,6 +9183,8 @@ const POLICY_V1: Policy = {
     /* 20 a pass, a pass every minute or two: the 2026-10-17 outage's ~460 passed posts in under an
        hour, at about $0.0004 a post on the kind line (Nemotron). */
     kindCatchUpPerPass: 100,
+    /* policy.v283: an hour, over the slowest held kind answer of the 7 days to 2 Dec (51 minutes after the join). */
+    pendingKind: { on: true, windowMs: 3_600_000 },
     scorePassBar: null,
     /* Replayed 2026-10-20 over For You's last 7 days (2,408 posts, 945 the owner called Not a meme),
        each post scored by the fit applied when it was first shown: no judge confidence, view bar or

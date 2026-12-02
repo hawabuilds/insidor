@@ -68,6 +68,13 @@
  * its own leads with the quoted post's picture (the server's `thumbUrl`), so the meme shows at a
  * glance, and the box then shows no second copy of it.
  *
+ * ★ A REPLY SHOWS WHAT IT ANSWERS, AS X SHOWS A REPLY (ReplyAbove.tsx, reply-words.ts; the owner
+ * 2026-12-02: replies alone read as nonsense): the post it answers above the head, its face joined to
+ * the reply's by a line, its words and picture under its name; the accounts the reply answers come off
+ * the head of its words into one "Replying to" line, each with its face. With no post held above, the
+ * line alone says who it answers. Its thread's first post, drawn when the post it answers is not held,
+ * is never called the post it answers.
+ *
  * ★ A POST IN A REAL NARRATIVE CARRIES A SMALL TAG ("GTA 6 story, 12 posts", the read service's
  * `inStory`) that opens the narrative, when the screen passes `openStory`; the narrative's own page
  * does not, since the post is already in front of its narrative there.
@@ -92,7 +99,7 @@
 
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { RisingPost } from '../api/index.ts';
-import type { PictureSize } from '../api/wire/rising.ts';
+import type { PictureSize, PostReply } from '../api/wire/rising.ts';
 import type { Measured } from '../format/measure.ts';
 import { quotePictureLeads, sharedByLabel, type PostInStory } from '../api/wire/rising.ts';
 import { storyWords } from '../story-words.ts';
@@ -119,6 +126,8 @@ import { useToast } from './ComingSoon.tsx';
 import { HeadLine } from './HeadLine.tsx';
 import { POST_PIC_BASE } from './post-pic-base.ts';
 import { QuoteInset } from './QuoteInset.tsx';
+import { ReplyAbove } from './ReplyAbove.tsx';
+import { replyFace, replyingTo, replyWords } from '../reply-words.ts';
 import { usePictureTries } from './usePictureTries.ts';
 import { usePosterPic } from './usePosterPic.ts';
 import { TranslatedLine, useShownWords } from './Translated.tsx';
@@ -169,6 +178,11 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
   const note = pvp === null ? row.note : null;
   /* The English when the post was written in another language, with its line (Translated.tsx). */
   const words = useShownWords(post);
+  /* ★ A reply, X's way (reply-words.ts): the accounts it answers off the head of its words, into "Replying to". */
+  const text = replyWords(words.text, post.reply);
+  const replying = replyingTo(post.reply);
+  const above = post.reply?.above;
+  const aboveIs = post.reply?.aboveIs;
 
   const platform = platformOf(post.sourceLabel);
   /* A deleted post's page is gone: its mark is no link out (RisingPost.deletedAt). */
@@ -177,6 +191,17 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
 
   return (
     <article className={styles['card']} ref={cardRef}>
+      {/* ★ A REPLY'S POST ABOVE IT (ReplyAbove.tsx): the post it answers, or its thread's first post said so, joined to the head below by a line. */}
+      {above !== undefined && aboveIs !== undefined ? (
+        <ReplyAbove
+          above={above}
+          aboveIs={aboveIs}
+          platform={platform}
+          sourceLabel={post.sourceLabel}
+          now={now}
+          media={<CardPictures post={{ id: above.id, sourceLabel: post.sourceLabel, thumbUrl: above.thumbUrl, thumbFile: above.thumbFile, thumbIsVideo: above.thumbIsVideo, ...(above.thumbSize === undefined ? {} : { thumbSize: above.thumbSize }) }} />}
+        />
+      ) : null}
       {/* ★ THE HEAD (HeadLine.tsx, shared with every post in the app): picture, @handle, the platform's mark
          (a link to the post on its source), "·", the age; views on the right. */}
       <HeadLine
@@ -194,7 +219,8 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
         }
       />
 
-      <PostWords text={words.text} />
+      {post.reply !== undefined && replying !== null ? <ReplyingTo reply={post.reply} line={replying} /> : null}
+      {text !== '' ? <PostWords text={text} /> : null}
       <TranslatedLine line={words.line} compact className={styles['translatedLine']} />
       {sortLine !== null ? <span className={sortLine.up ? styles['gained'] : styles['speed']}>{sortLine.text}</span> : null}
       {post.sharedBy !== undefined ? (
@@ -255,6 +281,32 @@ export function PostRow({ post, now, handlers, extra = null, watch = null, sortL
       )}
       {extra}
     </article>
+  );
+}
+
+/**
+ * X's "Replying to" over a reply's words (reply-words.ts decides who is named): each account with its
+ * face beside it (the owner's rule), the post above's when the account is that post's, the letter only
+ * when neither is held; two by name, then how many more.
+ */
+function ReplyingTo({ reply, line }: { reply: PostReply; line: NonNullable<ReturnType<typeof replyingTo>> }) {
+  return (
+    <div className={styles['replying']}>
+      <span>
+        Replying to{' '}
+        {line.named.map((t, i) => {
+          const face = replyFace(t, reply);
+          return (
+            <span key={t.label} className={styles['replyingTo']}>
+              {i > 0 ? (i === line.named.length - 1 && line.others === 0 ? ' and ' : ', ') : null}
+              <PosterPic key={`${face.file ?? ''} ${face.url ?? ''}`} file={face.file} url={face.url} label={t.label} />
+              <b>{t.label}</b>
+            </span>
+          );
+        })}
+        {line.others > 0 ? ` and ${line.others} ${line.others === 1 ? 'other' : 'others'}` : null}
+      </span>
+    </div>
   );
 }
 
