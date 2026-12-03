@@ -7166,8 +7166,11 @@ const POLICY_V1: Policy = {
      v289 (2026-12-02, the owner, after "no coin" on two new posts of $hello's CGI man and $NAIWA's milk frog, and a
      dead $JAMES on Elon's second "Starlink saves lives") adds `oneCoin.olderOnCard`: an older coin stands on a new
      post's card only while it is alive (a reading within the day at $15k in a $10k pool), the owner's story coin
-     included, and a post the same-character question tied to a narrative shows that narrative's older live coin. */
-  version: 'policy.v289',
+     included, and a post the same-character question tied to a narrative shows that narrative's older live coin.
+     v290 (2026-12-03, the owner: "remove pot feature for @hawa", to record the app's screen) empties
+     `notify.pot.alsoWallets`: the app draws nothing of the pot for that account. Its pot is left as it was set: a
+     pot that is on keeps buying and selling by its rules, and the account cannot change it until it is named again. */
+  version: 'policy.v290',
 
   admit: {
     maxAgeMin: 240,
@@ -8875,9 +8878,11 @@ const POLICY_V1: Policy = {
     pot: {
       on: true,
       ownerOnly: true,
-      /* The owner's second account, @hawa (2026-11-28: "make this feature available to @hawa"); it signs in
-         without X, so it is named by its wallet. */
-      alsoWallets: ['CSYt9sY1nDqH5ag83U9YhmnT3XUvdu9rpNnFo9B9btKe'],
+      /* Empty from policy.v290 (the owner, 2026-12-03: "remove pot feature for @hawa", to record the app's screen).
+         Until then it named the owner's second account, @hawa, by its sign-in wallet because that account signs in
+         without X: CSYt9sY1nDqH5ag83U9YhmnT3XUvdu9rpNnFo9B9btKe. Put the wallet back here to give that account its
+         pot again; the pot itself (people.pot) was never touched, so it comes back exactly as it was. */
+      alsoWallets: [],
       mode: 'live',
       maxBuySol: 0.2,
       amountChoicesSol: [0.01, 0.05, 0.1, 0.2],

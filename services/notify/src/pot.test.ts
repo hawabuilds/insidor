@@ -158,9 +158,13 @@ test('★ a claim over the person\'s cap, past its moment, or past the daily lim
 
 test('★ an account on the pot\'s own list may have a pot; that does not make it the owner of anything else', async () => {
   const db = fakeDb(() => []);
-  const second = person([{ address: 'CSYt9sY1nDqH5ag83U9YhmnT3XUvdu9rpNnFo9B9btKe', kind: 'embedded' }], null);
-  const cfg = await potRoute(db, 'GET', ['pot', 'config'], second, null, deps({ ...NO_POT, signerId: 's', policyId: 'p' }));
+  /* The list is written here, not read from the policy: who is on it is the owner's to change (emptied in
+     policy.v290), and this test is about what being on it does. */
+  const second = person([{ address: 'SecondAccount333', kind: 'embedded' }], null);
+  const listed = { ...deps({ ...NO_POT, signerId: 's', policyId: 'p' }), policy: { ...DEFAULT_POLICY.notify, pot: { ...P, alsoWallets: ['SecondAccount333'] } } };
+  const cfg = await potRoute(db, 'GET', ['pot', 'config'], second, null, listed);
   assert.equal(JSON.parse(cfg!.body).allowed, true);
+  assert.equal(JSON.parse((await potRoute(db, 'GET', ['pot', 'config'], second, null, deps()))!.body).allowed, false, 'off the list: nothing of the pot is drawn');
   assert.equal((await potRoute(db, 'GET', ['pot', 'config'], stranger, null, deps()))!.body.includes('"allowed":false'), true);
   const { isOwner } = await import('./auto-buy.ts');
   assert.equal(isOwner(second, OWNER), false, 'still not Policy.owner: alarms and owner tools are unchanged');

@@ -4,6 +4,11 @@
  * your catches, Holdings and Created. Over the banner, Share and the settings gear (ProfileMenu.tsx,
  * whose wallet card opens Receive: the address and its QR code), and Send in a trading build.
  *
+ * ★ YOUR PROFILE AGAIN, NOT DESIGN A (the owner, 2026-12-03: "change profiles back to how they used to be
+ * prior to dev3pack"). From 2026-11-28 the tab was drawn as a trading app's portfolio (WalletA.tsx); it is the
+ * profile again. WalletA is kept for one thing: the pot half, for the few the server allows a pot
+ * (wallet-or-pot.ts). They reach it by the Wallet | Pot switch on the banner, and Wallet brings the profile back.
+ *
  * This file holds the wallet's reads: the signed-in wallet or a linked one, each read's prices kept
  * on the phone so a worth never blanks (wallet-view.ts steadyWallet), the chart's points with the
  * live total last, and the last wallet remembered so the tab opens at once while a session returns.
@@ -36,7 +41,10 @@ import { useWallet } from '../../shared/wallet.tsx';
 import { pendingDelta, reportBalance, useMoves } from '../../shared/money-moves.ts';
 import { withMove } from './with-move.ts';
 import { forgetEntered } from '../landing/entered.ts';
+import { usePot } from '../../shared/pot.ts';
+import { PotCard } from '../pot/PotCard.tsx';
 import { EditProfileSheet } from '../profile/EditProfileSheet.tsx';
+import { OwnProfile } from '../profile/OwnProfile.tsx';
 import { totalWords, type ProfileRange } from '../profile/profile-words.ts';
 import profile from '../profile/profile.module.css';
 import { ProfileMenu } from './ProfileMenu.tsx';
@@ -46,6 +54,7 @@ import { ReceiveSheet } from './ReceiveSheet.tsx';
 import { SendSheet } from './SendSheet.tsx';
 import box from './wallet.module.css';
 import { WalletA } from './WalletA.tsx';
+import { useHalf } from './wallet-or-pot.ts';
 
 /** Who the tab is for: the signed-in person, or a linked wallet being viewed. */
 interface WhoAmI {
@@ -79,6 +88,10 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
   const [range, setRange] = useState<ProfileRange>('1w');
   const [sheet, setSheet] = useState<'send' | 'receive' | null>(null);
   const [editing, setEditing] = useState(false);
+  /* The pot half is the only thing still drawn in design A, and only for someone the server allows a pot. */
+  const half = useHalf();
+  const potStore = usePot();
+  const potShown = half === 'pot' && canAct && potStore.allowed();
   const [data, reloadWallet] = useLoad(`wallet:${who.address}`, (signal) => load(signal), 'phone');
   /* ★ SOL this phone just moved in or out (a pot deposit or withdrawal): read again past the kept answer when the
      store says so, and show the move at once until a read shows it (shared/money-moves.ts). */
@@ -161,38 +174,71 @@ function Loaded({ who, load, history, canAct, restoring = false, ownAddress, exp
   );
   const totalAsOf = shown?.asOf.total ?? null;
   const shownRead = portfolio?.kind === 'read' ? portfolio : null;
+  const shownTotal = shownRead === null ? null : totalWords(shownRead.totalUsd);
+  const shownAsOf = shownRead !== null && totalAsOf !== null ? (shown?.unread === true ? `Couldn't read your wallet just now. Worth ${asOfWords(totalAsOf, now)}` : `Worth ${asOfWords(totalAsOf, now)}`) : null;
+  const below = (
+    <>
+      {switcher}
+      {!mine ? <div className={box['viewNotice']}><Notice notice={LINKED_WALLET} /></div> : null}
+    </>
+  );
 
   return (
     <>
-      {/* ★ Design A (the owner, 2026-11-28: "the whole profile page … exactly like A"): WalletA.tsx. Your public
-         page (#/u/<you>) keeps the banner, bio and counts; your picture at the top opens it. */}
-      <WalletA
-        name={myCard?.name ?? who.name}
-        handle={myCard?.handle ?? who.handle}
-        pictureUrl={myCard?.pictureUrl ?? who.pictureUrl}
-        pictureFile={myCard?.pictureFile ?? null}
-        profileKey={(card.state === 'ready' ? (card.value?.handle ?? card.value?.userId) : null) ?? profileKey}
-        address={who.address}
-        data={portfolio}
-        total={shownRead === null ? null : totalWords(shownRead.totalUsd)}
-        asOf={shownRead !== null && totalAsOf !== null ? (shown?.unread === true ? `Couldn't read your wallet just now. Worth ${asOfWords(totalAsOf, now)}` : `Worth ${asOfWords(totalAsOf, now)}`) : null}
-        rowsAsOf={shown?.asOf.holdings ?? null}
-        points={points}
-        range={range}
-        onRange={setRange}
-        right={over}
-        canAct={canAct}
-        onDeposit={canAct ? () => setSheet('receive') : null}
-        onSend={canAct && TRADING ? () => setSheet('send') : null}
-        below={
-          <>
-            {switcher}
-            {!mine ? <div className={box['viewNotice']}><Notice notice={LINKED_WALLET} /></div> : null}
-          </>
-        }
-        now={now}
-      />
-      {editing && myCard !== null ? <EditProfileSheet card={myCard} signInName={who.name} onClose={() => setEditing(false)} onSaved={reloadCard} /> : null}
+      {potShown ? (
+        /* The pot, under design A's own top bar (WalletA.tsx), so its switch and buttons stay where the pot's are. */
+        <WalletA
+          name={myCard?.name ?? who.name}
+          handle={myCard?.handle ?? who.handle}
+          pictureUrl={myCard?.pictureUrl ?? who.pictureUrl}
+          pictureFile={myCard?.pictureFile ?? null}
+          profileKey={(card.state === 'ready' ? (card.value?.handle ?? card.value?.userId) : null) ?? profileKey}
+          address={who.address}
+          data={portfolio}
+          total={shownTotal}
+          asOf={shownAsOf}
+          rowsAsOf={shown?.asOf.holdings ?? null}
+          points={points}
+          range={range}
+          onRange={setRange}
+          right={over}
+          canAct={canAct}
+          onDeposit={canAct ? () => setSheet('receive') : null}
+          onSend={canAct && TRADING ? () => setSheet('send') : null}
+          below={below}
+          now={now}
+        />
+      ) : (
+        <OwnProfile
+          who={{ userId: who.address, handle: who.handle, name: who.name, pictureUrl: who.pictureUrl, bio: '', followers: 0, following: 0 }}
+          card={myCard}
+          reloadCard={reloadCard}
+          address={who.address}
+          data={portfolio}
+          total={shownTotal}
+          asOf={shownAsOf}
+          rowsAsOf={shown?.asOf.holdings ?? null}
+          points={points}
+          range={range}
+          onRange={setRange}
+          /* The Wallet | Pot switch on the banner: only on your own wallet, signed in, and only when the server allows a pot (PotCard.tsx draws nothing otherwise). */
+          leading={canAct ? <PotCard /> : null}
+          over={
+            <>
+              {canAct && TRADING ? <button type="button" className={profile['glass']} aria-label="Send" onClick={() => setSheet('send')}><Arrow up /></button> : null}
+              {over}
+            </>
+          }
+          below={below}
+          now={now}
+          signInName={who.name}
+          onDeposit={canAct ? () => setSheet('receive') : null}
+          editOpen={editing}
+          onEditOpen={setEditing}
+        />
+      )}
+      {/* The profile opens its own edit sheet; design A has none, so the pot half is given one here. */}
+      {potShown && editing && myCard !== null ? <EditProfileSheet card={myCard} signInName={who.name} onClose={() => setEditing(false)} onSaved={reloadCard} /> : null}
       {sheet === 'send' ? <SendSheet holdings={holdings} onClose={() => setSheet(null)} /> : null}
       {sheet === 'receive' ? <ReceiveSheet address={who.address} onClose={() => setSheet(null)} /> : null}
     </>

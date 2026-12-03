@@ -9,6 +9,10 @@
  *   cash in SOL with Deposit and Send
  *   Holdings | Created
  *
+ * ★ FROM 2026-12-03 ONLY THE POT HALF IS DRAWN HERE (the owner: "change profiles back to how they used to be
+ * prior to dev3pack"): PortfolioScreen.tsx draws your profile (OwnProfile.tsx) for the wallet and this file only
+ * while the pot is the half shown. The wallet half below is kept so the two can be swapped back in one line.
+ *
  * ★ ONLY THE TAB CHANGES. Your public page (#/u/<you>, ProfileScreen → OwnProfile.tsx) keeps the banner,
  * bio, counts, Share and Edit profile, and your picture here opens it; Edit profile is in the gear's menu as
  * before. Other people's profiles are untouched: this file reuses ProfileParts' lists and adds nothing to them
