@@ -2118,6 +2118,36 @@ export interface FeedPolicy {
      * about $0.03 at 9 to 15 pages of 20 posts), and a hard total is never crossed.
      */
     readonly paceBeforeAskOnly?: boolean;
+    /**
+     * ★ EVERY LANGUAGE OF AN ASK AT ONCE (policy.v286, the owner, 2026-12-03). True: an ask keeps up to
+     * `SIDE_BY_SIDE` pages in flight from its first page (runner work/free-refusals.ts), so its languages
+     * share the deadline instead of queueing for it. False or absent: one page at a time, until the
+     * supplier refuses one for nothing, as before.
+     *
+     * Why: a page takes 2 to 7 seconds, and thirteen languages one after another overran the 60-second
+     * deadline. At 00:01 UTC on 3 Dec the 6-minute band asked 9 of its 13 languages and never reached
+     * English, French, Japanese or zxx. The same pages are asked either way, so the bill does not move;
+     * the meter, the caps and the deadline still count every page in flight at its quote.
+     */
+    readonly sideBySide?: boolean;
+    /**
+     * ★ A WINDOW IS NEVER MARKED READ PAST WHAT WAS READ (policy.v287, the owner, 2026-12-03). With `on`, a
+     * band, late band or slow slice whose language stopped with pages still to come (its `maxPages`, the
+     * deadline, a cap, the meter) owes the unread older end of its window: from the window's start to
+     * its oldest post read. The next ask of that window and language asks it first, as its own search.
+     * After `maxWaitMs` it is dropped, and at most `maxPerWindow` are kept per window, the newest.
+     *
+     * Why: pages come newest first, and the ask's end moved that language's window on as if all of it
+     * had been read, so the older rest was never asked again. On 2 Dec 31 of the 92 Turkish posts that
+     * reached 10,000 likes were never found, among them @woodzek's 67k-like gif, and 228 of 500 such
+     * English posts between 05:00 and 12:00 UTC. A pace that closed between pages lost posts the same
+     * way, which is why `paceBeforeAskOnly` exists.
+     *
+     * What breaks if changed carelessly: a long `maxWaitMs` asks a stale window at a floor meant for
+     * younger posts, which returns more of them; each owed window is billed like any other ask, inside
+     * its search's own day.
+     */
+    readonly carryUnread?: { readonly on: boolean; readonly maxWaitMs: number; readonly maxPerWindow: number };
   };
   /**
    * ★ THE X SEARCH DAY, ONE HARD TOTAL PACED OVER THE UTC DAY (the owner, 2026-10-19: "a HARD daily
@@ -7097,8 +7127,11 @@ const POLICY_V1: Policy = {
      minute before the kind question held them, `rising.pendingKind`: a member let in before its kind check
      finished is withdrawn when that check, answering within the hour, holds it; joins are never delayed.
      v284 (2026-12-02, the owner, after @AbhinavXJ's $Jellykit) adds `feed.makerCoin`: a coined post's maker posting a
-     coin's address is pushed to everyone (services/runner work/maker-coin.ts). */
-  version: 'policy.v284',
+     coin's address is pushed to everyone (services/runner work/maker-coin.ts).
+     v286 (2026-12-03, the owner, after @woodzek's 67k-like gif was never found) adds `feed.paging.sideBySide`: an ask's
+     languages at once, under one deadline.
+     v287 (2026-12-03, the owner, same miss) adds `feed.paging.carryUnread`: a window cut short owes its unread older end. */
+  version: 'policy.v287',
 
   admit: {
     maxAgeMin: 240,
@@ -8031,6 +8064,9 @@ const POLICY_V1: Policy = {
       maxEmptyRun: 3, // an empty page is still billed $0.00015; three in a row ends a pass
       /* On from policy.v185 (FeedPolicy.paging): a pace ends no ask between its pages. */
       paceBeforeAskOnly: true,
+      /* From policy.v286 (FeedPolicy.paging): every language of an ask at once. From policy.v287: no window marked read past what was read. */
+      sideBySide: true,
+      carryUnread: { on: true, maxWaitMs: 7_200_000, maxPerWindow: 4 }, // two hours
       searches: {
         /* ★ ALL FOUR READ TO THE END FROM 2026-10-19, the owner's re-split. Measured on the 557 viral
            posts of 18 Oct 09:22 to 19 Oct 05:00 UTC found more than an hour after posting: 94% were over

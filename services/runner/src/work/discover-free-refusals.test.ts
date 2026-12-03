@@ -47,7 +47,8 @@ const band = (passDeadlineMs = 60_000): Policy => ({
     fresh: { ...DEFAULT_POLICY.feed.fresh, enabled: true, bandAgesMin: [6], maxWindowMin: 15, late: { ...DEFAULT_POLICY.feed.fresh.late, on: false } },
     langSplit: { on: true, shares: Object.fromEntries(LANGS.map((l) => [l, 1 / LANGS.length])), bandsDailyUsd: 100, minPostsPerAsk: 2, maxEveryMs: 3_600_000 },
     searchDay: { ...DEFAULT_POLICY.feed.searchDay, on: false },
-    paging: { ...DEFAULT_POLICY.feed.paging, searches: { band_6: { full: true, maxPages: 3, passDeadlineMs, dailyUsd: 100 } } },
+    /* One page at a time until a refusal: the rule these tests are about (`sideBySide` off; discover-side-by-side.test.ts has it on). */
+    paging: { ...DEFAULT_POLICY.feed.paging, sideBySide: false, searches: { band_6: { full: true, maxPages: 3, passDeadlineMs, dailyUsd: 100 } } },
   },
 });
 

@@ -519,15 +519,94 @@ export function middleQuery(floors: LaneFloors, now: Millis, policy: Policy): Di
 export interface FreshClock {
   lastUntil(key: string): Millis | null;
   ran(key: string, until: Millis): void;
+  /**
+   * ★ THE UNREAD OLDER ENDS (`feed.paging.carryUnread`): the windows of `key` that one language
+   * stopped reading with pages still to come. `owe` adds one, `owed` lists them, `paid` drops one
+   * once it was asked (or went stale). Optional so a clock written before them still compiles;
+   * without them nothing is owed, exactly as before. Held in memory like the rest: a restart
+   * forgets them, and the reach-back of a first ask covers part of what it forgot.
+   */
+  owe?(key: string, tail: UnreadTail): void;
+  owed?(key: string): readonly UnreadTail[];
+  paid?(key: string, tail: UnreadTail): void;
+}
+
+/** The older end of one language's window that an ask stopped before reading (`FreshClock.owe`). */
+export interface UnreadTail {
+  readonly lang: string | null;
+  readonly since: Millis;
+  readonly until: Millis;
+  /** When the window was first cut: a tail cut again keeps it, so `carryUnread.maxWaitMs` bounds the whole wait. */
+  readonly owedAt: Millis;
 }
 
 /** A fresh-band clock held in memory, for the loop. */
 export function memoryFreshClock(): FreshClock {
   const at = new Map<string, Millis>();
+  const tails = new Map<string, UnreadTail[]>();
   return {
     lastUntil: (key) => at.get(key) ?? null,
     ran: (key, until) => void at.set(key, until),
+    owe: (key, tail) => void tails.set(key, [...(tails.get(key) ?? []), tail]),
+    owed: (key) => tails.get(key) ?? [],
+    paid: (key, tail) => void tails.set(key, (tails.get(key) ?? []).filter((t) => t !== tail)),
   };
+}
+
+/** The key one language's window is kept under: a slice's or a band language's own, else the band's. */
+function windowKey(clockKey: string | undefined, source: string, band: number | null, late: boolean): string | null {
+  return clockKey ?? (band === null ? null : late ? lateBandKey(source, band) : bandKey(source, band));
+}
+
+/**
+ * The owed unread ends to ask this pass beside `asks` (`feed.paging.carryUnread`): for each language
+ * asked, the ends its window owes, as searches of that language at this pass's floor. Stale ones
+ * (past `maxWaitMs`) and any past the newest `maxPerWindow` are dropped from the clock here.
+ */
+function owedTails<T extends LanguageAsk & { readonly clockKey?: string }>(asks: readonly T[], keyOf: (ask: T) => string | null, now: Millis, policy: Policy, clock: FreshClock | undefined): (T & { readonly tail: UnreadTail })[] {
+  const carry = policy.feed.paging.carryUnread;
+  if (carry?.on !== true || clock?.owed === undefined) return [];
+  const out: (T & { readonly tail: UnreadTail })[] = [];
+  for (const ask of asks) {
+    const key = keyOf(ask);
+    if (key === null) continue;
+    const live: UnreadTail[] = [];
+    for (const tail of clock.owed(key)) {
+      if (tail.lang !== ask.lang) continue;
+      if (now - tail.owedAt > carry.maxWaitMs) clock.paid?.(key, tail);
+      else live.push(tail);
+    }
+    live.sort((a, b) => b.until - a.until);
+    for (const tail of live.slice(Math.max(0, carry.maxPerWindow))) clock.paid?.(key, tail);
+    for (const tail of live.slice(0, Math.max(0, carry.maxPerWindow))) {
+      out.push({ ...ask, query: { ...ask.query, sinceMs: tail.since, untilMs: tail.until }, tail });
+    }
+  }
+  return out;
+}
+
+/* The stops that leave pages unread behind what was read: a page limit, the clock, a day or the meter. */
+const UNREAD_STOPS: ReadonlySet<string> = new Set(['pages', 'deadline', 'cap', 'day', 'meter', 'aborted']);
+
+/**
+ * The older end of one language's window that its ask did not read, or null when it read to the end.
+ * Pages come newest first, so what is unread runs from the window's start to the oldest post read,
+ * one second past it (the supplier's window is in whole seconds; a post on that second may be on
+ * the next page). With no dated post read, the whole window is unread.
+ */
+function unreadTail(t: { readonly lang: string | null; readonly query: DiscoveryQuery; readonly stop: string; readonly hasMore: boolean; readonly cursor: string | null; readonly items: readonly Item[]; readonly tail?: UnreadTail }, now: Millis): UnreadTail | null {
+  if (!UNREAD_STOPS.has(t.stop) || !t.hasMore || t.cursor === null) return null;
+  const { sinceMs, untilMs } = t.query;
+  if (sinceMs === null || untilMs === null) return null;
+  let oldest: number | null = null;
+  for (const item of t.items) {
+    const at = item.postedAt;
+    if (at === null || at === undefined || at < sinceMs || at > untilMs) continue;
+    oldest = oldest === null ? at : Math.min(oldest, at);
+  }
+  const until = oldest === null ? untilMs : Math.min(untilMs, oldest + 1_000);
+  if (until <= sinceMs) return null;
+  return { lang: t.lang, since: sinceMs, until: until as Millis, owedAt: t.tail?.owedAt ?? now };
 }
 
 /**
@@ -728,6 +807,8 @@ interface Thread {
   readonly query: DiscoveryQuery;
   /** A band's: the key its window is kept under (`bandKey`). */
   readonly clockKey: string | undefined;
+  /** Set when this search is an owed unread end (`feed.paging.carryUnread`), not the window's newest part. */
+  readonly tail?: UnreadTail;
   cursor: string | null;
   hasMore: boolean;
   items: Item[];
@@ -1246,8 +1327,14 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
      */
     /* The language that has waited longest asks first (work/languages.ts `waitedLongestFirst`): a cap that
        closes inside the first round must not land on the same languages every pass. */
-    const threads: Thread[] = waitedLongestFirst(plan.languages.length > 0 ? plan.languages : [{ lang: null, query }]).map((l) => ({
+    /* ★ THE UNREAD ENDS THIS WINDOW OWES (`feed.paging.carryUnread`): each its own search beside its
+       language's newest part, at this pass's floor. Asked after every language's own window, so on a
+       day with room for few pages a busy language's backlog never takes another language's turn. */
+    const asked: readonly (LanguageAsk & { readonly clockKey?: string; readonly tail?: UnreadTail })[] = plan.languages.length > 0 ? plan.languages : [{ lang: null, query }];
+    const owed = band !== null || slice ? owedTails(asked, (l) => windowKey(l.clockKey, source, band, late), now, deps.policy, deps.fresh) : [];
+    const threads: Thread[] = [...waitedLongestFirst(asked), ...waitedLongestFirst(owed)].map((l) => ({
       lang: l.lang, query: l.query, clockKey: 'clockKey' in l ? l.clockKey : undefined,
+      ...(l.tail === undefined ? {} : { tail: l.tail }),
       cursor: null, hasMore: false, items: [], authors: [], pages: 0, emptyRun: 0, open: true, stop: 'end', error: null,
       refusals: 0, refusedWith: null, reasked: 0,
     }));
@@ -1300,7 +1387,9 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
        next turn, and from the first such refusal the ask keeps `SIDE_BY_SIDE` pages in flight instead
        of one. So a language's page count can fall behind the round: every rule below counts the
        language's own pages, which is the round's number less one whenever nothing was refused. */
-    let wide = false;
+    /* ★ SIDE BY SIDE FROM THE FIRST PAGE (`feed.paging.sideBySide`): the languages share the deadline
+       instead of queueing for it. Off, an ask goes wide only once the supplier refuses a page for nothing. */
+    let wide = deps.policy.feed.paging.sideBySide === true;
     const flying = new Set<Promise<void>>();
     /* One page of one language, asked and booked. Never rejects: every outcome is written on the thread. */
     const askPage = async (t: Thread): Promise<void> => {
@@ -1404,7 +1493,14 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
     const answeredThreads = threads.filter((t) => t.error === null && t.pages > 0);
     const failedThreads = threads.filter((t) => t.error !== null);
     const pages = threads.reduce((n, t) => n + t.pages, 0);
-    const byLang = Object.fromEntries(threads.map((t) => [t.lang ?? 'any', { pages: t.pages, returned: t.items.length, stop: t.stop, ...(t.reasked === 0 ? {} : { reasked: t.reasked }) }]));
+    /* An owed unread end is logged beside its language, as `<lang>+unread` (`+unread2`, … for more than one). */
+    const byLang: Record<string, { pages: number; returned: number; stop: Stop; reasked?: number }> = {};
+    for (const t of threads) {
+      const base = `${t.lang ?? 'any'}${t.tail === undefined ? '' : '+unread'}`;
+      let name = base;
+      for (let k = 2; name in byLang; k += 1) name = `${base}${k}`;
+      byLang[name] = { pages: t.pages, returned: t.items.length, stop: t.stop, ...(t.reasked === 0 ? {} : { reasked: t.reasked }) };
+    }
 
     if (answeredThreads.length === 0) {
       /* Nothing answered. A page that threw was still billed, and the lane's day says so too. */
@@ -1452,7 +1548,8 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
     if (splitOn && band !== null && !late) {
       const byLang = langReturned.get(source) ?? new Map<string, { returned: number; windowMin: number; cut: boolean }>();
       for (const t of answeredThreads) {
-        if (t.lang === null) continue;
+        /* An owed unread end moves no floor: its window was counted when it was first asked, so carrying it leaves every floor where it was. */
+        if (t.lang === null || t.tail !== undefined) continue;
         const had = byLang.get(t.lang) ?? { returned: 0, windowMin: 0, cut: false };
         const windowMin = t.query.untilMs === null || t.query.sinceMs === null ? 0 : (t.query.untilMs - t.query.sinceMs) / MS_PER_MINUTE;
         /* ★ CUT SHORT BY MONEY (core `nextFloor`'s `cut`): read, more to come, and a day closed on it. */
@@ -1462,19 +1559,33 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
       langReturned.set(source, byLang);
     }
     /* A slow lane's slices add up, and so do the fresh bands: the lane's floor moves on what all of them returned. */
-    else if (lane !== null && !late) laneReturned.set(source, { ...laneReturned.get(source), [lane]: (slice || band !== null ? (laneReturned.get(source)?.[lane] ?? 0) : 0) + items.length });
+    /* A lane's floor moves on what its windows returned this pass; an owed unread end's posts are left out, so carrying them does not move a floor. */
+    else if (lane !== null && !late) laneReturned.set(source, { ...laneReturned.get(source), [lane]: (slice || band !== null ? (laneReturned.get(source)?.[lane] ?? 0) : 0) + threads.reduce((n, t) => n + (t.tail === undefined ? t.items.length : 0), 0) });
     /* Each language's band window that answered: its next ask starts where this one ended. A language
        that failed, or was never reached, keeps its window open. */
     if (band !== null) {
       for (const t of answeredThreads) {
-        if (t.query.untilMs === null) continue;
+        if (t.query.untilMs === null || t.tail !== undefined) continue;
         deps.fresh?.ran(t.clockKey ?? (late ? lateBandKey(source, band) : bandKey(source, band)), t.query.untilMs);
       }
     }
     /* A slow slice's window (`slowSlices`), shared by its languages: its next ask starts where this one
        ended once any language answered. A slice no language answered keeps its window open. */
     if (slice) {
-      for (const t of answeredThreads) if (t.clockKey !== undefined && t.query.untilMs !== null) deps.fresh?.ran(t.clockKey, t.query.untilMs);
+      for (const t of answeredThreads) if (t.clockKey !== undefined && t.query.untilMs !== null && t.tail === undefined) deps.fresh?.ran(t.clockKey, t.query.untilMs);
+    }
+    /* ★ WHAT WAS NOT READ IS OWED, NOT MARKED READ (`feed.paging.carryUnread`). A language that answered
+       and stopped with pages to come owes the older end of its window; an owed end that answered is
+       paid, and owes in turn whatever of it is still unread. One that failed or was never reached
+       stays owed. */
+    if ((band !== null || slice) && deps.policy.feed.paging.carryUnread?.on === true && deps.fresh?.owe !== undefined) {
+      for (const t of answeredThreads) {
+        const key = windowKey(t.clockKey, source, band, late);
+        if (key === null) continue;
+        if (t.tail !== undefined) deps.fresh.paid?.(key, t.tail);
+        const rest = unreadTail(t, now);
+        if (rest !== null) deps.fresh.owe(key, rest);
+      }
     }
 
     /* ★ THE MIDDLE LANE'S DAY: its pages' bill, and the judging of the posts it found first, counted
