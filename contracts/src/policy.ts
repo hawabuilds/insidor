@@ -2868,6 +2868,19 @@ export interface OneCoinPolicy {
   readonly launchLeadMs: number;
   /** Launches are matched again for this long after they arrive: metadata and hashes come late. */
   readonly rematchMs: number;
+  /**
+   * ★ AND BACK TO THE PASS BEFORE (policy.v292, after $Jesus of 4 Dec). `rematchMs` alone assumed a pass
+   * every `everyMs`. A pass takes minutes (the run log, 20 Nov to 4 Dec: a median of 2½ to 6½ minutes a
+   * day, one straight after the other), so a launch that arrived more than `rematchMs` before the next
+   * pass began was never matched at all: 19% to 59% of each day's launches. $Jesus arrived at 00:33:27
+   * between passes that began at 00:31:57 and 00:37:11; two copies launched a minute later were met.
+   * Each pass therefore reads the launches since the pass before it began, and `rematchMs` before that,
+   * so every launch is met at least once `rematchMs` after it arrived, whatever a pass takes.
+   * This is the furthest back the gap between two passes may reach. A process's first pass reaches all
+   * of it: it cannot know when the pass before a restart ran, and a restart is when launches are missed.
+   * 0 turns it off: `rematchMs` alone, as before.
+   */
+  readonly rematchGapMaxMs: number;
   /** A candidate's trades are watched, and its post's pick re-judged, for this long after its launch. */
   readonly watchMs: number;
   /** A candidate is judged from this long after its launch… */
@@ -4556,6 +4569,21 @@ export interface NotifyPolicy {
        */
       readonly dump: { readonly recentMinutes: number; readonly minBuyers: number; readonly newShareBelow: number; readonly peakMinutes: number; readonly belowPeakShare: number };
       /**
+       * policy.v291 (2026-12-04, the owner: "two more scams we received a notification for"): refused while a machine is
+       * painting the chart. Over the last `minutes` minutes of our own candles (internal.coin_candle_1m) that have been
+       * closed for `settleMs`, every minute has `minBuysEachMinute`+ buys, the trades average under `avgTradeUsdBelow`
+       * dollars each, and the cap at the last of them is under `capUsdBelow`. $NORESTOCK (4 Dec 02:28, pushed to everyone
+       * at $45K: 88-90 buys in every minute, $5.86 a trade; $1.4K two hours on) and $Tesla (3 Dec 22:15, $57K: ~280 buys a
+       * minute at $2.08; $1.4K five minutes on). Both were hours old, and the trade feed measures a coin's first watched
+       * hour only, so `bot` and `dump` had nothing to read; our candles follow a busy coin at any age, in any quote token.
+       * ★ THE CAP LIMIT IS NEEDED: the same dust on a $450K-$2M coin is a bump bot riding a real runner (11 of 149 carry
+       * one before their peak). Under $150K it matches no minute before the peak of the 149 market-wide runners of 27 Nov-
+       * 4 Dec, nor of the 105 older runners we hold trade minutes for. Pushes since 10 Nov it refuses: 52 (the 47 before
+       * 27 Nov read on trade minutes, their candles being gone), every one under $5K within three hours. `settleMs`: our
+       * candles land 5-22 s behind the trade, and a half-written minute is not what was replayed. No candle: not judged.
+       */
+      readonly painted: { readonly minutes: number; readonly settleMs: number; readonly minBuysEachMinute: number; readonly avgTradeUsdBelow: number; readonly capUsdBelow: number };
+      /**
        * policy.v282 (2026-12-02, the owner: "do 1"): every screen above reads what chainwatch records, and a fact not
        * recorded is not judged, so while chainwatch is down every push goes out unscreened. It was down 29 hours from
        * 11:00 UTC on 1 Dec (out of memory, restarts used up), and six Warren Buffett copy coins were pushed to everyone,
@@ -4578,6 +4606,16 @@ export interface NotifyPolicy {
      * out — a pick that rugs in its first minutes is dropped, or under the floor, before a full frame shows it.
      */
     readonly pickBeforeCard: boolean;
+    /**
+     * ★ policy.v293 (2026-12-04, the owner, of $Jesus: "okay do it"): rule 2's "we had it first" is read from the
+     * post's STORY, not the post alone — the original it quotes or answers, and every post quoting or answering that
+     * original (store 0207 public.push_story_first_shown); its For You time is the earliest of theirs. $Jesus was tied
+     * to a reply on For You at 04:08 on 4 Dec, after the coin launched at 00:33, and refused — though the story had
+     * been on For You since 11:39 the day before. Replayed 27 Nov-4 Dec over 463 picks: of the posts on For You
+     * themselves (the only ones this route reads), $Jesus is added (picked at $82K, $501K six hours on) and $FSD (pushed
+     * by another route already); nothing else changes. Off: each post's own time, as before.
+     */
+    readonly storyTiming: boolean;
     /**
      * policy.v277 (2026-11-30, the owner: "reduce the push of bad coins … keeps the runners"; services/notify
      * young-hold.ts): a coin push due while the coin is under `youngerThanMs` old waits `waitMs`, then goes once its last
@@ -7169,8 +7207,20 @@ const POLICY_V1: Policy = {
      included, and a post the same-character question tied to a narrative shows that narrative's older live coin.
      v290 (2026-12-03, the owner: "remove pot feature for @hawa", to record the app's screen) empties
      `notify.pot.alsoWallets`: the app draws nothing of the pot for that account. Its pot is left as it was set: a
-     pot that is on keeps buying and selling by its rules, and the account cannot change it until it is named again. */
-  version: 'policy.v290',
+     pot that is on keeps buying and selling by its rules, and the account cannot change it until it is named again.
+     v291 (2026-12-04, the owner, after $NORESTOCK and $Tesla were pushed to everyone hours into a bot-painted chart: "two
+     more scams we received a notification for") adds `notify.launch.screens.painted`: no coin push while, on our own
+     candles, every one of the last ten minutes has 30+ buys, at under $8 a trade, on a coin under $150K.
+     v292 (2026-12-04, the owner, after $Jesus fell between two one-coin passes: "okay do it") adds
+     `oneCoin.rematchGapMaxMs`: each pass reads the launches since the pass before it began, not a fixed three
+     minutes. Replayed 27 Nov to 4 Dec (read only): 88,635 of 217,225 launches (40.8%) were never looked at; at
+     launch they tie to posts 22,895 times (12,788 coins, about 3,400 pairs a day, ~35% more candidates), among
+     them 10 real runners never pushed: $KarenBench, $inu, $GROKTIMUS, $INFINITE, $BUFFETT, $Warren, $SLOP,
+     $Schrodinger, $Jesus, $Suzy. A candidate is not a push: the pick bars and every push screen still apply.
+     v293 (2026-12-04, the owner, of $Jesus: "can you iterate until fix 1 and 2 are done") adds
+     `notify.launch.storyTiming`: push rule 2 compares a coin's launch with the first time the post's story (the
+     original, its quotes and its replies) was on For You, not the one post's. Replayed 27 Nov-4 Dec: adds $Jesus. */
+  version: 'policy.v293',
 
   admit: {
     maxAgeMin: 240,
@@ -8950,11 +9000,13 @@ const POLICY_V1: Policy = {
         wholeCurve: { devBuySolFrom: 80 }, // policy.v272, after $Bedlington; the curve is ~85 SOL (see the type)
         heavyCreator: { devBuySolFrom: 40, devBuySolBelow: 85 }, // policy.v274, after $Epstein and $WOLF21 (see the type)
         dump: { recentMinutes: 3, minBuyers: 150, newShareBelow: 0.1, peakMinutes: 15, belowPeakShare: 0.4 }, // policy.v273 (see the type)
+        painted: { minutes: 10, settleMs: 30_000, minBuysEachMinute: 30, avgTradeUsdBelow: 8, capUsdBelow: 150_000 }, // policy.v291, after $NORESTOCK and $Tesla: a machine painting the chart (see the type)
         outageHold: { on: true, staleMs: 300_000 }, // policy.v282: no candle in five minutes = chainwatch down, pushes wait (see the type)
       },
       postsWithinMs: 172_800_000, // two days, oneCoin.linkMaxAgeMs
       youngHold: { on: true, youngerThanMs: 1_200_000, waitMs: 300_000, giveUpMs: 1_800_000, keepShare: 0.5, highShare: 0.6 }, // policy.v277 (see the type)
       pickBeforeCard: false, // policy.v276: off — it pushed $SpaceX and $BIB, rugged in minutes, that the card's delay had kept out (see the type)
+      storyTiming: true, // policy.v293, after $Jesus: rule 2 reads the story's first For You time (see the type)
       ownerAlarmsPush: true,
     },
     /* The owner, 2026-10-24: a saved post's first push at $20,000 traded in the last hour, the
@@ -9033,6 +9085,7 @@ const POLICY_V1: Policy = {
     linkMaxAgeMs: 172_800_000,
     launchLeadMs: 600_000, // ten minutes
     rematchMs: 180_000, // three minutes
+    rematchGapMaxMs: 1_800_000, // half an hour: the longest gap between two passes in a fortnight was 40 minutes, once (policy.v292, see the type)
     watchMs: 3_600_000, // an hour
     judgeFromMs: 300_000, // five minutes
     confirmByMs: 600_000, // ten minutes

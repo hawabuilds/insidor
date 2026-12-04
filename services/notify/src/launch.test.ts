@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
 import { postOfRow } from './faces.ts';
-import { heldKeys, isRevival, launchEvents, launchHref, onLaunchpad, pickBeforeCard, pickKey, picksDue, pvpSwitchDue, revivalKey, runnerKey, type Picked, type PickRow } from './launch.ts';
+import { heldKeys, isRevival, launchEvents, launchHref, onLaunchpad, pickBeforeCard, pickKey, picksDue, pvpSwitchDue, revivalKey, runnerKey, withStoryTime, type Picked, type PickRow } from './launch.ts';
 
 test('★ every pick: each coin once, only while young, the first post carrying the words', () => {
   const now = 10_000_000;
@@ -218,4 +218,20 @@ test('★ the pick before the card (v275, $Joe): pushed when picked, by the same
   /* Picked too old and quiet: left unspent exactly as a card's pick would be. */
   const old = launchEvents(pickBeforeCard([{ ...row, onForYouMs: NOW - L.maxLaunchAgeMs - 10 * MIN, launchedMs: NOW - L.maxLaunchAgeMs - MIN }]), [], new Set(), NOW, L);
   assert.deepEqual(old, { due: [], keys: [] });
+});
+
+test('★ the story time (v293, $Jesus): a reply on For You after the launch is pushed when its story was there before', () => {
+  assert.equal(DEFAULT_POLICY.notify.launch.storyTiming, true);
+  /* $Jesus: the coin launched 00:33, its reply on For You at 04:08; the original's quotes on For You since 11:39 the day before. */
+  const launched = NOW - 120 * MIN;
+  const reply = pick('p:x:reply', 'JESUS', { onForYouMs: NOW - 30 * MIN, launchedMs: launched });
+  assert.deepEqual(launchEvents([reply], [], new Set(), NOW, L).due, [], 'on its own time: rule 2 refuses');
+  const story = withStoryTime([reply], new Map([['x:reply', launched - 13 * 60 * MIN]]));
+  assert.equal(story[0]?.onForYouMs, launched - 13 * 60 * MIN);
+  assert.deepEqual(launchEvents(story, [], new Set(), NOW, L).due.map((d) => d.address), ['JESUS'], 'on its story time: pushed');
+  /* A story never makes a push harder: a later story time, or none, keeps the post's own. */
+  const own = pick('p:x:1', 'A');
+  assert.equal(withStoryTime([own], new Map([['x:1', own.onForYouMs + MIN]]))[0], own);
+  assert.equal(withStoryTime([own], new Map())[0], own);
+  assert.equal(withStoryTime([own], new Map([['x:1', Number.NaN]]))[0], own);
 });

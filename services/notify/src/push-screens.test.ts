@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
-import { botBuying, chainDown, dumping, newestCandleMs, fakePrice, heavyCreator, wholeCurve, NO_FACTS, screenFacts, screenPush, teamBundle, type ScreenFacts, type TradeMinute } from './push-screens.ts';
+import { botBuying, chainDown, dumping, newestCandleMs, fakePrice, heavyCreator, painted, wholeCurve, NO_FACTS, screenFacts, screenPush, teamBundle, type CandleMinute, type ScreenFacts, type TradeMinute } from './push-screens.ts';
 
 const S = DEFAULT_POLICY.notify.launch.screens;
 const MIN = 60_000;
@@ -210,5 +210,114 @@ test('★ chainwatch down holds every push: no candle on any coin for five minut
   assert.equal(await newestCandleMs({ query: async () => [{ newest: null }] as never }), null);
   const logged: string[] = [];
   assert.equal(await newestCandleMs({ query: async () => { throw new Error('timeout'); } }, (msg) => logged.push(msg)), null);
+  assert.equal(logged.length, 1);
+});
+
+/* ── painted (policy.v291): rows off internal.coin_candle_1m, [buys, sells, dollars traded, cap in dollars] ── */
+
+type ChartRow = [number, number, number, number];
+/** These minutes as candles, the last of them the minute before `endMs`. */
+const chart = (rows: readonly ChartRow[], endMs: number): CandleMinute[] =>
+  rows.map(([buys, sells, volumeUsd, capUsd], i) => ({ t: endMs - (rows.length - i) * MIN, buys, sells, volumeUsd, capUsd }));
+
+/* $NORESTOCK BUccpN, 02:17-02:26 on 4 Dec: pushed to everyone at 02:28:11 saying $45.4K, 3.5 hours after its launch. */
+const NORESTOCK: ChartRow[] = [
+  [89, 29, 653, 44_833], [89, 29, 748, 44_981], [89, 29, 644, 44_988], [89, 29, 729, 45_058], [88, 30, 646, 45_191],
+  [89, 29, 735, 45_262], [89, 29, 649, 45_280], [90, 30, 741, 45_293], [88, 30, 656, 45_286], [89, 31, 737, 45_418],
+];
+const NR_END = Date.UTC(2026, 11, 4, 2, 27);
+const NR_PUSH = Date.UTC(2026, 11, 4, 2, 28, 11);
+
+test('★ a chart painted by a machine is refused: every minute busy, in trades too small to be anyone\'s money', () => {
+  /* 1,184 trades for $6,937 in ten minutes, $5.86 each; walked on to $88K and $1.4K two hours later. */
+  const nr = chart(NORESTOCK, NR_END);
+  assert.equal(painted(nr, NR_PUSH, S.painted), true);
+  assert.equal(screenPush({ ...NO_FACTS, candles: nr }, 45_417, NR_PUSH, S).refused, 'painted');
+  /* $Tesla 3cXEKk, 22:05-22:14 on 3 Dec: pushed to everyone at 22:15:30 saying $56.6K, seven hours old; $2.08 a
+     trade, $1.4K five minutes later. */
+  const tesla: ChartRow[] = [
+    [268, 297, 1_170, 36_666], [285, 293, 1_112, 38_268], [279, 275, 1_213, 39_843], [271, 286, 1_112, 41_294], [271, 322, 1_307, 43_017],
+    [277, 270, 1_446, 45_744], [297, 279, 1_160, 47_296], [291, 299, 1_202, 50_010], [297, 276, 1_129, 53_735], [315, 267, 1_040, 56_565],
+  ];
+  assert.equal(painted(chart(tesla, Date.UTC(2026, 11, 3, 22, 15)), Date.UTC(2026, 11, 3, 22, 15, 30), S.painted), true);
+  /* $motion 67hmnG, 20:20-20:29 on 2 Dec (every pick, 20:30:38): priced in another token than SOL, so it never had a
+     trade minute for `bot` to read; $3.81 a trade, under $5K nine minutes later. */
+  const motion: ChartRow[] = [
+    [207, 205, 1_248, 10_878], [205, 202, 1_746, 12_589], [213, 206, 1_623, 14_548], [207, 209, 1_009, 13_232], [215, 201, 742, 14_726],
+    [215, 203, 1_404, 16_261], [242, 228, 2_826, 22_113], [211, 223, 1_096, 20_608], [228, 229, 3_118, 13_446], [221, 206, 1_484, 14_859],
+  ];
+  assert.equal(painted(chart(motion, Date.UTC(2026, 11, 2, 20, 30)), Date.UTC(2026, 11, 2, 20, 30, 38), S.painted), true);
+});
+
+test('★ a real runner is not refused: under $150K real money trades beside its bot, and the bot alone comes far above it', () => {
+  /* $PEGE 3SGauS (1 Dec, a real runner to $2.34M at 09:13). Its ten minutes of smallest trades under $150K, 43 minutes
+     after launch: 187-367 buys a minute, $14.15 a trade, at $92K. */
+  const early: ChartRow[] = [
+    [325, 63, 10_606, 216_388], [285, 49, 3_643, 158_130], [324, 35, 1_138, 180_673], [321, 40, 3_306, 157_707], [187, 26, 289, 167_337],
+    [251, 37, 440, 173_776], [283, 71, 1_311, 193_085], [329, 60, 4_812, 139_651], [239, 123, 11_384, 287_619], [367, 48, 12_087, 92_111],
+  ];
+  assert.equal(painted(chart(early, NR_END), NR_PUSH, S.painted), false);
+  /* 70 minutes after launch a bump bot rides it: 224-278 buys a minute at $3.72 a trade, exactly the painted shape,
+     at $1.01M and six hours before its peak. The cap limit is what keeps it. */
+  const riding: ChartRow[] = [
+    [225, 77, 1_211, 969_004], [278, 62, 1_356, 1_013_830], [224, 52, 1_389, 1_073_163], [241, 103, 1_572, 1_050_377], [245, 77, 1_202, 1_033_761],
+    [247, 79, 865, 1_039_227], [254, 75, 1_206, 1_035_229], [242, 71, 934, 1_037_451], [253, 69, 902, 1_033_921], [237, 84, 1_240, 1_006_413],
+  ];
+  assert.equal(painted(chart(riding, NR_END), NR_PUSH, S.painted), false);
+  assert.equal(screenPush({ ...NO_FACTS, candles: chart(riding, NR_END) }, 1_006_413, NR_PUSH, S).refused, null);
+  /* The limit reads the cap at the last of the ten minutes: just under it is refused, at it is not. */
+  const capped = (capUsd: number): CandleMinute[] => chart(riding, NR_END).map((m, i) => (i === 9 ? { ...m, capUsd } : m));
+  assert.equal(S.painted.capUsdBelow, 150_000);
+  assert.equal(painted(capped(149_999), NR_PUSH, S.painted), true);
+  assert.equal(painted(capped(150_000), NR_PUSH, S.painted), false);
+});
+
+test('★ painted judges only what our chart holds: a minute with no candle, a quiet minute or a minute still being written says nothing', () => {
+  const nr = chart(NORESTOCK, NR_END);
+  /* One of the ten minutes was not charted. */
+  assert.equal(painted(nr.filter((_, i) => i !== 4), NR_PUSH, S.painted), false);
+  assert.equal(painted([], NR_PUSH, S.painted), false);
+  /* One minute under thirty buys: a machine that paused is not this machine. Thirty is enough. */
+  assert.equal(painted(nr.map((m, i) => (i === 4 ? { ...m, buys: 29 } : m)), NR_PUSH, S.painted), false);
+  assert.equal(painted(nr.map((m, i) => (i === 4 ? { ...m, buys: 30 } : m)), NR_PUSH, S.painted), true);
+  /* ★ A minute closed under thirty seconds ago may be half written (our candles land 5-22 s behind): at 02:27:20
+     the screen still reads 02:16-02:25, and 02:16 is not held here. Ten seconds on it reads 02:17-02:26. */
+  assert.equal(S.painted.settleMs, 30_000);
+  assert.equal(painted(nr, Date.UTC(2026, 11, 4, 2, 27, 20), S.painted), false);
+  assert.equal(painted(nr, Date.UTC(2026, 11, 4, 2, 27, 30), S.painted), true);
+  /* Five minutes later the same candles are old: the machine may have stopped, so nothing is said. */
+  assert.equal(painted(nr, NR_PUSH + 5 * MIN, S.painted), false);
+  /* $8 a trade is not under $8: ten minutes of 40 buys and 10 sells for $400 each. */
+  const even = (volumeUsd: number): CandleMinute[] => chart(Array.from({ length: 10 }, (): ChartRow => [40, 10, volumeUsd, 45_000]), NR_END);
+  assert.equal(painted(even(400), NR_PUSH, S.painted), false);
+  assert.equal(painted(even(399), NR_PUSH, S.painted), true);
+  /* Switched off with the rest. */
+  assert.equal(screenPush({ ...NO_FACTS, candles: nr }, 45_417, NR_PUSH, { ...S, on: false }).refused, null);
+});
+
+test('★ the chart minutes read: closes become caps, a row missing a count is left out, a failed read judges nothing', async () => {
+  const rows = NORESTOCK.map(([buys, sells, volume_usd, cap], i) => ({ address: 'BUccp', bucket: new Date(NR_END - (10 - i) * MIN), c: cap / 1e9, volume_usd, buys, sells }));
+  const db = (minutes: readonly unknown[] | Error) => ({
+    query: async (sql: string) => {
+      if (!sql.includes('push_candle_minutes')) return [] as never;
+      if (minutes instanceof Error) throw minutes;
+      return minutes as never;
+    },
+  });
+  /* Handed over in any order, kept in time order. */
+  const f = await screenFacts(db([...rows].reverse()), ['BUccp'], NR_PUSH, S);
+  assert.equal(f.get('BUccp')?.candles.length, 10);
+  assert.equal(f.get('BUccp')?.candles[0]?.t, NR_END - 10 * MIN);
+  assert.ok(Math.abs((f.get('BUccp')?.candles[9]?.capUsd ?? 0) - 45_418) < 1);
+  assert.equal(screenPush(f.get('BUccp') ?? NO_FACTS, 45_417, NR_PUSH, S).refused, 'painted');
+  /* A row with no buy count is a minute we cannot read, never a minute with no buys: the coin is not judged. */
+  const gap = await screenFacts(db(rows.map((r, i) => (i === 4 ? { ...r, buys: null } : r))), ['BUccp'], NR_PUSH, S);
+  assert.equal(gap.get('BUccp')?.candles.length, 9);
+  assert.equal(screenPush(gap.get('BUccp') ?? NO_FACTS, 45_417, NR_PUSH, S).refused, null);
+  /* The read failing (0206 not applied yet, a timeout): logged, nothing judged, the push goes as before. */
+  const logged: string[] = [];
+  const failed = await screenFacts(db(new Error('function public.push_candle_minutes(text[], timestamp with time zone) does not exist')), ['BUccp'], NR_PUSH, S, (msg) => logged.push(msg));
+  assert.equal(failed.get('BUccp'), undefined);
+  assert.equal(screenPush(failed.get('BUccp') ?? NO_FACTS, 45_417, NR_PUSH, S).refused, null);
   assert.equal(logged.length, 1);
 });

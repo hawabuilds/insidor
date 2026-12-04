@@ -399,6 +399,36 @@ async function pickBeforeCardRows(db: Db, withinMs: number, log?: LaunchPorts['l
   }
 }
 
+/**
+ * ★ THE STORY'S TIME (Policy.notify.launch.storyTiming, v293; the owner, 2026-12-04, of $Jesus). Each post's For You
+ * time becomes the earliest of its story's (store 0207: the original it quotes or answers, and every quote or reply of
+ * that original), so rule 2's "we had it first" counts the story, not the one post that carries the coin. Never later
+ * than the post's own time: a story never makes a push harder. A post without a story row keeps its own time.
+ */
+export function withStoryTime(posts: readonly Picked[], storyMs: ReadonlyMap<string, number>): Picked[] {
+  return posts.map((p) => {
+    const s = storyMs.get(p.itemId);
+    return s !== undefined && Number.isFinite(s) && s < p.onForYouMs ? { ...p, onForYouMs: s } : p;
+  });
+}
+
+/** Those times, or none: before 0207 (or without its grant) each post keeps its own time, rule 2 as before v293. */
+async function storyFirstShown(db: Db, itemIds: readonly string[], log?: LaunchPorts['log']): Promise<ReadonlyMap<string, number>> {
+  if (itemIds.length === 0) return new Map();
+  try {
+    const rows = await db.query<{ item_id: string; ms: number }>(
+      `select item_id, (extract(epoch from first_shown_at) * 1000)::float8 as ms from public.push_story_first_shown($1::text[])`,
+      [[...new Set(itemIds)].slice(0, 1_000)],
+    );
+    return new Map(rows.map((r) => [r.item_id, Number(r.ms)] as const));
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    if (code !== '42501' && code !== '42883') throw e;
+    log?.('launch: the story times are not readable; each post its own time', {});
+    return new Map();
+  }
+}
+
 /*
  * Narratives on the board with a post found in the window, their page's coin, and their first post:
  * the one we found first, and when (`onForYouMs` carries that moment, rule 2's "we had it first").
@@ -603,7 +633,9 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
   /* ★ The pick before the card (v275): a post whose card has not shown its pick yet, pushed off the pick itself. */
   const beforeCard = L.pickBeforeCard ? pickBeforeCard(await pickBeforeCardRows(db, L.postsWithinMs, ports.log)) : [];
   const fromWindow = new Set([...postRows.map((r) => r.itemId), ...beforeCard.map((p) => p.itemId)]);
-  const posts: Picked[] = [...postRows.flatMap(asPicked), ...beforeCard, ...(frame?.rows ?? []).filter((r) => !fromWindow.has(r.itemId)).flatMap(asPicked)];
+  const ownPosts: Picked[] = [...postRows.flatMap(asPicked), ...beforeCard, ...(frame?.rows ?? []).filter((r) => !fromWindow.has(r.itemId)).flatMap(asPicked)];
+  /* ★ The story's time (v293): rule 2 counts from when the post's story was first on For You. */
+  const posts: Picked[] = L.storyTiming ? withStoryTime(ownPosts, await storyFirstShown(db, ownPosts.map((p) => p.itemId), ports.log)) : ownPosts;
   let narrativeRows: { storyId: string; coins: unknown; itemId: string; onForYouMs: number; excerpt: string | null; author: string | null; image: string | null }[] = [];
   try {
     narrativeRows = await db.query(NARRATIVES_SQL, [L.postsWithinMs]);

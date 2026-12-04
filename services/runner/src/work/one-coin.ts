@@ -11,8 +11,9 @@
  * or the judge. The projector only READS the pick, and only in `live` mode.
  *
  * One pass:
- *   match    launches of the last `rematchMs` (metadata and picture hashes arrive seconds to
- *            minutes after a launch, so each is looked at again until then) against the coinable
+ *   match    launches since the pass before this one began and `rematchMs` before that (`launchesSinceMs`:
+ *            metadata and picture hashes arrive seconds to minutes after a launch, so each is looked
+ *            at again until then, however long a pass takes) against the coinable
  *            posts of the last `postWindowMs`: link, exact judge/namer name, picture hash, and the
  *            picture's embedding where both are embedded. A name or link hit whose picture is not
  *            embedded is embedded now (the existing paid path, work/coin-match.ts), at most
@@ -158,6 +159,8 @@ export interface OneCoinState {
   handoverAt: number;
   /** When every post of the window last met the coins linking it (`LINK_RECHECK_MS`). */
   linkingAt: number;
+  /** When the last pass that wrote its launches' candidates began (`launchesSinceMs`); 0 before this process's first. */
+  matchedAt: number;
   /** Our candles' caps, and when they were read (Policy.oneCoin.candles.readEveryMs). */
   candleCaps: { readonly atMs: number; readonly caps: ReadonlyMap<string, CandleCap> } | null;
   /** Each coin's holder read (Policy.oneCoin.bundle): bundled, or clean as of `atMs`. Lost on restart, and read again. */
@@ -181,7 +184,7 @@ export interface OneCoinState {
   bundleHeldAt: number;
 }
 
-export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, linkingAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
+export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, linkingAt: 0, matchedAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
 
 /**
  * How often every post of the window meets the coins linking it (a post new to the pass meets them at
@@ -189,6 +192,20 @@ export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [],
  * same few coins each time, about 20 over six hours of posts.
  */
 const LINK_RECHECK_MS = 5 * 60_000;
+
+/**
+ * ★ HOW FAR BACK A PASS READS LAUNCHES: TO THE PASS BEFORE IT, AND `rematchMs` MORE (Policy.oneCoin
+ * .rematchGapMaxMs, policy.v292). `rematchMs` alone was written for a pass every few seconds; a pass
+ * takes minutes, so a launch that arrived in the gap between two passes, more than `rematchMs` before
+ * the second began, was never matched at all ($Jesus, 4 Dec: arrived 00:33:27, passes at 00:31:57 and
+ * 00:37:11). Reaching back over the gap, every launch is met by a pass that began at least `rematchMs`
+ * after it arrived, when its metadata is in. A process's first pass (`matchedAtMs` 0) cannot know when
+ * the pass before it ran, so it reaches the whole of `rematchGapMaxMs`: a restart is a gap too.
+ */
+export function launchesSinceMs(nowMs: number, matchedAtMs: number, P: Pick<Policy['oneCoin'], 'rematchMs' | 'rematchGapMaxMs'>): number {
+  const gap = matchedAtMs <= 0 ? P.rematchGapMaxMs : Math.min(Math.max(0, nowMs - matchedAtMs), P.rematchGapMaxMs);
+  return nowMs - P.rematchMs - gap;
+}
 
 /** A launchpad coin's address ends so (services/read trade-card.ts): only its supply is known, and so only its candle is a cap. */
 const LAUNCHPAD_SUFFIX = 'pump';
@@ -946,7 +963,7 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
   const bars = { launchLeadMs: P.launchLeadMs, postWindowMs: P.postWindowMs, linkMaxAgeMs: P.linkMaxAgeMs, maxHashDistance: P.picture.maxHashDistance, minSimilarity: P.picture.minSimilarity, minVariantLength: deps.policy.postCoin.minVariantLength, ...(statedBars === undefined ? {} : { stated: statedBars }) };
 
   /* ── match: new launches to recent posts ─────────────────────────── */
-  const recent = await repo.recentLaunches(now - P.rematchMs, P.perPass.launches, HASH_VERSION);
+  const recent = await repo.recentLaunches(launchesSinceMs(now, state.matchedAt, P), P.perPass.launches, HASH_VERSION);
   /* ★ And the coin-first route's coins for the whole watch: their posts were judged after the rematch window. */
   const extra = deps.coinFirstLaunches !== undefined && deps.policy.rising.coinFirst.on ? await deps.coinFirstLaunches(now - P.watchMs, P.perPass.launches, HASH_VERSION) : [];
   const recentAddresses = new Set(recent.map((c) => c.address));
@@ -1061,6 +1078,8 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
       deps.log.warn('trade feed watch list not there yet (0112); candidates are judged on market readings', {});
     }
   }
+  /* Only now: a pass that failed before its candidates were written leaves its launches to the next (`launchesSinceMs`). */
+  state.matchedAt = now;
   if (deps.embed !== undefined && wantPictures.size > 0) {
     const missing = await repo.unembedded([...wantPictures.keys()], deps.policy.group.image.space);
     const due = [...wantPictures].filter(([k]) => missing.has(k)).slice(0, P.perPass.embeds).map(([assetKey, uri]) => ({ assetKey, uri }));

@@ -39,6 +39,14 @@
  *           ~180 buys. Few buys alone is any quiet coin. Together, on every reading in the first day of the 502
  *           coins on our runner lists, they match only $HODLER and $Nothing, both owner-called scams; on the pushes
  *           10-28 Nov they refuse $VIDA, $DCTY ($139M), $VTC ($37M), $CATE and one $GTA6 ($1.3k at hour three).
+ *   painted a machine is painting the chart (policy.v291): on our own candles, every one of the last
+ *           `painted.minutes` settled minutes has `painted.minBuysEachMinute`+ buys, its trades average under
+ *           `painted.avgTradeUsdBelow` dollars each, and its cap is under `painted.capUsdBelow`. $NORESTOCK was pushed
+ *           to everyone at 02:28 on 4 Dec saying $45K: 88-90 buys and 29-31 sells in every one of the ten minutes
+ *           before, 1,184 trades for $6,937, a smooth staircase on to $88K and $1.4K two hours later. $Tesla (3 Dec
+ *           22:15, $57K): ~280 buys a minute at $2.08, $1.4K five minutes later. At their pushes since 10 Nov it
+ *           refuses 52 (the 47 before 27 Nov read on trade minutes, their candles being gone), every one under $5K
+ *           within three hours.
  *
  * ★ A SCREEN, NEVER A WAIT. Read once, as the push is about to be queued; a good coin goes out exactly when it did.
  * A refused coin is spent, as the coin gate's refusals are (launch.ts): data showed none of the three ever turns
@@ -73,8 +81,23 @@
  * full once chainwatch writes again, inside its usual timing window, or never sent. A failed read of the chart is held
  * the same way: the screens cannot be shown to work, and a held push is late, never lost to a scam.
  *
+ * ★ PAINTED READS THE CANDLES BECAUSE THE TRADE MINUTES STOP. `bot` and `dump` read our trade minutes, which chainwatch
+ * fills for a coin's first watched hour only and for SOL-quoted coins only (chainwatch trade-watch.ts). $NORESTOCK was
+ * 3.5 hours old at its push and $Tesla 7, so they had no minutes and nothing was judged; of the 26 SOL-quoted coins
+ * over an hour old pushed to everyone since 10 Nov, 22 had none. Our candles are written for every coin with twenty
+ * trades in half an hour (chainwatch chart-book.ts; a coin this screen can match always has them), for as long as it
+ * trades, in any quote token we can price, and each carries its minute's buys, sells and dollars.
+ *
+ * ★ PAINTED NEEDS THE CAP LIMIT AND EVERY MINUTE. Tiny trades alone are not a scam: under $8 a trade over ten minutes
+ * holds 13 of the 149 market-wide runners of 27 Nov-4 Dec before their peak, and 11 still when every minute must be
+ * busy — a bump bot riding a coin already at $450K-$2M ($PEGE at $1.01M: 224-278 buys a minute at $3.72). Under $150K
+ * no minute before the peak of any of them matches (none comes under $12 a trade), nor of the 105 older runners we
+ * hold trade minutes for. A minute is read only once it has been closed for `settleMs`: our candles land 5-22 seconds
+ * behind the trade, and a half-written minute is not what was replayed.
+ *
  * Pure judging here, the reads at the foot. What breaks if changed carelessly: reading an unknown as a match (a coin
- * not watched would never be pushed), or dropping the whole-life half of `bot` (real runners would be refused).
+ * not watched would never be pushed), dropping the whole-life half of `bot`, or lifting `painted`'s cap limit (real
+ * runners would be refused).
  */
 
 import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
@@ -98,6 +121,18 @@ export interface TradeMinute {
   readonly capSol?: number | null;
 }
 
+/** One minute of a coin on our own chart (store 0206), whatever its age or quote token. */
+export interface CandleMinute {
+  /** The minute's start, epoch ms. */
+  readonly t: number;
+  readonly buys: number;
+  readonly sells: number;
+  /** Dollars traded in the minute, both sides. */
+  readonly volumeUsd: number;
+  /** The cap at the minute's last trade, in dollars. */
+  readonly capUsd: number;
+}
+
 /** What the screens read about one coin; null is "not recorded". */
 export interface ScreenFacts {
   /** Share of the supply the launch block's buyers other than the creator bought. */
@@ -118,11 +153,13 @@ export interface ScreenFacts {
   readonly readingCapUsd: number | null;
   readonly poolUsd: number | null;
   readonly buys1h: number | null;
+  /** Its candles over the minutes `painted` reads, in time order; empty when not charted or not read. */
+  readonly candles: readonly CandleMinute[];
 }
 
-export const NO_FACTS: ScreenFacts = { othersShare: null, devBuySol: null, devSold: null, minutes: [], tradeCapUsd: null, lastTradeCapUsd: null, readingCapUsd: null, poolUsd: null, buys1h: null };
+export const NO_FACTS: ScreenFacts = { othersShare: null, devBuySol: null, devSold: null, minutes: [], tradeCapUsd: null, lastTradeCapUsd: null, readingCapUsd: null, poolUsd: null, buys1h: null, candles: [] };
 
-export type ScreenRefusal = 'team_bundle' | 'bot_buying' | 'stale_price' | 'dead_coin' | 'fake_price' | 'whole_curve' | 'heavy_creator' | 'dump';
+export type ScreenRefusal = 'team_bundle' | 'bot_buying' | 'painted' | 'stale_price' | 'dead_coin' | 'fake_price' | 'whole_curve' | 'heavy_creator' | 'dump';
 
 export function teamBundle(f: ScreenFacts, b: Screens['bundle']): boolean {
   if (f.othersShare === null || f.devBuySol === null || f.devSold !== true) return false;
@@ -187,6 +224,28 @@ export function botBuying(minutes: readonly TradeMinute[], nowMs: number, b: Scr
 }
 
 /**
+ * A machine painting the chart of a small coin, read on our own candles: every one of the last `minutes` minutes
+ * closed for `settleMs` is busy, in trades too small to be anyone's money. A minute with no candle, or a quiet one,
+ * ends it: the machine does not pause, and a minute we did not chart is not judged. The cap is the last of those
+ * minutes', the one the replay judged, never a later price (the header's ★).
+ */
+export function painted(candles: readonly CandleMinute[], nowMs: number, p: Screens['painted']): boolean {
+  const settled = nowMs - p.settleMs;
+  const open = settled - (settled % MINUTE_MS);
+  const at = new Map<number, CandleMinute>();
+  for (const m of candles) at.set(m.t, m);
+  let usd = 0, trades = 0, capUsd: number | null = null;
+  for (let t = open - p.minutes * MINUTE_MS; t < open; t += MINUTE_MS) {
+    const m = at.get(t);
+    if (m === undefined || m.buys < p.minBuysEachMinute) return false;
+    usd += m.volumeUsd;
+    trades += m.buys + m.sells;
+    capUsd = m.capUsd;
+  }
+  return capUsd !== null && trades > 0 && usd / trades < p.avgTradeUsdBelow && capUsd < p.capUsdBelow;
+}
+
+/**
  * The screens' word on one push: why it is refused (null: send it), and the cap it should say — our own trades'
  * when fresh, else the card's (`cardCapUsd`, which may itself be null).
  */
@@ -199,6 +258,7 @@ export function screenPush(f: ScreenFacts, cardCapUsd: number | null, nowMs: num
   if (fakePrice(f, s.pool)) return { refused: 'fake_price', capUsd };
   if (teamBundle(f, s.bundle)) return { refused: 'team_bundle', capUsd };
   if (botBuying(f.minutes, nowMs, s.bot)) return { refused: 'bot_buying', capUsd };
+  if (painted(f.candles, nowMs, s.painted)) return { refused: 'painted', capUsd };
   if (f.tradeCapUsd !== null && cardCapUsd !== null && f.tradeCapUsd < s.price.staleBelow * cardCapUsd) return { refused: 'stale_price', capUsd };
   if (f.tradeCapUsd === null && f.lastTradeCapUsd !== null && cardCapUsd !== null && f.lastTradeCapUsd < s.price.staleBelow * cardCapUsd) return { refused: 'dead_coin', capUsd };
   return { refused: null, capUsd };
@@ -252,7 +312,7 @@ export async function screenFacts(db: Db, addresses: readonly string[], nowMs: n
       return [];
     }
   };
-  const [launches, minutes, candles, newest, readings, flows] = await Promise.all([
+  const [launches, minutes, candles, newest, readings, flows, charted] = await Promise.all([
     read<{ address: string; bundle_tokens: unknown; dev_buy_sol: unknown; dev_sold: boolean | null }>('launch', 'select address, bundle_tokens, dev_buy_sol, dev_sold from public.push_launch_facts($1::text[])', [coins]),
     read<{ address: string; minute: unknown; buys: unknown; buyers: unknown; new_buyers: unknown; buy_sol: unknown }>('minutes', 'select address, minute, buys, buyers, new_buyers, buy_sol from public.push_trade_minutes($1::text[], $2::timestamptz)', [coins, new Date(nowMs - s.bot.lifeMs).toISOString()]),
     read<{ address: string; bucket: unknown; c: unknown }>('candle', 'select address, bucket, c from public.push_last_candle($1::text[])', [coins]),
@@ -266,6 +326,12 @@ export async function screenFacts(db: Db, addresses: readonly string[], nowMs: n
     ),
     /* The selling side, for the dump screen (store 0200); only the minutes it reads. */
     read<{ address: string; minute: unknown; sell_sol: unknown; last_mcap_sol: unknown }>('flow', 'select address, minute, sell_sol, last_mcap_sol from public.push_trade_flow($1::text[], $2::timestamptz)', [coins, new Date(nowMs - (s.dump.peakMinutes + 1) * MINUTE_MS).toISOString()]),
+    /* Our own chart's minutes, for the painted screen (store 0206); only the minutes it reads. */
+    read<{ address: string; bucket: unknown; c: unknown; volume_usd: unknown; buys: unknown; sells: unknown }>(
+      'chart minutes',
+      'select address, bucket, c, volume_usd, buys, sells from public.push_candle_minutes($1::text[], $2::timestamptz)',
+      [coins, new Date(nowMs - s.painted.settleMs - (s.painted.minutes + 1) * MINUTE_MS).toISOString()],
+    ),
   ]);
   const flow = new Map<string, { sellSol: number | null; capSol: number | null }>();
   for (const f of flows) {
@@ -300,5 +366,15 @@ export async function screenFacts(db: Db, addresses: readonly string[], nowMs: n
     const cap = num(r.cap), liq = num(r.liq);
     if (cap !== null && liq !== null) out.set(r.address, { ...get(r.address), readingCapUsd: cap, poolUsd: liq, buys1h: num(r.b) });
   }
+  /* A candle row missing a count is left out, so its minute reads as not charted: never as a minute with no buys. */
+  const chart = new Map<string, CandleMinute[]>();
+  for (const m of charted) {
+    const t = ms(m.bucket), close = num(m.c), volumeUsd = num(m.volume_usd), buys = num(m.buys), sells = num(m.sells);
+    if (t === null || close === null || close <= 0 || volumeUsd === null || buys === null || sells === null) continue;
+    const list = chart.get(m.address) ?? [];
+    list.push({ t, buys, sells, volumeUsd, capUsd: close * supply });
+    chart.set(m.address, list);
+  }
+  for (const [a, list] of chart) out.set(a, { ...get(a), candles: list.sort((x, y) => x.t - y.t) });
   return out;
 }

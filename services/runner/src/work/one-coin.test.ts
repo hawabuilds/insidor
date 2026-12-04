@@ -104,6 +104,51 @@ test('★ a launch tied by link, name or picture is a candidate, watched for an 
   assert.equal(r.candidates, 3);
 });
 
+test('★ a pass reads the launches since the pass before it began and the rematch window before that, so none falls between two passes', async () => {
+  /* $Jesus, 4 Dec: arrived at 00:33:27 between passes that began at 00:31:57 and 00:37:11, each reading three minutes back. */
+  const P = DEFAULT_POLICY.oneCoin;
+  const asked: number[] = [];
+  const w = world({ posts: [post] });
+  const at = (now: number): OneCoinDeps => {
+    const d = deps(w, now);
+    return { ...d, repo: { ...d.repo, recentLaunches: async (sinceMs: number) => (asked.push(sinceMs), w.launches) } };
+  };
+  const state = newOneCoinState();
+  /* A process's first pass cannot know when the last one ran: it reaches the whole of the gap it may. */
+  await oneCoinPass(at(NOW), state);
+  assert.equal(asked[0], NOW - P.rematchMs - P.rematchGapMaxMs);
+  /* The next pass began 5¼ minutes later: back to the first one's start, and the rematch window more. */
+  const second = NOW + 5 * MIN + 14_000;
+  await oneCoinPass(at(second), state);
+  assert.equal(asked[1], NOW - P.rematchMs);
+  /* A launch that arrived 90 seconds after the first pass began is inside it; three minutes back alone left it out. */
+  const arrived = NOW + 90_000;
+  assert.ok(arrived >= (asked[1] ?? Infinity) && arrived < second - P.rematchMs);
+  /* A gap longer than the bar reaches the bar and no further. */
+  const third = second + P.rematchGapMaxMs + 20 * MIN;
+  await oneCoinPass(at(third), state);
+  assert.equal(asked[2], third - P.rematchMs - P.rematchGapMaxMs);
+  /* Off: three minutes back, as before policy.v292. */
+  const off: OneCoinDeps = { ...at(third + MIN), policy: { ...DEFAULT_POLICY, oneCoin: { ...P, rematchGapMaxMs: 0 } } };
+  await oneCoinPass(off, state);
+  assert.equal(asked[3], third + MIN - P.rematchMs);
+});
+
+test('★ a pass that failed before its candidates were written leaves its launches to the next pass', async () => {
+  const P = DEFAULT_POLICY.oneCoin;
+  const asked: number[] = [];
+  const w = world({ posts: [post], launches: [launch({ address: 'NAME', assetKey: 'k:NAME', name: 'PANCAKE' })] });
+  const state = newOneCoinState();
+  const d = deps(w);
+  const reads = { ...d.repo, recentLaunches: async (sinceMs: number) => (asked.push(sinceMs), w.launches) };
+  await oneCoinPass({ ...d, repo: reads }, state);
+  const failing = { ...deps(w, NOW + 4 * MIN), repo: { ...reads, upsertCandidates: async () => Promise.reject(new Error('write failed')) } };
+  await assert.rejects(oneCoinPass(failing, state));
+  await oneCoinPass({ ...deps(w, NOW + 8 * MIN), repo: reads }, state);
+  /* The third pass reaches back to the first: the second wrote nothing. */
+  assert.equal(asked[2], NOW - P.rematchMs);
+});
+
 test('★ a launch linking its own quote of an older post is that post\'s candidate, the post read by id', async () => {
   const old: RecentPost = { itemId: 'x:baby', postedAtMs: NOW - 26 * 60 * MIN, judgeNames: ['BABY'], guessNames: [], hash: null, text: 'such a precious moment' };
   const w = world({
