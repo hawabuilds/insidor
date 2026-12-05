@@ -179,3 +179,20 @@ test('★ a scam coin is not on the sheet, not even as the post\'s own coin (sca
   const body = JSON.parse((await sheet.sheet('x:1')).body);
   assert.deepEqual(body.coins.map((c: { ticker: string }) => c.ticker), ['AAA']);
 });
+
+test('★ the newest view count wins: a newer reading replaces the card\'s and extends its line; an older or missing one changes nothing', async () => {
+  const { withNewestViews } = await import('./post-sheet.ts');
+  const card: Row = { id: 'x:1', reach: { v: 190_153 }, readAt: { at: 1_000 }, sheet: { views: [{ atMs: 1_000, value: 190_153 }], counts: [{ atMs: 1_000, value: 190_153 }], perMinute: 3 } };
+  const newer = withNewestViews(card, { newest_views: 1_034_178, newest_read_at: new Date(5_000) });
+  assert.deepEqual(newer['reach'], { v: 1_034_178 });
+  assert.deepEqual(newer['readAt'], { at: 5_000 });
+  assert.deepEqual((newer['sheet'] as Row)['views'], [{ atMs: 1_000, value: 190_153 }, { atMs: 5_000, value: 1_034_178 }]);
+  assert.deepEqual((newer['sheet'] as Row)['counts'], [{ atMs: 1_000, value: 190_153 }, { atMs: 5_000, value: 1_034_178 }]);
+  assert.equal((newer['sheet'] as Row)['perMinute'], 3);
+
+  assert.equal(withNewestViews(card, { newest_views: 99, newest_read_at: new Date(500) }), card, 'an older count never moves the card back');
+  assert.equal(withNewestViews(card, { newest_views: null, newest_read_at: null }), card, 'no row: as projected');
+  /* A card with no count yet takes the newest; one with no line gains no line. */
+  const bare = withNewestViews({ id: 'x:2', reach: { v: null, why: 'not_read_yet' }, readAt: { at: null, why: 'not_read_yet' } }, { newest_views: 10, newest_read_at: new Date(2_000) });
+  assert.deepEqual([bare['reach'], bare['readAt'], bare['sheet']], [{ v: 10 }, { at: 2_000 }, undefined]);
+});

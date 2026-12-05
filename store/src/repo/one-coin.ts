@@ -227,6 +227,22 @@ const MIRROR_PRUNE_EVERY_MS = 10 * 60_000;
  * only once it has been neither written for `MIRROR_KEEP_MS` nor asked about for this long.
  */
 const MIRROR_KEEP_ASKED_MS = 3_600_000;
+/**
+ * ★ THE FIRST READ TAKES ONLY THE POSTS WRITTEN IN THE LAST MIRROR_KEEP_MS, EACH WHOLE (2026-12-05).
+ * It used to read every row the table ever held — 1.5M candidates with their evidence, ~650 MB on
+ * 5 Dec — only for the prune to set all but the last day's aside minutes later. On a database at its
+ * disk ceiling that read is much of why the first pick pass after a runner restart took 34–48 minutes
+ * (5 Dec 21:01 and 22:34 UTC) against 2–4 for a warm one. Now the first read takes every row of each
+ * post with a candidate written within MIRROR_KEEP_MS of the table's newest stamp (its own clock), by
+ * the updated_at index (0210), and every other post is read from the table when asked about, exactly
+ * as a pruned one is. A post the first read did not hold that gets a new candidate later is read
+ * whole when it does (the catch-up marks a row whose post has rows older than the floor), so no
+ * answer is ever a part of a post's candidates.
+ */
+const MIRROR_COLD_READ = `select item_id, address, path, evidence, launched_at, found_at, extract(epoch from updated_at)::float8 * 1000 as u
+           from internal.one_coin_candidate
+          where item_id in (select item_id from internal.one_coin_candidate
+                             where updated_at >= (select max(updated_at) from internal.one_coin_candidate) - make_interval(secs => $1::float8 / 1000))`;
 
 type CandidateDbRow = { item_id: string; address: string; path: 'launch' | 'existing'; evidence: Record<string, unknown>; launched_at: string | null; found_at: string };
 /** The mirror's state: the held posts' candidates by post then coin, each post's newest `updated_at`, and the newest read (epoch ms). */
@@ -239,6 +255,12 @@ interface CandidateMirror {
   readonly askedMs: Map<string, number>;
   /** Every post whose candidates were all written before this is pruned; `openCandidates` asked for older falls back to the table. */
   prunedBelowMs: number | null;
+  /**
+   * The first read's floor (see MIRROR_COLD_READ): a post with no candidate written since it was never
+   * read, so a post not held is asked of the table rather than taken to have none. Null until the
+   * first read finds a row.
+   */
+  coldBelowMs: number | null;
   prunedAt: number | null;
   newestMs: number | null;
 }
@@ -293,30 +315,41 @@ export class PgOneCoinRepo {
 
   constructor(db: Db, opts: { readonly mirrorCandidates?: boolean } = {}) {
     this.#db = db;
-    this.#mirror = opts.mirrorCandidates === true ? { byItem: new Map(), itemNewestMs: new Map(), pruned: new Set(), askedMs: new Map(), prunedBelowMs: null, prunedAt: null, newestMs: null } : null;
+    this.#mirror = opts.mirrorCandidates === true ? { byItem: new Map(), itemNewestMs: new Map(), pruned: new Set(), askedMs: new Map(), prunedBelowMs: null, coldBelowMs: null, prunedAt: null, newestMs: null } : null;
   }
 
   /** Brings the mirror up to date; false when 0113 is not applied (every read then answers nothing). */
   async #syncMirror(mirror: CandidateMirror): Promise<boolean> {
-    let rows: (CandidateDbRow & { u: number })[];
+    let rows: (CandidateDbRow & { u: number; older?: boolean })[];
+    const cold = mirror.newestMs === null;
     try {
-      rows = await this.#db.query<CandidateDbRow & { u: number }>(
-        `select item_id, address, path, evidence, launched_at, found_at, extract(epoch from updated_at)::float8 * 1000 as u
-           from internal.one_coin_candidate
-          where $1::float8 is null or updated_at >= to_timestamp($1::float8 / 1000)`,
-        [mirror.newestMs === null ? null : mirror.newestMs - MIRROR_OVERLAP_MS],
-      );
+      rows = cold
+        ? await this.#db.query<CandidateDbRow & { u: number }>(MIRROR_COLD_READ, [MIRROR_KEEP_MS])
+        : await this.#db.query<CandidateDbRow & { u: number; older: boolean }>(
+            `select c.item_id, c.address, c.path, c.evidence, c.launched_at, c.found_at, extract(epoch from c.updated_at)::float8 * 1000 as u,
+                    ($2::float8 is not null and exists (select 1 from internal.one_coin_candidate o
+                                                          where o.item_id = c.item_id and o.updated_at < to_timestamp($2::float8 / 1000))) as older
+               from internal.one_coin_candidate c
+              where c.updated_at >= to_timestamp($1::float8 / 1000)`,
+            [(mirror.newestMs ?? 0) - MIRROR_OVERLAP_MS, mirror.coldBelowMs],
+          );
     } catch (e) {
       if (missingTable(e)) return false;
       throw e;
+    }
+    if (cold && rows.length > 0) {
+      const floor = Math.max(...rows.map((r) => Number(r.u))) - MIRROR_KEEP_MS;
+      mirror.coldBelowMs = floor;
+      mirror.prunedBelowMs = floor;
     }
     const revived = new Set<string>();
     for (const r of rows) {
       const u = Number(r.u);
       if (mirror.newestMs === null || u > mirror.newestMs) mirror.newestMs = u;
       mirror.itemNewestMs.set(r.item_id, Math.max(u, mirror.itemNewestMs.get(r.item_id) ?? u));
-      /* A pruned post written again: its older candidates are not held, so it is read whole below. */
-      if (mirror.pruned.has(r.item_id)) {
+      /* A pruned post written again, or one the first read never held that has older rows: its older
+         candidates are not held, so it is read whole below. */
+      if (mirror.pruned.has(r.item_id) || (r.older === true && !mirror.byItem.has(r.item_id))) {
         revived.add(r.item_id);
         continue;
       }
@@ -681,16 +714,21 @@ export class PgOneCoinRepo {
       if (!(await this.#syncMirror(mirror))) return [];
       const ids = [...new Set(itemIds)];
       for (const id of ids) mirror.askedMs.set(id, mirror.newestMs ?? 0);
-      const asideIds = ids.filter((id) => mirror.pruned.has(id));
+      /* Set aside by the prune, or never read since the first read's floor (MIRROR_COLD_READ). */
+      const asideIds = ids.filter((id) => mirror.pruned.has(id) || (mirror.coldBelowMs !== null && !mirror.byItem.has(id)));
       if (asideIds.length > 0) {
-        /* Read once and held again (MIRROR_KEEP_ASKED_MS). */
+        /* Read once and held again (MIRROR_KEEP_ASKED_MS); a post with no candidate is held empty. */
         const aside = await this.#db.query<CandidateDbRow & { u: number }>(
           `select item_id, address, path, evidence, launched_at, found_at, extract(epoch from updated_at)::float8 * 1000 as u
              from internal.one_coin_candidate where item_id = any($1::text[])`,
           [asideIds],
         );
+        for (const id of asideIds) {
+          mirror.pruned.delete(id);
+          mirror.byItem.set(id, new Map());
+          if (!mirror.itemNewestMs.has(id)) mirror.itemNewestMs.set(id, 0);
+        }
         for (const r of aside) {
-          if (mirror.pruned.delete(r.item_id)) mirror.byItem.set(r.item_id, new Map());
           mirror.byItem.get(r.item_id)?.set(r.address, toCandidate(r));
           mirror.itemNewestMs.set(r.item_id, Math.max(Number(r.u), mirror.itemNewestMs.get(r.item_id) ?? 0));
         }

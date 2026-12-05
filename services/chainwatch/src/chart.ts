@@ -69,6 +69,8 @@ export interface ChartTick {
   /** The pool's depth in the quote token after the trade (main-pool.ts); absent when not known. */
   readonly poolQuote?: number | null;
   readonly atMs: number;
+  /** The coin's cap in the quote token after the trade (launch-archive.ts opening buy); absent when not known. */
+  readonly capQuote?: number | null;
 }
 
 /**

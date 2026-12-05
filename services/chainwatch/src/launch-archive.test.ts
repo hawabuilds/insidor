@@ -5,6 +5,7 @@
  */
 
 import test from 'node:test';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 
 import { decodeLaunches, decodeOutcomes } from '@insidor/storage-supabase/launch-archive.ts';
@@ -167,4 +168,72 @@ test('the follow state compressed off the event loop is the same file as before,
   const back = new LaunchBook();
   assert.equal(back.restore(bytes, T0 + 50 * M), true);
   assert.deepEqual(back.coins.get(COIN)?.held, b.coins.get(COIN)?.held);
+});
+
+/* ★ GET /holders (2026-12-05): the bundle screen's list from the book, so a chain out of credit holds no pick back. */
+test('★ holders: trades and token transfers from birth, the pool counted as an account, whole tokens largest first', () => {
+  const b = new LaunchBook();
+  b.launched(COIN, T0, 'dev');
+  b.trade({ coin: COIN, side: 'buy', maker: 'dev', sol: 1, usd: 150, capUsd: 5_000, tokens: 35_000_000.4, pool: 'pump', atMs: T0 });
+  b.poolState(COIN, { pool: 'pump', poolTokens: 758_099_999.6, supply: 1_000_000_000, curve: { virtualTokens: 1_038_000_000, virtualSol: 31, realTokens: 758_100_000, realSol: 1 } });
+  /* A bundler's equal split is a transfer, not a trade: five wallets of exactly 7,000,000. Float sums round to the unit.
+     The curve's account holds the supply no wallet holds: 1B less 35M, not the 758.1M still for sale. */
+  for (const w of ['s1', 's2', 's3', 's4', 's5']) b.transfer({ mint: COIN, from: 'dev', to: w, amount: 7_000_000.0000001 });
+  /* A transfer of another coin is not this coin's. */
+  b.transfer({ mint: 'Other111111111111111111111111111111111111pump', from: 'dev', to: 'x', amount: 1 });
+  const h = b.holders(COIN);
+  assert.ok(h !== null);
+  assert.equal(h.complete, true);
+  assert.deepEqual(h.amounts, ['964999999', '7000000', '7000000', '7000000', '7000000', '7000000']);
+  assert.deepEqual(h.curve, { virtualTokens: 1_038_000_000, virtualSol: 31, realTokens: 758_100_000, realSol: 1 });
+  assert.equal(b.holders('Nope111111111111111111111111111111111111pump'), null);
+});
+
+test('★ holders: a coin not followed whole says so — born before transfers were followed, or with a restart in its life — and a graduated coin has no curve', () => {
+  const b = new LaunchBook();
+  b.launched(COIN, T0, 'dev');
+  tr(b, 'buy', 'dev', T0, 5_000);
+  assert.equal(b.holders(COIN)?.complete, true);
+  /* A save from before this book followed transfers: its coins carry no `tf`. */
+  const old = new LaunchBook();
+  const saved = JSON.parse(gunzipSync(b.save(T0 + M)).toString('utf8')) as { coins: { tf?: true }[] };
+  for (const c of saved.coins) delete c.tf;
+  assert.equal(old.restore(gzipSync(Buffer.from(JSON.stringify(saved))), T0 + 2 * M), true);
+  assert.equal(old.holders(COIN)?.complete, false);
+  /* The same save with `tf`: the restart's gap still leaves it incomplete; a coin born after the gap is whole. */
+  const back = new LaunchBook();
+  assert.equal(back.restore(b.save(T0 + M), T0 + 2 * M), true);
+  assert.equal(back.holders(COIN)?.complete, false);
+  const LATER = 'Late111111111111111111111111111111111111pump';
+  back.launched(LATER, T0 + 3 * M, 'dev2');
+  assert.equal(back.holders(LATER)?.complete, true);
+  /* Graduated: the curve's reserves are no longer its price, and the pool's own balance is what it holds. */
+  b.trade({ coin: COIN, side: 'buy', maker: 'b9', sol: 1, usd: 150, capUsd: 60_000, tokens: 1, pool: 'pump-amm', atMs: T0 + 5 * M });
+  b.poolState(COIN, { pool: 'pump-amm', poolTokens: 200_000_000, supply: 1_000_000_000, curve: null });
+  assert.equal(b.holders(COIN)?.curve, null);
+  assert.equal(b.holders(COIN)?.amounts[0], '200000000');
+});
+
+test('the opening buy is the launch frame\'s own creator legs, in SOL; another quote or no buy is not recorded', () => {
+  const b = new LaunchBook();
+  b.launched(COIN, T0, 'dev');
+  b.opened(COIN, [{ side: 'buy', trader: 'dev', tokens: 35_000_000, quoteAmount: 1, quoteMint: 'So11111111111111111111111111111111111111112', capQuote: 31.5 }]);
+  assert.deepEqual(b.opening(COIN), { creatorBuyTokens: 35_000_000, creatorBuySol: 1, launchMcapSol: 31.5 });
+  const C2 = 'Two1111111111111111111111111111111111111pump';
+  b.launched(C2, T0, 'dev');
+  b.opened(C2, [{ side: 'buy', trader: 'dev', tokens: 1, quoteAmount: 1, quoteMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' }]);
+  assert.equal(b.opening(C2), null);
+  assert.equal(b.opening('Nope111111111111111111111111111111111111pump'), null);
+});
+
+test('★ holders: a launch nobody bought yet still lists its curve, so a curve made to open high is asked about', () => {
+  const b = new LaunchBook();
+  b.launched(COIN, T0, null);
+  b.poolState(COIN, { pool: 'pump', poolTokens: 793_100_000, supply: 1_000_000_000, curve: { virtualTokens: 1_073_000_000, virtualSol: 800, realTokens: 793_100_000, realSol: 0 } });
+  const h = b.holders(COIN);
+  assert.deepEqual(h?.amounts, ['1000000000']);
+  assert.equal(h?.curve?.virtualSol, 800);
+  /* A frame of a crumb pool before graduation is not the coin's pool. */
+  b.poolState(COIN, { pool: 'raydium', poolTokens: 5, supply: 1_000_000_000, curve: null });
+  assert.deepEqual(b.holders(COIN)?.amounts, ['1000000000']);
 });

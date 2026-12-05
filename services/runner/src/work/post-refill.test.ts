@@ -114,6 +114,22 @@ test('a post is not asked again straight away, and at most refillMaxTries times'
   assert.equal(asked.length, DEFAULT_POLICY.rising.refillMaxTries);
 });
 
+test('★ a pass with nothing to read skips the queue read for five minutes, then asks again', async () => {
+  const { deps, tick } = setup();
+  let queried = 0;
+  const memory = refillMemory();
+  const empty: RefillDeps = { ...deps, refill: { ...deps.refill, due: async () => (queried += 1, []) } };
+  await refillPosts(empty, memory);
+  tick(30_000);
+  await refillPosts(empty, memory);
+  tick(30_000);
+  await refillPosts(empty, memory);
+  assert.equal(queried, 1, 'quiet: the database is not asked every half minute');
+  tick(5 * 60_000);
+  await refillPosts(empty, memory);
+  assert.equal(queried, 2);
+});
+
 test("the day's cap holds", async () => {
   const policy = { ...DEFAULT_POLICY, rising: { ...DEFAULT_POLICY.rising, refillPerDay: 1 } };
   const { deps, asked } = setup('live', policy);

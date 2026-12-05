@@ -47,6 +47,14 @@ const DAY_MS = 86_400_000;
 const ALERTS_BACK_MS = 3 * DAY_MS;
 /** A post that came back without a file is asked again no sooner than this. */
 const RETRY_AFTER_MS = 10 * 60_000;
+/**
+ * ★ A PASS WITH NOTHING TO READ WAITS THIS LONG BEFORE ASKING THE DATABASE AGAIN (2026-12-05). The
+ * queue's read joins every post on a feed with its media and its author; run every half minute it
+ * cost 3 s a call, up to 15 s on a database at its disk ceiling, and in the nine hours before 5 Dec
+ * 21:00 UTC not one pass filled anything — posts arrive with their file and account now, as the
+ * header says. A post that newly needs a read is now found within this long rather than a minute.
+ */
+const QUIET_MS = 5 * 60_000;
 
 export interface RefillDeps {
   readonly platforms: Pick<PlatformRegistry, 'all'>;
@@ -77,9 +85,11 @@ export interface RefillMemory {
   readonly tries: Map<string, { count: number; at: number }>;
   day: number;
   readToday: number;
+  /** Until when a pass skips the queue's read: set by a pass that found nothing to read (QUIET_MS). */
+  quietUntil: number;
 }
 
-export const refillMemory = (): RefillMemory => ({ tries: new Map(), day: -1, readToday: 0 });
+export const refillMemory = (): RefillMemory => ({ tries: new Map(), day: -1, readToday: 0, quietUntil: Number.NEGATIVE_INFINITY });
 
 const playable = (m: { readonly kind: string; readonly playUri?: string | null }) => m.kind === 'video' && typeof m.playUri === 'string' && m.playUri !== '';
 
@@ -96,6 +106,7 @@ export async function refillPosts(deps: RefillDeps, memory: RefillMemory): Promi
   if (room <= 0) return none;
   const readers = new Map(deps.platforms.all().filter((p) => p.lookup !== undefined).map((p) => [String(p.id), p] as const));
   if (readers.size === 0) return none;
+  if (now < memory.quietUntil) return none;
 
   let found;
   try {
@@ -129,7 +140,10 @@ export async function refillPosts(deps: RefillDeps, memory: RefillMemory): Promi
       return true;
     })
     .slice(0, room);
-  if (queue.length === 0) return none;
+  if (queue.length === 0) {
+    memory.quietUntil = now + QUIET_MS;
+    return none;
+  }
 
   let asked = 0;
   let filled = 0;

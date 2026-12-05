@@ -305,6 +305,12 @@ export interface RunnerConfig {
   /** The Solana RPC, from `HELIUS_API_KEY`: a found coin's metadata link and launch time. Null when unset. */
   readonly chainRpcUrl: string | null;
   /**
+   * Chainwatch on the private network (`CHAINWATCH_URL`, e.g. `http://chainwatch.railway.internal:8080`):
+   * its launch book answers the bundle screen's holder reads (book-holders.ts) without a chain call.
+   * Null when unset or not an `http(s)://` address: the screen asks the chain, as before 5 Dec 2026.
+   */
+  readonly chainwatchUrl: string | null;
+  /**
    * Coin search's market data plan: CoinGecko's on-chain API with `COINGECKO_API_KEY` (the pro
    * host, or the public one when `COINGECKO_API_PLAN=demo`), otherwise GeckoTerminal's free API.
    */
@@ -532,6 +538,7 @@ export function loadRunnerConfig(env: Env, openOnly: boolean = DEFAULT_POLICY.ju
         : { state: 'configured', baseUrl: (env['EMBED_SERVICE_URL'] ?? '').trim(), secret: (env['EMBED_SECRET'] ?? '').trim() },
     metadataGateways: (env['METADATA_GATEWAY'] ?? '').trim() === '' ? METADATA_GATEWAYS : [(env['METADATA_GATEWAY'] ?? '').trim()],
     chainRpcUrl: (env['HELIUS_API_KEY'] ?? '').trim() === '' ? null : `https://mainnet.helius-rpc.com/?api-key=${(env['HELIUS_API_KEY'] ?? '').trim()}`,
+    chainwatchUrl: /^https?:\/\/\S+$/.test((env['CHAINWATCH_URL'] ?? '').trim()) ? (env['CHAINWATCH_URL'] ?? '').trim() : null,
     marketData: marketDataFrom(env),
     ownerWallets: (env['OWNER_WALLET'] ?? '')
       .split(',')

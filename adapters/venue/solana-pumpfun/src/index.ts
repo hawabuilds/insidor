@@ -321,7 +321,7 @@ export type { DeclaredFetchConfig, DeclaredRead } from './declared-metadata.ts';
 export { IPFS_GATEWAYS, documentPicture, launchpadPicture, metadataPicture, pictureUrls } from './logo-picture.ts';
 export type { LogoFetchConfig } from './logo-picture.ts';
 /* A curve read straight from its account: reserves, and progress as the launchpad measures it. */
-export { INITIAL_REAL_TOKEN_UNITS, PROGRAM_ID, curveProgressOf, curveStandingOf, readCurveAccount } from './curve-account.ts';
+export { INITIAL_REAL_TOKEN_UNITS, PROGRAM_ID, curveProgressOf, curveStandingOf, curveStandingOfWhole, readCurveAccount } from './curve-account.ts';
 export { curveAddress, curveStanding, topHolders } from './curve-rpc.ts';
 export { coinHolders, holderList, type ChainHolder, type CoinHoldersRead, type HolderListRead } from './holders-rpc.ts';
 export type { CurveAccount, CurveStanding } from './curve-account.ts';

@@ -14,7 +14,9 @@
  *     short video's top 10) whose newest reading is `sortTop.everyMs` old, up to `sortTop.maxPerPass`
  *     text posts and `shortVideoMaxPerPass` short videos, stalest first, so the read service never
  *     lists it low for want of a reading (the owner, 2026-10-18);
- * and appends what came back exactly as TRACK does (core's `observationsFrom`).
+ * and appends what came back exactly as TRACK does (core's `observationsFrom`), and keeps each post's
+ * newest count where the read service can see it (0208 public.post_views): the read a sheet open
+ * asks for otherwise reached no screen until the projector's next frame.
  *
  * ★ ITS OWN LOOP, TIME AND MONEY. Not a tier inside TRACK and not a step after discovery: a slow
  * source here costs this loop its pass and nothing else (`passDeadlineMs`). Its dollars are its own
@@ -64,6 +66,8 @@ export interface ReadingsDeps {
   readonly sortTop?: () => Promise<ReadonlySet<string>>;
   /** Where what each answered read said about a post's presence is kept (gone-posts.ts, 0131); absent, nothing is. */
   readonly gone?: GoneDeps;
+  /** Where each post's newest view count is kept for the screens (0208 public.post_views); absent, nowhere. */
+  readonly views?: Pick<PgReadingsRepo, 'noteViews'>;
 }
 
 export interface ReadingsResult {
@@ -257,6 +261,7 @@ export async function readingsPass(deps: ReadingsDeps, memory: ReadingsMemory = 
     }
 
     const done: string[] = [];
+    const views = new Map<string, { readonly itemId: string; readonly views: number; readonly readAt: number }>();
     for (const c of mine) {
       const counters = read.get(c.sourceItemId);
       if (counters === undefined) continue;
@@ -264,6 +269,15 @@ export async function readingsPass(deps: ReadingsDeps, memory: ReadingsMemory = 
       await deps.observations.append(observationsFrom(c.itemId as never, counters, latestCounters(previous.get(c.itemId as never) ?? []), capturedAt, p.kinetics));
       answered += 1;
       if (c.openedAt !== null) done.push(c.itemId);
+      /* Only a count the source gave: an unread one (null) or a concept it lacks is not a number to show. */
+      const reach = counters.reach;
+      if (reach !== undefined && typeof reach.value === 'number' && Number.isFinite(reach.value) && reach.value >= 0 && reach.fidelity.kind !== 'absent') {
+        views.set(c.itemId, { itemId: c.itemId, views: reach.value, readAt: reach.observedAt });
+      }
+    }
+    /* The screens' copy of the newest count (0208): never fatal, the reading itself is already stored. */
+    if (deps.views !== undefined && views.size > 0) {
+      await deps.views.noteViews([...views.values()]).catch((e: unknown) => deps.log.warn('newest view counts not kept for the screens', { err: errorText(e) }));
     }
     /* What the answer said about each post's presence (gone-posts.ts): no extra call, and a failed read never gets here. */
     await noteRereads(deps.gone, adapter.capabilities, mine, read, askedAt as Millis);

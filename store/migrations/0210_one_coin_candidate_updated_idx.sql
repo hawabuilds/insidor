@@ -1,0 +1,24 @@
+-- 0210_one_coin_candidate_updated_idx.sql
+--
+-- THE PICK PASS'S CANDIDATE CATCH-UP, READ BY ITS INDEX (2026-12-05; the owner: "fix the database
+-- overload so picks aren't slowed").
+--
+-- The runner holds every row of internal.one_coin_candidate in memory and, before each read of the
+-- candidates, asks only for the rows stamped since its last read (store one-coin.ts `#syncMirror`:
+-- `where updated_at >= $1`). That design is right, but no index led with updated_at, so each
+-- catch-up — about twice a pick pass — scanned the whole table (1.5M rows, 385 MB) to find the few
+-- dozen rows written since. Sampled 5 Dec 23:18–23:23 UTC with the database at its disk ceiling:
+-- 2.2–2.8 s a call and 13% of every block read, the single largest reader, inside the pass that
+-- decides picks. With this index each catch-up reads a few pages.
+--
+-- Same rows: an index changes how rows are found, never which.
+--
+-- HOW IT IS APPLIED: as 0209, built first by hand with CREATE INDEX CONCURRENTLY (the migrator runs
+-- each file in a transaction, where CONCURRENTLY cannot run, and a plain build would hold every
+-- candidate write for as long as it reads the table). This file then finds it built and does nothing.
+--
+-- What breaks if changed carelessly: dropping it. Nothing fails; the pass just reads the table again.
+-- And the cost it adds: an update that changes updated_at can no longer be HOT, so each candidate
+-- rewrite also writes this index — a few hundred small writes a pass, against a 385 MB read saved.
+
+create index if not exists one_coin_candidate_updated_idx on internal.one_coin_candidate (updated_at);

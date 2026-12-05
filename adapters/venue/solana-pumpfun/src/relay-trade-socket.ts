@@ -33,6 +33,15 @@
  * second, about 20 ms of parsing a second. The parse is shared, so the live feed and the watch list
  * cost nothing more.
  *
+ * ★ HOLDERS FROM THE STREAM, NOT FROM A CHAIN CALL (the owner, 2026-12-05: "stop using helius completely where
+ * pumpapi can do the job"). Each trade or launch frame's pool state — the pool's own token balance, the coin's
+ * supply and, on the curve, its four reserves (`PoolState`) — goes to the charts' hook beside its legs, a launch
+ * with no buy too; a `transfer` frame's token legs are handed over as `TokenMove`s. With
+ * them chainwatch's launch book keeps every wallet's balance of a coin from its birth, and the runner's
+ * bundle screen reads its twenty largest there instead of asking the chain. A transfer frame whose first
+ * mint is USDC or wrapped SOL is not parsed (the prefilter below), so a coin moved in such a frame's later
+ * leg is missed: the book's answer is a near copy of the chain's, not the chain's.
+ *
  * What breaks if changed carelessly: the prefilter. Matching on anything but the frame's first mint
  * lets a router's transfer frame, whose first mint is a leg's, pose as a trade of the coin.
  */
@@ -91,6 +100,35 @@ export interface LiveTick {
   readonly seenAtMs: number;
 }
 
+/** A trade or launch frame's pool after it: what a book of holders needs beside the legs. */
+export interface PoolState {
+  /** The pool it happened in ("pump" on the launchpad's curve). */
+  readonly pool: string;
+  /** The pool's own balance of the coin, whole tokens; on the curve the tokens still for sale only. Null when not stated. */
+  readonly poolTokens: number | null;
+  /** The coin's whole supply, whole tokens; null when not stated. */
+  readonly supply: number | null;
+  /** On the launchpad's curve only: its four reserves; null elsewhere. */
+  readonly curve: CurveReserves | null;
+}
+
+/** A curve's reserves as the relay states them, in whole tokens and SOL (curve-account.ts holds the same in raw units). */
+export interface CurveReserves {
+  readonly virtualTokens: number;
+  readonly virtualSol: number;
+  readonly realTokens: number;
+  readonly realSol: number;
+}
+
+/** One token leg of a `transfer` frame: `amount` whole tokens of `mint` from one wallet to another. */
+export interface TokenMove {
+  readonly mint: string;
+  readonly from: string;
+  readonly to: string;
+  readonly amount: number;
+  readonly atMs: number;
+}
+
 export interface LiveHooks {
   /** Whether anyone has this coin open now: only these frames are parsed for the live feed. */
   readonly wants: (coin: string) => boolean;
@@ -106,7 +144,9 @@ export interface LiveHooks {
  */
 export interface ChartHooks {
   /** One frame's legs of `coin`; `launch` when the frame is the coin's own creation (it may carry no leg). */
-  readonly onTrades: (coin: string, ticks: readonly LiveTick[], launch: boolean, seenAtMs: number) => void;
+  readonly onTrades: (coin: string, ticks: readonly LiveTick[], launch: boolean, seenAtMs: number, pool: PoolState | null) => void;
+  /** A transfer frame's token legs (never SOL's), for a book of who holds what. Absent: transfers are not read. */
+  readonly onTransfers?: (moves: readonly TokenMove[]) => void;
 }
 
 /**
@@ -190,6 +230,47 @@ export function liveTicksOf(frame: Record<string, unknown>, seenAtMs: number): L
     const tokens = num(l['tokenAmount']);
     if ((side !== 'buy' && side !== 'sell') || trader === null || quoteAmount === null || tokens === null) continue;
     out.push({ coin, signature, side, quoteAmount, tokens, trader, capQuote: capQuote !== null && capQuote > 0 ? capQuote : null, priceQuote: priceQuote !== null && priceQuote > 0 ? priceQuote : null, quoteMint, pool, poolAddress, poolQuote, atMs: ts, seenAtMs });
+  }
+  return out;
+}
+
+/** A trade or launch frame's pool state; null for any other frame or one that names no pool. Pure. */
+export function poolStateOf(frame: Record<string, unknown>): PoolState | null {
+  const action = frame['action'];
+  if (action !== 'buy' && action !== 'sell' && action !== 'create') return null;
+  const pool = str(frame['pool']);
+  if (pool === null) return null;
+  const inPool = num(frame['tokensInPool']);
+  const supply = num(frame['supply']);
+  return { pool, poolTokens: inPool !== null && inPool >= 0 ? inPool : null, supply: supply !== null && supply > 0 ? supply : null, curve: pool === 'pump' ? curveOf(frame) : null };
+}
+
+/** A curve frame's four reserves, or null when any is missing: a part is not a curve. */
+function curveOf(frame: Record<string, unknown>): CurveReserves | null {
+  const virtualTokens = num(frame['vTokensInBondingCurve']);
+  const virtualSol = num(frame['vQuoteInBondingCurve']);
+  const realTokens = num(frame['tokensInPool']);
+  const realSol = num(frame['quoteInPool']);
+  if (virtualTokens === null || virtualSol === null || realTokens === null || realSol === null) return null;
+  return { virtualTokens, virtualSol, realTokens, realSol };
+}
+
+/** A `transfer` frame's token legs; empty for any other frame, and SOL's legs are never one. Pure. */
+export function tokenMovesOf(frame: Record<string, unknown>): TokenMove[] {
+  if (frame['action'] !== 'transfer' || !Array.isArray(frame['transfers'])) return [];
+  const atMs = num(frame['timestamp']);
+  if (atMs === null) return [];
+  const out: TokenMove[] = [];
+  for (const leg of frame['transfers'] as unknown[]) {
+    if (leg === null || typeof leg !== 'object') continue;
+    const l = leg as Record<string, unknown>;
+    if (l['isSolana'] !== false) continue;
+    const mint = str(l['mint']);
+    const from = str(l['from']);
+    const to = str(l['to']);
+    const amount = num(l['amount']);
+    if (mint === null || from === null || to === null || amount === null || amount <= 0 || from === to) continue;
+    out.push({ mint, from, to, amount, atMs });
   }
   return out;
 }
@@ -367,8 +448,15 @@ export function createRelayTradeSocket(opts: RelayTradeSocketOptions): TradeSock
     if (chart !== undefined && coin !== USDC && coin !== WRAPPED_SOL) {
       const f = parse();
       if (f !== null) {
-        const ticks = liveTicksOf(f, seenAt);
-        if (ticks.length > 0 || f['action'] === 'create') chart.onTrades(coin, ticks, f['action'] === 'create', seenAt);
+        if (f['action'] === 'transfer') {
+          if (chart.onTransfers !== undefined) {
+            const moves = tokenMovesOf(f);
+            if (moves.length > 0) chart.onTransfers(moves);
+          }
+        } else {
+          const ticks = liveTicksOf(f, seenAt);
+          if (ticks.length > 0 || f['action'] === 'create') chart.onTrades(coin, ticks, f['action'] === 'create', seenAt, poolStateOf(f));
+        }
       }
     }
     /* A launch: the text test first, so a frame that is not a create is never parsed for it. */

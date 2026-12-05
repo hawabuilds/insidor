@@ -127,6 +127,21 @@ export class PgReadingsRepo {
     return rows.length;
   }
 
+  /**
+   * Each post's newest view count where the read service can see it (0208 public.post_views). A row
+   * only moves forward: a reading older than the one held changes nothing.
+   */
+  async noteViews(rows: readonly { readonly itemId: string; readonly views: number; readonly readAt: number }[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.#db.query(
+      `insert into public.post_views (item_id, views, read_at)
+       select u.item_id, u.views, u.read_at from unnest($1::text[], $2::float8[], $3::timestamptz[]) as u(item_id, views, read_at)
+       on conflict (item_id) do update set views = excluded.views, read_at = excluded.read_at
+        where public.post_views.read_at < excluded.read_at`,
+      [rows.map((r) => r.itemId), rows.map((r) => r.views), rows.map((r) => new Date(r.readAt))],
+    );
+  }
+
   /** Drops opens nobody answered in time: the sheet is closed, and the row would only grow the table. */
   async expire(before: Date): Promise<number> {
     const rows = await this.#db.query<{ item_id: string }>(`delete from internal.reading_ask where asked_at < $1 returning item_id`, [before]);

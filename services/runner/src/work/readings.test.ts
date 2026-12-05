@@ -311,3 +311,20 @@ test('★ a post still gaining is read again once a day, after everything else o
   const off = { ...ON, feed: { ...ON.feed, readings: { ...ON.feed.readings, gaining: { ...ON.feed.readings.gaining, on: false } } } };
   assert.equal(dueReadings(many, NOW, off, new Set(), new Set(many.map((c) => c.itemId))).gaining, 0);
 });
+
+test('★ each newest count is kept for the screens (0208), and a store that refuses it costs the pass nothing', async () => {
+  const { deps } = setup();
+  const kept: { itemId: string; views: number; readAt: number }[] = [];
+  const out = await readingsPass({ ...deps, views: { noteViews: async (rows) => void kept.push(...rows) } });
+  assert.deepEqual(kept.map((r) => [r.itemId, r.views, r.readAt]), [
+    ['x:2', 1_000, NOW - S],
+    ['x:1', 1_000, NOW - S],
+    ['tiktok:v1', 1_000, NOW - S],
+  ], 'a post the source did not return keeps no count');
+  assert.equal(out.answered, 3);
+
+  const refused = setup();
+  const again = await readingsPass({ ...refused.deps, views: { noteViews: async () => { throw new Error('down'); } } });
+  assert.equal(again.answered, 3);
+  assert.equal(refused.appended.length, 3, 'the readings themselves are stored either way');
+});

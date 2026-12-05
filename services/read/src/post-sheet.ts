@@ -57,10 +57,12 @@ export { sheetMedia };
 /** The post on whichever feed holds it, For You first. */
 export const SHEET_POST_SQL = `
 select r.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::text as follower_count,
-       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
+       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy,
+       pv.views as newest_views, pv.read_at as newest_read_at
   from public.rising_row r
   join public.item i on i.item_id = r.item_id
   left join public.author a on a.author_key = i.author_key
+  left join public.post_views pv on pv.item_id = r.item_id
  where r.item_id = $1 and ${notAdult('r.item_id')}
  order by (r.feed_id = 'fyp') desc
  limit 1`;
@@ -72,10 +74,12 @@ select r.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::te
  */
 export const SHEET_MEMBER_SQL = `
 select f.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::text as follower_count,
-       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
+       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy,
+       pv.views as newest_views, pv.read_at as newest_read_at
   from public.feed_post f
   join public.item i on i.item_id = f.item_id
   left join public.author a on a.author_key = i.author_key
+  left join public.post_views pv on pv.item_id = f.item_id
  where f.item_id = $1 and f.withdrawn_at is null and f.payload is not null and ${notAdult('f.item_id')}
  order by (f.feed_id = 'fyp') desc
  limit 1`;
@@ -87,10 +91,36 @@ select f.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::te
 export const SHEET_ITEM_SQL = `
 select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at, i.counters, a.handle, a.display_name,
        a.follower_count::text as follower_count,
-       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
+       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy,
+       pv.views as newest_views, pv.read_at as newest_read_at
   from public.item i
   left join public.author a on a.author_key = i.author_key
+  left join public.post_views pv on pv.item_id = i.item_id
  where i.item_id = $1 and i.item_id like 'x:%' and ${notAdult('i.item_id')}`;
+
+/**
+ * ★ THE NEWEST VIEW COUNT WINS (0208 public.post_views; the owner, 2026-12-05: a sheet showed 190k on
+ * a post X put at 1.03 million). The card's count is the projector's, written once a frame, and a
+ * post that left the frame keeps the count of its last one; the read a sheet open asks for lands
+ * between frames. When the readings loop holds a newer count than the card's, the card shows that
+ * count and its time, and the chart's line gains the point. An older or missing one changes nothing:
+ * a count is never moved back in time, and no count is made up where none was read.
+ */
+export function withNewestViews(post: Row, row: Row): Row {
+  const views = num(Number(row['newest_views'] ?? NaN));
+  const at = ms(row['newest_read_at']);
+  if (views === null || views < 0 || at === null) return post;
+  const held = num(rec(post['readAt'])['at']);
+  if (held !== null && held >= at) return post;
+  const sheet = rec(post['sheet']);
+  const line = (k: string): Row => (Array.isArray(sheet[k]) ? { [k]: [...(sheet[k] as unknown[]), { atMs: at, value: views }] } : {});
+  return {
+    ...post,
+    reach: { v: views },
+    readAt: { at },
+    ...(post['sheet'] !== undefined && post['sheet'] !== null ? { sheet: { ...sheet, ...line('views'), ...line('counts') } } : {}),
+  };
+}
 
 /** A card's words: the post's own without trailing short links, at most this long (the projector's cut). */
 const ITEM_EXCERPT_CHARS = 280;
@@ -364,7 +394,7 @@ export function createPostSheet(deps: PostSheetDeps) {
        card leads with that picture. The Watchlist draws this card. */
     const thumbSize = pictureSize(row['media'], rec(row['payload'])['thumbUrl']) ?? pictureSize(quotedRows[0]?.['media'], rec(row['payload'])['thumbUrl']);
     const gallery = galleryOf(row['media']);
-    const payload: Row = withQuoteFace(withFile({ ...rec(translated[0]), ...(thumbFile !== undefined ? { thumbFile } : {}), ...(thumbSize !== null ? { thumbSize } : {}), ...(gallery !== null ? { gallery } : {}) }, files), faces);
+    const payload: Row = withQuoteFace(withFile({ ...withNewestViews(rec(translated[0]), row), ...(thumbFile !== undefined ? { thumbFile } : {}), ...(thumbSize !== null ? { thumbSize } : {}), ...(gallery !== null ? { gallery } : {}) }, files), faces);
     const storyRow = storyRows[0];
     const storyId = str(payload['storyId']) ?? str(storyRow?.['story_id']);
 

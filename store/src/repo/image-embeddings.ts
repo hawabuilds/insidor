@@ -63,6 +63,22 @@ export class PgImageEmbeddingRepo {
    *     compares a post joining a narrative with these pictures, judged or not.
    * A post not judged yet waits: the scorer runs before this step in every pass, so a post is
    * embedded in the pass that judges it.
+   *
+   * ★ READ FROM THE FEW POSTS THAT CAN QUALIFY, NOT FROM EVERY POST OF THE WINDOW (2026-12-05). This
+   * walked every observed post of the last 48 hours (~54,600) newest first, and for each asked for its
+   * judgement and its stories; the story test was planned as one pass over all ~1,040,000 stories, every
+   * call. With the window's ~13 qualifying posts it never reached the limit, so each run read all of
+   * it: 40 s and ~308,000 pages, one of the largest reads on a database at its disk ceiling while
+   * picks waited. Now the qualifying set is built first — the window's judgements (their own
+   * judged_at index), the promoted stories that took a member in the window (story_open_idx) and the
+   * recent backfill — and only those posts are read: ~73,000 pages, the same rows (compared live on
+   * 5 Dec: the same 13 posts, the same flags).
+   *
+   * Why those cuts lose nothing: a post first seen at or after `sinceMs` is judged after it is seen, so
+   * its latest judgement is in the window's; it joins a story after it is seen, so the story's
+   * last_member_at is in the window too; and a backfill row is written when the post is fetched (0 of
+   * the window's posts had one more than a day before the post was first seen). What breaks if changed
+   * carelessly: a window cut on a time that can precede the post's first sighting drops posts silently.
    */
   async unembedded(space: string, sinceMs: Millis, limit: number, firmNoAbove: number): Promise<readonly UnembeddedImage[]> {
     const rows = await this.#db.query<{
@@ -74,12 +90,29 @@ export class PgImageEmbeddingRepo {
       looked_at: 'text' | 'picture' | 'videoFrame' | null;
       proposed_name: string | null;
     }>(
-      `select i.item_id, first_image.uri, j.coinable, j.confidence, j.looked_at, j.proposed_name,
-              (exists (select 1 from public.story_member m
-                         join public.story s on s.story_id = m.story_id
-                        where m.item_id = i.item_id and s.state = 'promoted' and s.merged_into is null)
-               or exists (select 1 from internal.item_backfill b where b.item_id = i.item_id)) as in_narrative
-         from public.item i
+      `with judged as materialized (
+           select distinct on (pj.item_id) pj.item_id, pj.coinable, pj.confidence, pj.looked_at, pj.proposed_name
+             from internal.post_judgement pj
+            where pj.judged_at >= $2
+            order by pj.item_id, pj.judged_at desc, pj.id desc
+         ),
+         narrative as materialized (
+           select m.item_id
+             from public.story s
+             join public.story_member m on m.story_id = s.story_id
+            where s.merged_into is null and s.state = 'promoted' and s.last_member_at >= $2
+           union
+           select b.item_id from internal.item_backfill b where b.found_at >= $2::timestamptz - interval '1 day'
+         ),
+         wanted as (
+           select j.item_id from judged j where j.coinable is not null and not (j.coinable = false and j.confidence > $4)
+           union
+           select n.item_id from narrative n
+         )
+       select i.item_id, first_image.uri, j.coinable, j.confidence, j.looked_at, j.proposed_name,
+              exists (select 1 from narrative n where n.item_id = i.item_id) as in_narrative
+         from wanted w
+         join public.item i on i.item_id = w.item_id
          cross join lateral (
            select m ->> 'uri' as uri
              from jsonb_array_elements(i.media) with ordinality as t(m, n)
@@ -87,24 +120,13 @@ export class PgImageEmbeddingRepo {
             order by n
             limit 1
          ) first_image
-         left join lateral (
-           select pj.coinable, pj.confidence, pj.looked_at, pj.proposed_name
-             from internal.post_judgement pj
-            where pj.item_id = i.item_id
-            order by pj.judged_at desc, pj.id desc
-            limit 1
-         ) j on true
+         left join judged j on j.item_id = i.item_id
         where i.origin = 'observed'
           and i.first_seen_at >= $2
           and not exists (
                 select 1 from internal.image_embedding e
                  where e.subject_kind = 'item' and e.subject_id = i.item_id
                    and e.uri = first_image.uri and e.space = $1)
-          and ((j.coinable is not null and not (j.coinable = false and j.confidence > $4))
-               or exists (select 1 from public.story_member m
-                            join public.story s on s.story_id = m.story_id
-                           where m.item_id = i.item_id and s.state = 'promoted' and s.merged_into is null)
-               or exists (select 1 from internal.item_backfill b where b.item_id = i.item_id))
         order by i.first_seen_at desc
         limit $3`,
       [space, toTimestamp(sinceMs), limit, firmNoAbove],

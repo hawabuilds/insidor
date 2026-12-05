@@ -186,7 +186,8 @@ import { searchWordClock, searchWordsPass, type SearchWordResult } from './work/
 import { trendingFeedClock, trendingFeedPass, type TrendingFeedResult } from './work/trending-feed.ts';
 import { CREDIT_CHECK_MS, CREDIT_RATE_WINDOW_MS, creditWatch } from './open-credit.ts';
 import { secondVendorWatch } from './second-vendor.ts';
-import { chainClient, curveStanding, fetchDeclaredMetadata, fetchMetadata, topHolders } from '@insidor/venue-solana-pumpfun';
+import { chainClient, curveStanding, curveStandingOfWhole, fetchDeclaredMetadata, fetchMetadata, topHolders } from '@insidor/venue-solana-pumpfun';
+import { holderReads, readBook } from './book-holders.ts';
 import { dexscreenerSearch, dexscreenerStandings } from '@insidor/market-dexscreener';
 import { geckoterminal } from '@insidor/market-geckoterminal';
 import { keepCoins } from './work/coin-keep.ts';
@@ -1570,6 +1571,7 @@ export async function withRuntime<T>(
               {
                 platforms,
                 readings: new PgReadingsRepo(db),
+                views: new PgReadingsRepo(db),
                 observations: repos.observations,
                 ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'readings-lane' })),
                 meter,
@@ -1907,6 +1909,19 @@ export async function withRuntime<T>(
             /* One repo for the process: it mirrors the candidate table and reads only what changed (store `PgOneCoinRepo`). */
             const oneCoinRepo = new PgOneCoinRepo(db, { mirrorCandidates: true });
             const candleCaps = new PgCandleCapRepo(db);
+            /* ★ The bundle and unbought screens' reads: chainwatch's book first (book-holders.ts), the chain only for a
+               coin the book cannot answer whole (the owner, 5 Dec: "stop using helius completely where pumpapi can do the job"). */
+            const chainRead = (url: string) => ({ rpcUrl: url, fetch: globalThis.fetch, timeoutMs: HOLDERS_TIMEOUT_MS });
+            const holderLog = log.child({ step: 'one-coin' });
+            const reads = holderReads({
+              book: cfg.chainwatchUrl === null ? null : (mint) => readBook({ baseUrl: cfg.chainwatchUrl as string, fetch: globalThis.fetch, timeoutMs: HOLDERS_TIMEOUT_MS }, mint),
+              chainHolders: cfg.chainRpcUrl === null ? null : (mint) => topHolders(chainRead(cfg.chainRpcUrl as string), mint),
+              chainCurve: cfg.chainRpcUrl === null ? null : (mint) => curveStanding(chainRead(cfg.chainRpcUrl as string), mint),
+              standing: curveStandingOfWhole,
+              note: (level, msg, fields) => holderLog[level](msg, fields),
+              now: () => Date.now(),
+            });
+            holderLog.info('holder reads', { book: cfg.chainwatchUrl !== null, chain: cfg.chainRpcUrl !== null });
             return () =>
               oneCoinPass(
                 {
@@ -1925,9 +1940,9 @@ export async function withRuntime<T>(
                   },
                   ...(embed === null ? {} : { embed: (coins: readonly { readonly assetKey: string; readonly uri: string }[]) => embedCoinPictures(pictures, coins, 'one coin') }),
                   /* The bundle screen's holder reads (Policy.oneCoin.bundle): one chain call a coin, on the runner's own endpoint. */
-                  ...(cfg.chainRpcUrl === null ? {} : { holders: (mint: string) => topHolders({ rpcUrl: cfg.chainRpcUrl as string, fetch: globalThis.fetch, timeoutMs: HOLDERS_TIMEOUT_MS }, mint) }),
+                  ...(reads.holders === undefined ? {} : { holders: reads.holders }),
                   /* The unbought screen's curve read (Policy.oneCoin.unbought): one more call on the same endpoint, only for a coin whose supply is still in a few hands. */
-                  ...(cfg.chainRpcUrl === null ? {} : { curve: (mint: string) => curveStanding({ rpcUrl: cfg.chainRpcUrl as string, fetch: globalThis.fetch, timeoutMs: HOLDERS_TIMEOUT_MS }, mint) }),
+                  ...(reads.curve === undefined ? {} : { curve: reads.curve }),
                   /* The judge's "no" on a name-only coin (work/coin-post-check.ts): read only while the check is on, so off undoes it whole. */
                   ...(policy.oneCoin.postCheck.on ? { refused: (pairs: readonly { readonly itemId: string; readonly address: string }[]) => new PgCoinPostCheckRepo(db).refused(pairs) } : {}),
                   policy,

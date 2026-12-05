@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { Millis } from '@insidor/contracts';
 
-import { createRelayTradeSocket, firstMint, readRelayCreate, readRelayFrame } from './relay-trade-socket.ts';
+import { createRelayTradeSocket, firstMint, poolStateOf, readRelayCreate, readRelayFrame, tokenMovesOf } from './relay-trade-socket.ts';
 import type { StreamHandlers } from './stream.ts';
 
 /* A create frame as the relay sent it on 10 Nov (trimmed to the fields read). */
@@ -179,4 +179,29 @@ test('★ each tick carries its pool\'s depth: the quote reserve, or a curve\'s 
   x.h().onMessage(JSON.stringify(tradeFrame({ quoteInPool: 4.2, virtualQuoteInPool: 34.2 })));
   x.h().onMessage(JSON.stringify(tradeFrame()));
   assert.deepEqual(depths, [611.0098, 0.015087, 34.2, null]);
+});
+
+/* ★ 2026-12-05: the launch book's holders come from the stream, not a chain call. */
+test('★ a curve frame states its pool: the tokens for sale, the supply and the four reserves; a pool trade has no curve; a launch with no buy still has its pool', () => {
+  const leg = { action: 'buy', trader: 'W', tokenAmount: 1_000, quoteAmount: 0.1 };
+  const base = { signature: 's', mint: 'C', quoteMint: 'So11111111111111111111111111111111111111112', timestamp: 1, breakdown: [leg], price: 1e-8, marketCapQuote: 31, supply: 1_000_000_000 };
+  assert.deepEqual(poolStateOf({ ...base, action: 'buy', pool: 'pump', tokensInPool: 700_000_000, quoteInPool: 3, vTokensInBondingCurve: 980_000_000, vQuoteInBondingCurve: 33 }), {
+    pool: 'pump', poolTokens: 700_000_000, supply: 1_000_000_000, curve: { virtualTokens: 980_000_000, virtualSol: 33, realTokens: 700_000_000, realSol: 3 },
+  });
+  assert.deepEqual(poolStateOf({ ...base, action: 'buy', pool: 'pump-amm', tokensInPool: 200_000_000, quoteInPool: 90 }), { pool: 'pump-amm', poolTokens: 200_000_000, supply: 1_000_000_000, curve: null });
+  assert.equal(poolStateOf({ ...base, action: 'create', pool: 'pump', breakdown: [], tokensInPool: 793_100_000, quoteInPool: 0, vTokensInBondingCurve: 1_073_000_000, vQuoteInBondingCurve: 30 })?.poolTokens, 793_100_000);
+  assert.equal(poolStateOf({ action: 'transfer' }), null);
+});
+
+test('★ a transfer frame\'s token legs are moves; SOL legs, self-moves and other frames are not', () => {
+  const frame = {
+    action: 'transfer', timestamp: 5, signature: 's',
+    transfers: [
+      { from: 'A', to: 'B', amount: 7_000_000, isSolana: false, mint: 'Cpump' },
+      { from: 'A', to: 'B', amount: 0.002, isSolana: true, mint: 'So11111111111111111111111111111111111111111' },
+      { from: 'A', to: 'A', amount: 1, isSolana: false, mint: 'Cpump' },
+    ],
+  };
+  assert.deepEqual(tokenMovesOf(frame), [{ mint: 'Cpump', from: 'A', to: 'B', amount: 7_000_000, atMs: 5 }]);
+  assert.deepEqual(tokenMovesOf({ ...frame, action: 'buy' }), []);
 });

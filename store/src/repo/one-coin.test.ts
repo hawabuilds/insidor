@@ -40,9 +40,20 @@ function fakeDb(table: Row[], offPad: ReadonlySet<string> = new Set()): { db: Db
         asideReads.push(ids);
         return table.filter((r) => ids.includes(r.item_id)).map((r) => ({ ...r, u: r.updated }) as R);
       }
+      /* The mirror's first read: every row of each post with a row within the window of the newest stamp. */
+      if (sql.includes('select max(updated_at)')) {
+        bounds.push(null);
+        const keep = Number(params?.[0]);
+        const newest = Math.max(...table.map((r) => r.updated));
+        const recent = new Set(table.filter((r) => r.updated >= newest - keep).map((r) => r.item_id));
+        return table.filter((r) => recent.has(r.item_id)).map((r) => ({ ...r, u: r.updated }) as R);
+      }
       const bound = (params?.[0] ?? null) as number | null;
+      const floor = (params?.[1] ?? null) as number | null;
       bounds.push(bound);
-      return table.filter((r) => bound === null || r.updated >= bound).map((r) => ({ ...r, u: r.updated }) as R);
+      return table
+        .filter((r) => bound === null || r.updated >= bound)
+        .map((r) => ({ ...r, u: r.updated, older: floor !== null && table.some((o) => o.item_id === r.item_id && o.updated < floor) }) as R);
     },
   } as Db;
   return { db, bounds, asideReads, padAsks };
@@ -127,6 +138,36 @@ test('a pruned post asked about is read once and held while it is asked about, t
   }
   assert.deepEqual((await repo.candidatesOf(['x:old'])).map((r) => r.address), ['A']);
   assert.deepEqual(asideReads, [['x:old'], ['x:old']]);
+});
+
+test('★ a cold start reads only the last day\'s posts, each whole; any other post is read from the table when asked or written', async () => {
+  const T = 1_800_000_000_000;
+  const DAY = 86_400_000;
+  const table: Row[] = [
+    /* x:span has one coin from three days ago and one from an hour ago: held whole, both coins. */
+    { item_id: 'x:span', address: 'OLD', path: 'existing', evidence: {}, launched_at: null, found_at: at(T - 3 * DAY), updated: T - 3 * DAY },
+    { item_id: 'x:span', address: 'NEW', path: 'launch', evidence: {}, launched_at: at(T - 3_600_000), found_at: at(T - 3_600_000), updated: T - 3_600_000 },
+    { item_id: 'x:stale', address: 'S1', path: 'launch', evidence: {}, launched_at: at(T - 2 * DAY), found_at: at(T - 2 * DAY), updated: T - 2 * DAY },
+    { item_id: 'x:late', address: 'L1', path: 'launch', evidence: {}, launched_at: at(T - 2 * DAY), found_at: at(T - 2 * DAY), updated: T - 2 * DAY },
+    { item_id: 'x:now', address: 'N', path: 'launch', evidence: {}, launched_at: at(T), found_at: at(T), updated: T },
+  ];
+  const { db, asideReads } = fakeDb(table);
+  const repo = new PgOneCoinRepo(db, { mirrorCandidates: true });
+  assert.deepEqual((await repo.openCandidates(T - 3_600_000, 10)).map((r) => `${r.itemId}/${r.address}`).sort(), ['x:now/N', 'x:span/NEW', 'x:span/OLD']);
+  assert.deepEqual(asideReads, [], 'the first read held x:span whole');
+  /* A post the first read did not hold is asked of the table, never answered empty; a post with no candidate is held empty. */
+  assert.deepEqual((await repo.candidatesOf(['x:stale', 'x:none'])).map((r) => r.address), ['S1']);
+  assert.deepEqual((await repo.candidatesOf(['x:stale', 'x:none'])).map((r) => r.address), ['S1']);
+  assert.deepEqual(asideReads, [['x:stale', 'x:none']]);
+  /* An unheld post gets a new candidate: the catch-up reads it whole, its old coin with it. */
+  table.push({ item_id: 'x:late', address: 'L2', path: 'launch', evidence: {}, launched_at: at(T + 1_000), found_at: at(T + 1_000), updated: T + 1_000 });
+  assert.deepEqual((await repo.openCandidates(T - 3_600_000, 10)).filter((r) => r.itemId === 'x:late').map((r) => r.address).sort(), ['L1', 'L2']);
+  assert.deepEqual(asideReads[1], ['x:late'], 'read whole once');
+  /* A brand-new post is taken from the catch-up as it is, with no read of its own. */
+  const before = asideReads.length;
+  table.push({ item_id: 'x:fresh', address: 'F', path: 'launch', evidence: {}, launched_at: at(T + 2_000), found_at: at(T + 2_000), updated: T + 2_000 });
+  assert.deepEqual((await repo.candidatesOf(['x:fresh'])).map((r) => r.address), ['F']);
+  assert.equal(asideReads.length, before, 'x:fresh needed no read');
 });
 
 test('★ a candidate whose coin is not a launchpad coin is dropped from every read; each coin is asked about once a hold', async () => {

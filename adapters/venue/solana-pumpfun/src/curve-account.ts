@@ -104,6 +104,24 @@ export function curveStandingOf(curve: CurveAccount): CurveStanding | null {
   return Number.isFinite(openedAt) && Number.isFinite(risen) ? { openedAt, risen } : null;
 }
 
+/**
+ * The same standing from the four reserves stated in whole tokens and SOL, as the trade relay's curve
+ * frames state them (chainwatch's launch book, GET /holders): the runner's unbought screen asks the
+ * book instead of the chain. Null for a reserve that is not a finite, non-negative number.
+ */
+export function curveStandingOfWhole(r: { readonly virtualTokens: number; readonly virtualSol: number; readonly realTokens: number; readonly realSol: number }): CurveStanding | null {
+  const parts = [r.virtualTokens, r.virtualSol, r.realTokens, r.realSol];
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  return curveStandingOf({
+    virtualTokenUnits: BigInt(Math.round(r.virtualTokens * 1e6)),
+    virtualSolLamports: BigInt(Math.round(r.virtualSol * 1e9)),
+    realTokenUnits: BigInt(Math.round(r.realTokens * 1e6)),
+    realSolLamports: BigInt(Math.round(r.realSol * 1e9)),
+    totalSupplyUnits: 0n,
+    complete: false,
+  });
+}
+
 /** How far along the curve is, as a fraction: tokens sold out of those for sale. */
 export function curveProgressOf(curve: CurveAccount): number {
   if (curve.complete) return 1;

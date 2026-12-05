@@ -31,6 +31,16 @@
  * bounded by the day and the cap, not by the heap. A lower cap, or a save without the balances, would bound
  * it; both change what the files say, so neither is made here.
  *
+ * ★ THE BOOK ANSWERS WHO HOLDS A COIN (GET /holders, 2026-12-05; the owner: "stop using helius completely where
+ * pumpapi can do the job"). On 5 Dec the keyed chain endpoint ran out of credit at 10:52 UTC and the runner's
+ * bundle screen, which asked it for each coin's twenty largest accounts, could read no coin: $Fluffball's early
+ * pick at $17.5K was held back as unread and nobody was told. The book already kept every wallet's trades from
+ * the coin's birth; it now also applies the relay's token transfers (a bundler's equal split is a transfer, not a
+ * trade) and keeps the pool's own balance, so its twenty largest are the chain's list in all but name. It answers
+ * `complete: false` — and the runner then asks the chain as before — for a coin it did not follow whole: one
+ * born before this book followed transfers (`tf`), one with a restart's gap in its life, or one past
+ * `MAX_HOLDERS`. A coin it does not hold is `{ held: false }`, never an empty list.
+ *
  * What breaks if changed carelessly: the snapshot rule. A horizon's figures are taken from the trades
  * BEFORE launch + horizon (the first trade past it snapshots first), so a file written up to an hour
  * later still says what the coin had done by exactly that horizon.
@@ -107,8 +117,18 @@ interface Coin {
   bundle: string[]; bundleTokens: number; bundleSold: number; bundleFirstSell: number | null;
   openCap: number | null; peak: number | null; peakAt: number | null; end: number | null; crashAt: number | null;
   grad: number | null; trades: number; buys: number; last: number;
-  /** Each wallet's tokens from its own trades (buys less sells); wallet moves are not seen. */
+  /** Each wallet's tokens from its own trades (buys less sells) and, from `tf` on, its token transfers. */
   held: Record<string, number>; heldCapped: boolean;
+  /** Followed from birth with transfers applied (GET /holders): absent on a coin born before they were. */
+  tf?: true;
+  /** The pool's own balance of the coin after its latest frame, whole tokens (on the curve: the tokens still for sale). */
+  pt?: number;
+  /** The coin's supply as its frames state it, whole tokens: on the curve its account holds what no wallet does. */
+  sp?: number;
+  /** The curve's reserves after its latest trade on the curve: virtual tokens, virtual SOL, real tokens, real SOL. */
+  cv?: [number, number, number, number];
+  /** The creator's opening buy, from the launch frame's own legs: tokens, SOL, cap in SOL after it. */
+  op?: [number, number, number | null];
   /** How many wallets `held` has: counted as they are added, never by listing them on every trade (a
    *  coin at `MAX_HOLDERS` made each of its trades list 5,000 keys). Absent on a state saved before it. */
   heldN?: number;
@@ -128,7 +148,7 @@ export interface LaunchArchiveDeps {
 }
 
 export interface LaunchArchive {
-  readonly onTrades: (coin: string, ticks: readonly ChartTick[], launch: boolean, seenAtMs: number) => void;
+  readonly onTrades: (coin: string, ticks: readonly ChartTick[], launch: boolean, seenAtMs: number, pool?: PoolState | null) => void;
   readonly meta: (address: string, m: LaunchMeta) => void;
   run(signal: AbortSignal): Promise<void>;
   /**
@@ -139,6 +159,34 @@ export interface LaunchArchive {
    * buys go when its file is written. `{ held: false }` for a coin it does not hold. A memory read only.
    */
   serve(req: IncomingMessage, res: ServerResponse): boolean;
+  /** A transfer frame's token legs, applied to the holders of the coins the book follows. */
+  readonly onTransfers: (moves: readonly { readonly mint: string; readonly from: string; readonly to: string; readonly amount: number }[]) => void;
+  /** The creator's opening buy of a coin the book saw launch; null when it did not, or the launch carried no buy. */
+  readonly opening: (address: string) => { readonly creatorBuyTokens: number; readonly creatorBuySol: number; readonly launchMcapSol: number | null } | null;
+}
+
+/** A frame's pool after it, as the relay socket states it (relay-trade-socket.ts `PoolState`). */
+export interface PoolState {
+  readonly pool: string;
+  readonly poolTokens: number | null;
+  readonly supply: number | null;
+  readonly curve: { readonly virtualTokens: number; readonly virtualSol: number; readonly realTokens: number; readonly realSol: number } | null;
+}
+
+/** How many of a coin's largest accounts GET /holders lists: the chain's own list length. */
+const HOLDERS_LISTED = 20;
+/** A whole-token amount from a float sum of six-decimal amounts: rounded to the unit first, so 301,079.9999999 is 301,080. */
+const wholeTokens = (n: number): number => Math.floor(Math.round(n * 1e6) / 1e6);
+
+/** What GET /holders answers for a coin the book holds. */
+export interface HoldersAnswer {
+  readonly held: true;
+  /** Followed whole: from birth, with transfers, no gap, under `MAX_HOLDERS`. False: the caller asks elsewhere. */
+  readonly complete: boolean;
+  /** The largest accounts' whole-token balances, largest first, the pool's own among them (the chain lists it too). */
+  readonly amounts: readonly string[];
+  /** The curve's reserves after its latest curve trade; null once it trades elsewhere or none was seen. */
+  readonly curve: { readonly virtualTokens: number; readonly virtualSol: number; readonly realTokens: number; readonly realSol: number } | null;
 }
 
 const hourOf = (ms: number): number => Math.floor(ms / HOUR_MS) * HOUR_MS;
@@ -172,7 +220,78 @@ export class LaunchBook {
       blockTokens: 0, devTokens: 0, devSold: 0, devFirstSell: null,
       bundle: [], bundleTokens: 0, bundleSold: 0, bundleFirstSell: null,
       openCap: null, peak: null, peakAt: null, end: null, crashAt: null, grad: null, trades: 0, buys: 0, last: atMs, held: {}, heldCapped: false, reached: {}, snaps: {},
+      tf: true,
     });
+  }
+
+  /** The launch frame's own legs: the creator's opening buy, when it is in SOL. */
+  opened(address: string, legs: readonly { readonly side: 'buy' | 'sell'; readonly trader: string; readonly tokens: number; readonly quoteAmount: number; readonly quoteMint: string; readonly capQuote?: number | null }[]): void {
+    const c = this.coins.get(address);
+    if (c === undefined || c.op !== undefined || c.creator === null) return;
+    const own = legs.filter((l) => l.side === 'buy' && l.trader === c.creator);
+    if (own.length === 0 || own.some((l) => l.quoteMint !== WRAPPED_SOL)) return;
+    const last = own[own.length - 1];
+    c.op = [own.reduce((a, l) => a + l.tokens, 0), own.reduce((a, l) => a + l.quoteAmount, 0), last?.capQuote ?? null];
+  }
+
+  opening(address: string): { readonly creatorBuyTokens: number; readonly creatorBuySol: number; readonly launchMcapSol: number | null } | null {
+    const op = this.coins.get(address)?.op;
+    return op === undefined ? null : { creatorBuyTokens: op[0], creatorBuySol: op[1], launchMcapSol: op[2] };
+  }
+
+  /**
+   * A frame's pool state, after its legs: on the curve from the curve alone (a launch with no buy names it first);
+   * once graduated, from the pool it trades in (a crumb of a pool seeded elsewhere can stand in for a frame: one
+   * account of the twenty listed).
+   */
+  poolState(address: string, s: PoolState): void {
+    const c = this.coins.get(address);
+    if (c === undefined) return;
+    if (c.pool === null) c.pool = s.pool;
+    if (s.pool !== c.pool && c.grad === null) return;
+    if (s.poolTokens !== null) c.pt = s.poolTokens;
+    if (s.supply !== null) c.sp = s.supply;
+    if (s.curve !== null && c.grad === null) c.cv = [s.curve.virtualTokens, s.curve.virtualSol, s.curve.realTokens, s.curve.realSol];
+  }
+
+  /** One token transfer, applied to both wallets of a coin the book follows with transfers. */
+  transfer(m: { readonly mint: string; readonly from: string; readonly to: string; readonly amount: number }): void {
+    const c = this.coins.get(m.mint);
+    if (c === undefined || c.tf !== true || c.held === undefined) return;
+    this.move(c, m.from, -m.amount);
+    this.move(c, m.to, m.amount);
+  }
+
+  private move(c: Coin, wallet: string, delta: number): void {
+    const had = c.held[wallet];
+    c.heldN ??= Object.keys(c.held).length;
+    if (had !== undefined || c.heldN < MAX_HOLDERS) {
+      if (had === undefined) c.heldN += 1;
+      c.held[wallet] = (had ?? 0) + delta;
+    } else c.heldCapped = true;
+  }
+
+  /** GET /holders: the coin's largest accounts as the chain would list them, or null when the book does not hold it. */
+  holders(address: string): HoldersAnswer | null {
+    const c = this.coins.get(address);
+    if (c === undefined || c.held === undefined) return null;
+    const wallets = Object.values(c.held).map(wholeTokens).filter((v) => v > 0);
+    /* ★ On the curve its account holds the whole supply no wallet holds — the tokens for sale AND those kept
+       back for the pool it graduates to — and the chain lists that one balance (with the usual curve, 206.9M
+       more than the tokens for sale). Once graduated, the pool's own balance is what it holds. */
+    const outside = Object.values(c.held).reduce((a, v) => a + Math.max(0, v), 0);
+    const onCurve = c.grad === null && c.pool === 'pump';
+    const pool = onCurve && c.sp !== undefined && c.sp - outside >= 0 ? c.sp - outside : c.pt;
+    if (pool !== undefined && wholeTokens(pool) > 0) wallets.push(wholeTokens(pool));
+    const amounts = wallets.sort((a, b) => b - a).slice(0, HOLDERS_LISTED).map(String);
+    const gapped = this.gaps.some((g) => g.to > c.t);
+    const cv = c.cv;
+    return {
+      held: true,
+      complete: c.tf === true && !c.heldCapped && !gapped,
+      amounts,
+      curve: cv === undefined || c.grad !== null ? null : { virtualTokens: cv[0], virtualSol: cv[1], realTokens: cv[2], realSol: cv[3] },
+    };
   }
 
   private holderFacts(c: Coin): { top10Share: number | null; holders: number | null } {
@@ -205,14 +324,7 @@ export class LaunchBook {
     if (c.pool === null) c.pool = t.pool;
     else if (t.pool !== c.pool && c.grad === null) { c.grad = t.atMs; grad = { address: c.a, seenAt: t.atMs, pool: t.pool }; }
     const isDev = c.creator !== null && t.maker === c.creator;
-    if (c.held !== undefined) {
-      const had = c.held[t.maker];
-      c.heldN ??= Object.keys(c.held).length;
-      if (had !== undefined || c.heldN < MAX_HOLDERS) {
-        if (had === undefined) c.heldN += 1;
-        c.held[t.maker] = (had ?? 0) + (t.side === 'buy' ? t.tokens : -t.tokens);
-      } else c.heldCapped = true;
-    }
+    if (c.held !== undefined) this.move(c, t.maker, t.side === 'buy' ? t.tokens : -t.tokens);
     if (t.side === 'buy') {
       c.buys += 1;
       if (c.buys1m !== null && ms < MINUTE_MS && c.buys1m.length < MAX_MINUTE_BUYS) c.buys1m.push({ w: t.maker, sol: t.sol, ms, tok: t.tokens });
@@ -337,6 +449,13 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
   return {
     serve(req, res) {
       const url = new URL(req.url ?? '/', 'http://local');
+      if (url.pathname === '/holders') {
+        const coin = url.searchParams.get('coin') ?? '';
+        const h = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(coin) ? book.holders(coin) : null;
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(h ?? { held: false }));
+        return true;
+      }
       if (url.pathname !== '/launch') return false;
       const coin = url.searchParams.get('coin') ?? '';
       const c = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(coin) ? book.coins.get(coin) : undefined;
@@ -345,11 +464,25 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
       return true;
     },
     meta: (address, m) => book.meta(address, m, deps.now()),
-    onTrades: (coin, ticks, launch, seenAtMs) => {
+    opening: (address) => book.opening(address),
+    onTransfers: (moves) => {
+      if (deps.archive === null) return;
+      try {
+        for (const m of moves) book.transfer(m);
+      } catch (e) {
+        failures += 1;
+        if (failures === 1 || failures % 1_000 === 0) deps.note('warn', 'launch archive: a transfer was not followed', { err: e instanceof Error ? e.message : String(e), failures });
+      }
+    },
+    onTrades: (coin, ticks, launch, seenAtMs, pool) => {
       if (deps.archive === null) return;
       try {
         /* A copy, not the socket's slice of the frame: the book keeps the key a day and more (chart.ts `ownCopy`). */
-        if (launch) book.launched(ownCopy(coin), ticks[0]?.atMs ?? seenAtMs, ticks[0]?.trader ?? null);
+        if (launch) {
+          const own = ownCopy(coin);
+          book.launched(own, ticks[0]?.atMs ?? seenAtMs, ticks[0]?.trader ?? null);
+          book.opened(own, ticks);
+        }
         for (const t of ticks) {
           const q = quoteUsd(t.quoteMint);
           const priceUsd = q === null || t.priceQuote === null ? null : t.priceQuote * q;
@@ -360,6 +493,7 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
           });
           if (g !== null) book.grad(g);
         }
+        if (pool !== undefined && pool !== null) book.poolState(coin, pool);
       } catch (e) {
         failures += 1;
         if (failures === 1 || failures % 1_000 === 0) deps.note('warn', 'launch archive: a trade was not followed', { err: e instanceof Error ? e.message : String(e), failures });

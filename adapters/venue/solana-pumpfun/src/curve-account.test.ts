@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { INITIAL_REAL_TOKEN_UNITS, PROGRAM_ID, curveProgressOf, curveStandingOf, readCurveAccount } from './curve-account.ts';
+import { INITIAL_REAL_TOKEN_UNITS, PROGRAM_ID, curveProgressOf, curveStandingOf, curveStandingOfWhole, readCurveAccount } from './curve-account.ts';
 
 function account(fields: { vToken: bigint; vSol: bigint; rToken: bigint; rSol: bigint; complete: boolean }): Uint8Array {
   const b = new Uint8Array(166);
@@ -81,4 +81,15 @@ test('the account is asked for by address and decoded; an address with nothing t
   const chain = chainClient({ launchpadBaseUrl: '', rpcUrl: 'https://rpc.invalid', fetch });
   assert.equal((await chain.curveAccount('Curve1'))?.realTokenUnits, LIVE.rToken);
   assert.equal(await chain.curveAccount('Nothing1'), null);
+});
+
+test('★ the relay\'s whole-unit reserves give the same standing as the account: $mog and a usual curve', () => {
+  for (const c of [MOG, LIVE]) {
+    const raw = curveStandingOf({ virtualTokenUnits: c.vToken, virtualSolLamports: c.vSol, realTokenUnits: c.rToken, realSolLamports: c.rSol, totalSupplyUnits: 0n, complete: false });
+    const whole = curveStandingOfWhole({ virtualTokens: Number(c.vToken) / 1e6, virtualSol: Number(c.vSol) / 1e9, realTokens: Number(c.rToken) / 1e6, realSol: Number(c.rSol) / 1e9 });
+    assert.ok(raw !== null && whole !== null);
+    assert.ok(Math.abs(raw.openedAt - whole.openedAt) < 1e-9 * raw.openedAt);
+    assert.ok(Math.abs(raw.risen - whole.risen) < 1e-6 * raw.risen);
+  }
+  assert.equal(curveStandingOfWhole({ virtualTokens: Number.NaN, virtualSol: 30, realTokens: 1, realSol: 1 }), null);
 });

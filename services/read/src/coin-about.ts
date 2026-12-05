@@ -103,12 +103,19 @@ with l as (
   select substring(coalesce(social_link, '') || ' ' || coalesce(website, '') from '/status(?:es)?/([0-9]{15,20})') as sid
     from public.coin_link where asset_key = $1
 )
-select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at, (i.counters #>> '{reach,value}')::float8 as reach, (i.counters #>> '{reach,observedAt}')::float8 as reach_at, a.handle,
+select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at,
+       /* The newer of the stored post's count and the readings loop's (0208), never an older one. */
+       case when pv.read_at is not null and extract(epoch from pv.read_at) * 1000 > coalesce((i.counters #>> '{reach,observedAt}')::float8, 0)
+            then pv.views else (i.counters #>> '{reach,value}')::float8 end as reach,
+       case when pv.read_at is not null and extract(epoch from pv.read_at) * 1000 > coalesce((i.counters #>> '{reach,observedAt}')::float8, 0)
+            then (extract(epoch from pv.read_at) * 1000)::float8 else (i.counters #>> '{reach,observedAt}')::float8 end as reach_at,
+       a.handle,
        to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
   from l
   join public.item q on q.item_id = 'x:' || l.sid
   join public.item i on i.item_id = coalesce((select o.item_id from public.item o where o.item_id = coalesce(q.reproduction_of, q.rebroadcast_of)), q.item_id)
   left join public.author a on a.author_key = i.author_key
+  left join public.post_views pv on pv.item_id = i.item_id
  where l.sid is not null and ${notAdult('i.item_id')} and ${notAdult('q.item_id')}
  limit 1`;
 

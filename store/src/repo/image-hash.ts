@@ -367,7 +367,14 @@ export class PgImageHashRepo {
     due.sort((a, b) => a.at - b.at || a.h - b.h);
     asked.push(...due.slice(0, RECHECK_PER_FRAME).map((d) => d.h));
 
-    /* Hours held nowhere: rows and digest in one pass, a chunk at a time, the hold saved after each. */
+    /* Hours held nowhere: rows and digest in one pass, a chunk at a time, the hold saved after each.
+       ★ THE DIGEST IS ITS OWN MATERIALIZED STEP (2026-12-05). Joined as a subquery, the planner (which
+       guesses one coin an hour for a range of mint times) put it on the inner side of a nested loop
+       and re-ran the sort and md5 of the whole chunk once per logo: 12,000 logos, 12,000 digests of
+       12,000 rows. After the 5 Dec 22:34 deploy one 12-hour chunk ran over 30 minutes, holding a
+       snapshot that stalled a concurrent index build, while Trending waited for the frame. Computed
+       once, the same chunk took 70 s on the same busy disk, with the same rows and digests (compared
+       live). What breaks if changed carelessly: folding it back into the join brings the quadratic back. */
     for (let i = 0; i < unheld.length; i += COLD_CHUNK_HOURS) {
       const part = unheld.slice(i, i + COLD_CHUNK_HOURS);
       const w = hourRanges(part);
@@ -378,11 +385,14 @@ export class PgImageHashRepo {
              left join internal.coin_metadata m on m.asset_key = a.asset_key and m.outcome = 'read'
              join internal.image_hash ch on ch.uri = coalesce(m.image_uri, a.image_uri) and ch.bits is not null and ch.version = $1
             where ${w.where}
+         ),
+         d as materialized (
+           select h, count(*)::text || '/' || md5(string_agg(address || ' ' || minted_at::text || ' ' || bits::text, ',' order by address, minted_at, bits)) as d
+             from r group by h
          )
          select r.address, r.minted_at, r.bits::text as bits, d.d
            from r
-           join (select h, count(*)::text || '/' || md5(string_agg(address || ' ' || minted_at::text || ' ' || bits::text, ',' order by address, minted_at, bits)) as d
-                   from r group by h) d on d.h = r.h`,
+           join d on d.h = r.h`,
         [version, ...w.params],
       );
       /* The digest is the one the check below computes, so a later check of these hours compares like with like. */

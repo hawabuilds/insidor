@@ -45,7 +45,8 @@
  *
  * 5. THE TRADE FEED (`buildTrades`) shares the connection and the lock too: the lock is what
  *    makes it the only writer of the trade tables, which it writes whole rather than by
- *    increment. Its key is HELIUS_API_KEY, put into the socket and RPC addresses here and
+ *    increment. On the relay (TRADE_RELAY_URL) it makes no chain call at all since 5 Dec; the
+ *    billed socket's key is HELIUS_API_KEY, put into the socket and RPC addresses here and
  *    nowhere else; no log line, error or note carries either address.
  */
 
@@ -352,8 +353,9 @@ const TRADE_RPC_URL = 'https://mainnet.helius-rpc.com/?api-key=';
 function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger, live: LiveHub, charts: Charts, archive: LaunchArchive, relayLaunches: RelayLaunches | null): Runtime['trades'] {
   const tf = DEFAULT_POLICY.oneCoin.tradeFeed;
   const tradeLog = log.child({ part: 'trade-feed' });
-  if (!tf.on || cfg.tradeFeedKey === null) {
-    tradeLog.warn('trade feed off: watched coins stay unmeasured', { policyOn: tf.on, keySet: cfg.tradeFeedKey !== null });
+  /* On the relay the feed needs no chain key at all; the billed socket is the key's own. */
+  if (!tf.on || (cfg.tradeRelayUrl === null && cfg.tradeFeedKey === null)) {
+    tradeLog.warn('trade feed off: watched coins stay unmeasured', { policyOn: tf.on, relay: cfg.tradeRelayUrl !== null, keySet: cfg.tradeFeedKey !== null });
     return null;
   }
   const reconnectDelayMs = (attempt: number): number => backoffDelayMs(attempt, { baseMs: cfg.backoffBaseMs, maxMs: cfg.backoffMaxMs }, Math.random());
@@ -382,10 +384,14 @@ function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger, live: LiveHub, 
           live: { ...live.hooks, onTick: (t) => { if (pools.admit(t)) live.hooks.onTick(t); } },
           ...(relayLaunches === null ? {} : { launches: relayLaunches.hooks }),
           /* The candles first, then the launch archive, from the same trades; the archive never throws. */
-          chart: { onTrades: (coin, ticks, launch, seenAtMs) => { charts.hooks.onTrades(coin, ticks.filter((t) => pools.admit(t)), launch, seenAtMs); archive.onTrades(coin, ticks, launch, seenAtMs); } },
+          chart: {
+            onTrades: (coin, ticks, launch, seenAtMs, pool) => { charts.hooks.onTrades(coin, ticks.filter((t) => pools.admit(t)), launch, seenAtMs); archive.onTrades(coin, ticks, launch, seenAtMs, pool); },
+            /* Token transfers, for the book's holders (launch-archive.ts GET /holders): the bundle screen's list without a chain call. */
+            onTransfers: (moves) => archive.onTransfers(moves),
+          },
         })
       : createTradeSocket({
-          url: TRADE_SOCKET_URL + cfg.tradeFeedKey,
+          url: TRADE_SOCKET_URL + (cfg.tradeFeedKey ?? ''),
           accountOf: curveAddress,
           staleAfterMs: tf.staleAfterMs,
           probeEveryMs: tf.probeEveryMs,
@@ -398,15 +404,15 @@ function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger, live: LiveHub, 
           note: (msg, fields) => tradeLog.warn(msg, fields),
         });
   tradeLog.info('trade feed source', { relay: cfg.tradeRelayUrl !== null });
-  const rpc = { rpcUrl: TRADE_RPC_URL + cfg.tradeFeedKey, fetch: globalThis.fetch, timeoutMs: tf.callTimeoutMs };
+  const rpc = { rpcUrl: TRADE_RPC_URL + (cfg.tradeFeedKey ?? ''), fetch: globalThis.fetch, timeoutMs: tf.callTimeoutMs };
+  const onRelay = cfg.tradeRelayUrl !== null;
   const chain: ChainPort = {
-    /* On the relay a graduated coin is still measured: its pool's trades come on the same stream
-       (relay-trade-socket.ts), so only a coin with no curve at all is set aside. */
-    places: async (coins) => {
-      const r = await curvePlaces(rpc, coins);
-      if (cfg.tradeRelayUrl === null) return r;
-      return { ...r, places: new Map([...r.places].map(([a, p]) => [a, p === 'graduated' ? 'curve' : p] as const)) };
-    },
+    /* ★ ON THE RELAY NO CHAIN CALL DECIDES WHAT IS FOLLOWED (the owner, 2026-12-05: "stop using helius
+       completely where pumpapi can do the job"). The relay carries a coin's trades on its curve, in the pool
+       it graduates to and on the other venues alike (relay-trade-socket.ts), so every coin is followed and
+       its own frames say where it trades. Asking the chain first only made the feed hostage to its credit:
+       on 5 Dec it ran out at 10:52 UTC and no new coin was measured for nine hours. */
+    places: async (coins) => (onRelay ? { places: new Map(coins.map((a) => [a, 'curve'] as const)), calls: 0 } : curvePlaces(rpc, coins)),
     transactionTrades: async (signature, coin) => {
       const logs = await transactionLogs(rpc, signature);
       if (logs === null) return null;
@@ -416,7 +422,10 @@ function buildTrades(cfg: ChainwatchConfig, db: Db, log: Logger, live: LiveHub, 
       if (ev.truncated || own.some((t) => !t.solQuoted)) return null;
       return own.map((t) => ({ coin, user: t.user, creator: t.creator, isBuy: t.isBuy, timestampS: t.timestampS, sol: t.sol, mcapSol: t.mcapSol }));
     },
+    /* On the relay the launch frame said the opening buy (launch-archive.ts `opened`): a coin the book did not
+       see launch is "not recorded", never asked of the chain. */
     opening: async (coin) => {
+      if (onRelay) return { opening: archive.opening(coin), historyCalls: 0 };
       const r = await launchOpening(rpc, coin);
       return { opening: r.opening, historyCalls: r.calls };
     },

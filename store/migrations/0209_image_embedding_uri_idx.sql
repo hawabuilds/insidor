@@ -1,0 +1,25 @@
+-- 0209_image_embedding_uri_idx.sql
+--
+-- A PICTURE'S STORED VECTOR, FOUND BY ITS ADDRESS (2026-12-05; the owner: "fix the database overload so
+-- picks aren't slowed").
+--
+-- Before paying to embed a picture, the runner asks whether any other post or coin already holds a
+-- vector for the same content-addressed picture (store image-embeddings.ts `copyFromSameAddress`:
+-- `where uri = $1 and space = $2 limit 1`). The table's only index leads with the subject
+-- (subject_kind, subject_id, uri, space), so that question read the table itself — 5.2 GB, ~900,000
+-- vectors — and a picture nobody holds yet, the usual answer for a new post, read all of it. Sampled
+-- 5 Dec 22:50 UTC over four minutes with the database reading 72 MB/s, past its ~58 MB/s ceiling:
+-- seven such calls made 8.7% of every block read, about 1.9 s each, while the one-coin pass waited
+-- on the same disk. With this index each is a few index pages.
+--
+-- Same rows: an index changes how rows are found, never which.
+--
+-- HOW IT IS APPLIED: as 0166, 0190 and 0191, built first by hand with CREATE INDEX CONCURRENTLY (the
+-- migrator runs each file in a transaction, where CONCURRENTLY cannot run, and a plain build would
+-- hold every embedding write for as long as it reads the table). This file then finds it built and
+-- does nothing.
+--
+-- What breaks if changed carelessly: the column order. `uri` leads because the copy asks by address
+-- across every subject; led by `space` it would read every vector of the space.
+
+create index if not exists image_embedding_uri_space_idx on internal.image_embedding (uri, space);
