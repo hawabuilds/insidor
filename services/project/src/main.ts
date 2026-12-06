@@ -29,6 +29,7 @@ import { projectStoryFrame } from './frame.ts';
 import { projectNarrativeFrame } from './narrative-frame.ts';
 import { loadAnswerPolicies } from './judge-cutoff.ts';
 import { holdLogoHoursIn } from './post-match.ts';
+import { holdArchiveFrom, keepLogoHold, restoreLogoHold } from './logo-hold-archive.ts';
 import { projectRisingFeeds } from './rising.ts';
 import { keepFeedHistory } from './feed-history.ts';
 import { announceBoard } from './notify.ts';
@@ -107,7 +108,11 @@ async function main(): Promise<void> {
      Railway. A session advisory lock added here later must open its pool with
      `session: true`; withAdvisoryLock refuses a transaction-mode pool either way. */
   /* The picture search's logo hours outlive this frame's process (post-match.ts holdLogoHoursIn). */
-  holdLogoHoursIn(connectionUrl(process.env));
+  const holdFile = holdLogoHoursIn(connectionUrl(process.env));
+  /* ★ A NEW CONTAINER STARTS FROM THE ARCHIVE'S COPY, NOT FROM 40 DAYS OF LOGO READS (logo-hold-archive.ts). */
+  const holdArchive = holdArchiveFrom(process.env, globalThis.fetch);
+  const restored = await restoreLogoHold(holdFile, holdArchive, (m) => console.warn(m));
+  if (restored === 'restored') console.log('logo hold restored from the archive');
   const pool = createPool(DB_ROLE.service, {
     applicationName: 'insidor-project',
     /* Two minutes a statement (2026-10-28): the full frame's reads over a day of posts and readings
@@ -283,6 +288,8 @@ async function main(): Promise<void> {
             : new Date(result.source.lastHeardAt.at).toISOString()
         }`,
     );
+    /* After the frame committed, never before: a copy is sent only of hours a frame finished with. */
+    await keepLogoHold(holdFile, holdArchive, Date.now(), (m) => console.log(m));
   } finally {
     await pool.end();
   }

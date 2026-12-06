@@ -1,0 +1,23 @@
+-- 0213_asset_first_seen_idx.sql
+--
+-- THE NEWEST COINS, READ FROM THE NEWEST END (2026-12-06; the owner: "fix the remaining heavy readers too").
+--
+-- Each market pass prices the coins on screen and then the newest coins up to its limit (services/market
+-- db.ts `onScreenThenNewest`: `where chain = $1 and origin = any(observed) order by first_seen_at desc,
+-- asset_key limit $2`). No index ordered coins by first_seen_at across every observed origin — the
+-- sweep index leaves out 'operator', so it cannot answer for the whole list — and the planner sorted
+-- all ~2M coins to keep 300: a parallel scan of ~70,000 pages, 17 s, measured 6 Dec 01:20 UTC, twice
+-- in every ten minutes on a database at its ~60 MB/s read ceiling.
+--
+-- Keyed as the query orders (chain equal, then first_seen_at descending, then asset_key), the newest
+-- end is read in order and the scan stops at the limit; origin is checked on the rows it reads, nearly
+-- all of which pass. Same rows: an index changes how rows are found, never which.
+--
+-- HOW IT IS APPLIED: as 0209, 0211 and 0212, built first by hand with CREATE INDEX CONCURRENTLY (a plain
+-- build would hold every new coin's write for as long as it reads the table); this file then finds it
+-- built and does nothing.
+--
+-- What breaks if changed carelessly: the column order and direction. Led by first_seen_at, or ascending
+-- where the query descends, the planner falls back to the full sort without a word.
+
+create index if not exists asset_first_seen_idx on public.asset (chain, first_seen_at desc, asset_key);

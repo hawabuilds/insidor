@@ -31,6 +31,12 @@
  * judge does): the same post judge, precedents, kind question and not-a-meme hold, past the view bar
  * because the running coin stands in for it.
  *
+ * ★ NOT A SWITCHED-OFF SOURCE'S LINKS (2026-12-06). Such a source's links are recorded
+ * (work/coin-links.ts `linkOnly`) and none of its posts can be read, so `running` leaves them out:
+ * each would otherwise take a read slot every pass, never be read, and be written as a pointer the
+ * pick pass reads. `linkOnly` names the sources recorded that way; one of them that is live again
+ * is not left out, and with none named the route is exactly as before.
+ *
  * What breaks if changed carelessly: the credit, and the role. For You reads only posts some lane
  * credits; a post this route judged and did not credit could never be shown, however its coin ran.
  * And a post recorded as an original is one For You may take: a pointer written as one is the
@@ -58,6 +64,8 @@ export interface CoinFirstDeps extends Pick<CoinLinkDeps, 'store' | 'meter' | 'm
   readonly items: Pick<PgItemRepo, 'byIds' | 'markFoundBy'>;
   /** The sources, as the coin links build them (`handles` answers a post addressed by URL). */
   readonly sources: (handles: (source: string, sourceItemId: string) => string | null) => readonly PlatformAdapter[];
+  /** The sources whose links the coin links record while they are off (the header's switched-off rule). Absent: none. */
+  readonly linkOnly?: readonly string[];
   /** The scoring pass over exactly this queue, each post past the view bar (coin-instant.ts `instantItems`). */
   readonly score: (queue: readonly Item[]) => Promise<ScoringResult>;
   readonly policy: Policy;
@@ -183,7 +191,9 @@ export async function coinFirstPass(deps: CoinFirstDeps, state: CoinFirstState):
   if (now - state.lastAt < CHECK_EVERY_MS) return NONE;
   state.lastAt = now;
 
-  const rows = byPost(await deps.repo.running((now - c.lookbackMs) as Millis, deps.policy.oneCoin.minCapUsd, ROWS_READ));
+  const liveSources = new Set(deps.sources(() => null).map((a) => String(a.id)));
+  const off = (deps.linkOnly ?? []).filter((s) => !liveSources.has(s));
+  const rows = byPost(await deps.repo.running((now - c.lookbackMs) as Millis, deps.policy.oneCoin.minCapUsd, ROWS_READ, off));
   if (rows.length === 0) return NONE;
   const live = deps.mode === 'live';
   const left = room(await deps.repo.spentSince((Math.floor(now / DAY_MS) * DAY_MS) as Millis), deps.policy);

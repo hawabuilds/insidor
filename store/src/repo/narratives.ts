@@ -353,12 +353,24 @@ export class PgNarrativeRepo {
    * are applied by the caller (core `narrativeStanding`), per answer's own cutoff.
    */
   async candidates(sinceMs: number, searched = false): Promise<readonly NarrativePostRow[]> {
+    /* ★ THE FEED'S POSTS OF THE WINDOW, NOT EVERY FEED POST EVER (2026-12-06). The feed's credits were
+       read whole (~422,000) and each looked up in public.item (1.3 GB) before the window below kept a
+       few days of them: 134-289 s a call in the 5-6 Dec samples, on a database at its read ceiling.
+       The window's posts are found first on item's own time indexes; the filter below is unchanged
+       and drops every post outside them anyway, so the rows are the same. What breaks if changed
+       carelessly: this window must be the filter's (coalesce of posted_at and first_seen_at,
+       observed) or wider. */
+    const found = `(select fb.item_id
+                      from (select w.item_id from public.item w where w.origin = 'observed' and w.posted_at >= $1
+                            union
+                            select w.item_id from public.item w where w.posted_at is null and w.first_seen_at >= $1 and w.origin = 'observed') win
+                      join internal.item_found_by fb on fb.item_id = win.item_id)`;
     const from = searched
       ? `(select pj.item_id from internal.post_judgement pj
            where pj.judged_at >= $1 and pj.prompt_id not like 'post-kind%' and pj.coinable
           union
-          select item_id from internal.item_found_by) f`
-      : 'internal.item_found_by f';
+          select item_id from ${found} fw) f`
+      : `${found} f`;
     const rows = await this.#db.query<PostRow>(
       `select i.item_id, i.source, i.body, i.media, coalesce(i.posted_at, i.first_seen_at) as at, ${STANDING_COLUMNS}
          from (select distinct f.item_id from ${from}) f

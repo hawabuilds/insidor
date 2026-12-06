@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -235,6 +235,42 @@ test('★ a quick frame asking for a few recent hours does not drop the hours th
     now += MIN;
     const before = logoRows();
     assert.deepEqual(await new PgImageHashRepo(db, hold).neighbours([old, fresh], H, 2 * H, 3, 50, 'v-keep'), full);
+    assert.equal(logoRows(), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('★ two frames\' processes share the hold file: hours another wrote since this one read it are merged, never written over', async () => {
+  forgetHeldLogos();
+  const dir = mkdtempSync(join(tmpdir(), 'logo-hold-'));
+  try {
+    const logos: Logo[] = Array.from({ length: 720 }, (_, i) => ({ address: `coin${i}`, at: T0 + i * 20 * MIN, hex: hex(i % 7) }));
+    const { db, logoRows } = fakeDb(logos, new Map([['pic', hex(0)]]));
+    let now = T0 + 10 * 24 * H;
+    const old = { itemId: 'old', uri: 'pic', postedAt: (T0 + 2 * H) as Millis };
+    const fresh = { itemId: 'new', uri: 'pic', postedAt: (now - 3 * H) as Millis };
+    /* The full frame's hold, both windows held, as another process leaves it. */
+    const full = join(dir, 'full.json');
+    await new PgImageHashRepo(db, { file: full, now: () => now }).neighbours([old, fresh], H, 2 * H, 3, 50, 'v-race');
+
+    /* A quick frame's process: it read the file before the full frame wrote, so holds the recent hours only. */
+    forgetHeldLogos();
+    const shared = join(dir, 'hours.json');
+    const quick = new PgImageHashRepo(db, { file: shared, now: () => now });
+    await quick.neighbours([fresh], H, 2 * H, 3, 50, 'v-race');
+    /* The full frame writes meanwhile. */
+    copyFileSync(full, shared);
+    utimesSync(shared, new Date(now + 5_000), new Date(now + 5_000));
+    /* The quick frame's next save (its hot hours are re-digested) must keep the full frame's hours. */
+    now += MIN;
+    await quick.neighbours([fresh], H, 2 * H, 3, 50, 'v-race');
+
+    /* The next full frame, a new process, reads no logo row for the old post's hours. */
+    forgetHeldLogos();
+    now += MIN;
+    const before = logoRows();
+    await new PgImageHashRepo(db, { file: shared, now: () => now }).neighbours([old, fresh], H, 2 * H, 3, 50, 'v-race');
     assert.equal(logoRows(), before);
   } finally {
     rmSync(dir, { recursive: true, force: true });

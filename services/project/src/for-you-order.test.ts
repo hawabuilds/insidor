@@ -7,7 +7,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { cryptoSignalFor, forYouOrder, postRoute, underScoreBar, type RisingRow } from './rising.ts';
+import { cryptoSignalFor, forYouOrder, forYouPlaceMs, postRoute, underScoreBar, type RisingRow } from './rising.ts';
 import { withVariety } from './variety.ts';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
@@ -93,4 +93,15 @@ test('★ the safety net carries only the kinds it lists: no headline, fan post,
   assert.equal(postRoute({ ...net, kind_label: 'OTHER' }, EMPTY).route, null, 'an empty list closes the route');
   const ADULT_LISTED = { ...NET, judge: { ...NET.judge, heldKinds: [], coinModel: { ...NET.judge.coinModel, netKinds: ['OTHER', 'ADULT'] } } };
   assert.equal(postRoute({ ...net, kind_label: 'ADULT' }, ADULT_LISTED).route, null, 'ADULT never, whatever either list says');
+});
+
+test('★ a short video stands in For You at when we found it, so one found a day late is not cut under ten hours of newer posts; every other post at when it was posted', () => {
+  const posted = '2026-12-05T08:00:00.000Z';
+  const found = '2026-12-06T08:00:00.000Z';
+  assert.equal(forYouPlaceMs({ source: 'tiktok', posted_at: posted, first_seen_at: found }, DEFAULT_POLICY), Date.parse(found));
+  assert.equal(forYouPlaceMs({ source: 'x', posted_at: posted, first_seen_at: found }, DEFAULT_POLICY), Date.parse(posted), 'an X post found late keeps its own time');
+  assert.equal(forYouPlaceMs({ source: 'tiktok', posted_at: found, first_seen_at: posted }, DEFAULT_POLICY), Date.parse(found), 'never earlier than its own time');
+  assert.equal(forYouPlaceMs({ source: 'x', posted_at: null, first_seen_at: found }, DEFAULT_POLICY), Date.parse(found), 'no posted time: when first seen, as before');
+  const off = { ...DEFAULT_POLICY, rising: { ...DEFAULT_POLICY.rising, shortVideoPlaceAtFound: false } };
+  assert.equal(forYouPlaceMs({ source: 'tiktok', posted_at: posted, first_seen_at: found }, off), Date.parse(posted), 'off: posted time, as every other post');
 });

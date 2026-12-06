@@ -5,12 +5,14 @@
  * Viewer, with sound and controls) from the second it was at.
  *
  * ★ ONE VIDEO PLAYS AT A TIME. A video starts when it reaches the middle of the screen
- * (`PLAY_BAND`) and pauses when it leaves; the one that starts last stops the one before (`playing` below). Two half-shown
- * cards never play over each other, and the phone decodes one video, not a screen's worth.
+ * (`PLAY_BAND`) and pauses when it leaves; the one that starts last stops the one before, a TikTok
+ * in its own player included (feed-playing.ts). Two half-shown cards never play over each other,
+ * and the phone decodes one video, not a screen's worth.
  *
  * ★ NOTHING LOADS OR PLAYS OFF SCREEN. The file is asked for only once the card first comes into
  * view (`preload="none"` until then), so a long feed costs the viewer's data only for what they
- * stop on. The file comes from the post's source, never from our servers. A page kept hidden for
+ * stop on. The file comes from the post's source, or, for a TikTok, from our own stored copy of it
+ * (TikTok's file links die within a day); never through our servers. A page kept hidden for
  * Back (App.tsx, `useScreenActive`) pauses its video.
  *
  * ★ A VIDEO THAT CANNOT PLAY IS THE STILL, NEVER A BLANK BOX (`onFail`). Only a real media error
@@ -34,30 +36,24 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 
 import { useScreenActive } from '../screen-active.ts';
 import { SoundOffIcon, SoundOnIcon } from '../../features/post-sheet/sheet-icons.tsx';
+import { PLAY_BAND, startOnly, stopped } from './feed-playing.ts';
 import styles from './feed-video.module.css';
-
-/**
- * The middle of the screen a video plays in: the top and bottom 20% trimmed off, and the sides too,
- * so in a narrative's swipeable row only the post resting in view plays, never the next one
- * peeking in at the edge.
- */
-const PLAY_BAND = '-20% -20% -20% -20%';
-
-/** The one video playing in the feed right now; a video that starts pauses it. */
-let playing: HTMLVideoElement | null = null;
 
 /**
  * `silent`: a GIF, which has no sound and so no sound button. `onOpen`: a tap on the video, with
  * the second it was at, so full screen carries on from there. `hold`: full screen is open over it,
  * so it pauses, and plays again (if still in view) once that closes. `whole`: fit the video inside
  * the box rather than fill it. `onShape`: the file's own shape, width over height, once it is known.
+ * `onSize`: the same in the file's own pixels, for a card whose still cannot say the video's shape.
  */
-export function FeedVideo({ src, poster, silent, hold, whole = false, onShape, onOpen, onFail }: { src: string; poster: string | null; silent: boolean; hold: boolean; whole?: boolean; onShape?: (shape: number) => void; onOpen: (at: number) => void; onFail: () => void }) {
+export function FeedVideo({ src, poster, silent, hold, whole = false, onShape, onSize, onOpen, onFail }: { src: string; poster: string | null; silent: boolean; hold: boolean; whole?: boolean; onShape?: (shape: number) => void; onSize?: (width: number, height: number) => void; onOpen: (at: number) => void; onFail: () => void }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [seen, setSeen] = useState(false);
   const [inView, setInView] = useState(false);
   const [muted, setMuted] = useState(true);
   const active = useScreenActive();
+  /* How another player stops this one (feed-playing.ts): the same function for as long as it is on the page. */
+  const stop = useRef(() => ref.current?.pause()).current;
 
   useEffect(() => {
     const el = ref.current;
@@ -80,18 +76,15 @@ export function FeedVideo({ src, poster, silent, hold, whole = false, onShape, o
     const el = ref.current;
     if (el === null || !seen) return;
     if (inView && active && !hold) {
-      if (playing !== null && playing !== el) playing.pause();
-      playing = el;
+      startOnly(stop);
       el.play().catch(() => undefined);
     } else {
       el.pause();
-      if (playing === el) playing = null;
+      stopped(stop);
     }
-  }, [inView, active, seen, hold]);
+  }, [inView, active, seen, hold, stop]);
 
-  useEffect(() => () => {
-    if (playing === ref.current) playing = null;
-  }, []);
+  useEffect(() => () => stopped(stop), [stop]);
 
   const toggleSound = (e: MouseEvent) => {
     e.stopPropagation();
@@ -115,7 +108,9 @@ export function FeedVideo({ src, poster, silent, hold, whole = false, onShape, o
         preload={seen ? 'metadata' : 'none'}
         onLoadedMetadata={(e) => {
           const { videoWidth, videoHeight } = e.currentTarget;
-          if (videoWidth > 0 && videoHeight > 0) onShape?.(videoWidth / videoHeight);
+          if (videoWidth <= 0 || videoHeight <= 0) return;
+          onShape?.(videoWidth / videoHeight);
+          onSize?.(videoWidth, videoHeight);
         }}
         onError={onFail}
         onClick={(e) => {

@@ -69,6 +69,13 @@ export function emitRate(
   if (overMs <= 0 || overMs < k.minElapsedMs) {
     return censoredRate('no_elapsed', curr.value);
   }
+  // A reading from further back than the interval a rate is stored with is no prior for a pace:
+  // a post last read weeks ago and read again now (a source switched back on) has no difference
+  // worth the name. Before this, such a rate failed the whole batch's write, and every post's
+  // readings in it with it (2026-12-06, 47 days).
+  if (overMs > k.maxElapsedMs) {
+    return censoredRate('no_prior', curr.value);
+  }
 
   const delta = curr.value - prev.value;
 

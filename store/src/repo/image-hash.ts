@@ -15,7 +15,7 @@
  * every distance in SQL wrong while the hashes in JavaScript still look fine.
  */
 
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 
 import type { Millis } from '@insidor/contracts';
 
@@ -116,8 +116,25 @@ interface HoldFile {
   readonly hours: readonly (readonly [number, string, number, readonly (readonly [string, number, number, number])[], number?])[];
 }
 
+/**
+ * The hold file's modification time as this process last read or wrote it, by file: a different time
+ * at save means another frame's process wrote the file since, and its hours are merged in first.
+ */
+const HOLD_SEEN = new Map<string, number>();
+
+const mtimeOf = (file: string): number | null => {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+};
+
 function loadHold(file: string, version: string): Map<number, HeldHour> | null {
   try {
+    /* Stamped before the read: a write landing between the two is merged at the next save, never lost. */
+    const seen = mtimeOf(file);
+    if (seen !== null) HOLD_SEEN.set(file, seen);
     const f = JSON.parse(readFileSync(file, 'utf8')) as HoldFile;
     if (f.version !== version) return null;
     return new Map(f.hours.map(([h, digest, checkedAt, logos, usedAt]) => [h, { digest, checkedAt, usedAt: usedAt ?? checkedAt, logos: logos.map(([address, at, hi, lo]) => ({ address, at, hi, lo })) }] as const));
@@ -127,13 +144,35 @@ function loadHold(file: string, version: string): Map<number, HeldHour> | null {
   }
 }
 
-function saveHold(file: string, version: string, held: ReadonlyMap<number, HeldHour>): void {
+/**
+ * ★ MERGED, NEVER OVERWRITTEN (2026-12-06). The full frame and the quick frames are separate processes
+ * sharing this one file, and each wrote its whole map: a quick frame that loaded the file before the full
+ * frame added its hours wrote its own older map back over them, and the next full frame read those hours
+ * cold again. By 6 Dec the cold read had run ~530 times (~5.2M pages, ~40 GB), far more than the deploys
+ * explain, and a hold copied out after a full frame (logo-hold-archive.ts) still came back short. Now, when the file changed since this process last read or wrote it, it is read back and
+ * each hour keeps the entry checked last (`checkedAt`), into this process's own map too, before the
+ * write. The newer check is the truer one: both are digests of the same rows at their own times.
+ * What breaks if changed carelessly: preferring this process's entry regardless of time brings the
+ * clobbering back; preferring the file's regardless serves an hour another frame saw before it changed.
+ */
+function saveHold(file: string, version: string, held: Map<number, HeldHour>): void {
+  const now = mtimeOf(file);
+  if (now !== null && now !== HOLD_SEEN.get(file)) {
+    for (const [h, x] of loadHold(file, version) ?? []) {
+      const mine = held.get(h);
+      if (mine === undefined || x.checkedAt > mine.checkedAt) {
+        held.set(h, { ...x, usedAt: Math.max(x.usedAt ?? x.checkedAt, mine?.usedAt ?? 0) });
+      }
+    }
+  }
   const body: HoldFile = { version, hours: [...held].map(([h, x]) => [h, x.digest, x.checkedAt, x.logos.map((l) => [l.address, l.at, l.hi, l.lo] as const), x.usedAt ?? x.checkedAt] as const) };
   /* Written aside and renamed, so a frame starting meanwhile reads the old file or the new one, never half. */
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify(body));
     renameSync(tmp, file);
+    const written = mtimeOf(file);
+    if (written !== null) HOLD_SEEN.set(file, written);
   } catch {
     /* A full or read-only disk: the next frame reads the hours from the database, as before the file. */
   }

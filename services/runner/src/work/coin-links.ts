@@ -49,6 +49,14 @@
  * row as the coin's post. A promotion that points at nothing, or at a post we cannot read or do not
  * follow, is recorded and credited as it always was. Before 0132 nothing is followed.
  *
+ * ★ A SOURCE SWITCHED OFF IS STILL RECORDED, NEVER READ (2026-12-06). The links are recognised by
+ * each live source's parser, and when the short-video source was switched off for its bill on
+ * 2026-10-20 it left the live set, so from that day no coin's link to a short video was recorded:
+ * 348 coined short videos in the week to 18 Oct, none since. That record is what says whether the
+ * source is worth paying for again. `linkOnly` holds every source's pure parser; one whose source is
+ * not live records the coin's link and nothing more: no read, no promotion followed, no credit, so it
+ * costs nothing. When the source is live again its own adapter takes the link, exactly as before.
+ *
  * ★ THE FIRST COIN IS THE POST'S. Copycats link the same viral post; core's post-coin rule proves
  * the earliest-launched one, and the project service finds them all through this table.
  *
@@ -94,6 +102,8 @@ export interface CoinLinkDeps {
   readonly sources: (handles: (source: string, sourceItemId: string) => string | null) => readonly PlatformAdapter[];
   /** A source's own short-link form expanded (a short video's share link); identity for any other URL. */
   readonly follow: FollowedLink;
+  /** Every source's own link parser (the header's switched-off rule): used only for a source not in `sources`. Absent: none. */
+  readonly linkOnly?: readonly LinkParser[];
   readonly items: Pick<PgItemRepo, 'byIds' | 'markFoundBy'>;
   readonly store: (items: readonly Item[], authors: readonly Author[]) => Promise<number>;
   readonly meter: Meter;
@@ -103,12 +113,27 @@ export interface CoinLinkDeps {
   readonly now: () => Millis;
 }
 
+/** A source's post-link parser alone, with no way to read the post. */
+export interface LinkParser {
+  readonly source: string;
+  readonly parseLink: NonNullable<PlatformAdapter['parseLink']>;
+}
+
+/** A post a coin names on a source that is not live: recorded, never read. */
+export interface LinkOnlyPost {
+  readonly source: string;
+  readonly sourceItemId: string;
+  readonly url: string;
+}
+
 export interface CoinLinkResult {
   readonly coins: number;
   readonly read: number;
   /** Coins another step read first, taken from the hand-off with the fields it read. */
   readonly handed: number;
   readonly links: number;
+  /** Of `links`, those to a source that is not live: recorded and not read (the header's switched-off rule). */
+  readonly linkOnly: number;
   readonly postsRead: number;
   readonly credited: number;
   /** Named posts taken through to the post they quote, re-share or link (the header's promotion rule). */
@@ -118,7 +143,7 @@ export interface CoinLinkResult {
   readonly secondsAfterLaunch: readonly number[];
 }
 
-const EMPTY: CoinLinkResult = { coins: 0, read: 0, handed: 0, links: 0, postsRead: 0, credited: 0, followed: 0, usd: 0, secondsAfterLaunch: [] };
+const EMPTY: CoinLinkResult = { coins: 0, read: 0, handed: 0, links: 0, linkOnly: 0, postsRead: 0, credited: 0, followed: 0, usd: 0, secondsAfterLaunch: [] };
 
 /** Every URL in a metadata document's links and description, scheme added where it was left off. */
 export function urlsIn(m: Pick<ReadMetadata, 'description' | 'links'>): readonly string[] {
@@ -138,7 +163,27 @@ export async function postsNamed(
   sources: readonly PlatformAdapter[],
   follow: FollowedLink,
 ): Promise<readonly { readonly adapter: PlatformAdapter; readonly sourceItemId: string; readonly handle: string | null; readonly url: string }[]> {
+  return (await namedIn(urls, sources, [], follow)).posts;
+}
+
+/**
+ * The posts a set of URLs names: through each live source's adapter first, then, for a URL none of
+ * them takes, through `linkOnly`'s parsers of the sources not live (the header's switched-off rule).
+ * Each URL is followed once for both.
+ */
+export async function namedIn(
+  urls: readonly string[],
+  sources: readonly PlatformAdapter[],
+  linkOnly: readonly LinkParser[],
+  follow: FollowedLink,
+): Promise<{
+  readonly posts: readonly { readonly adapter: PlatformAdapter; readonly sourceItemId: string; readonly handle: string | null; readonly url: string }[];
+  readonly linkOnly: readonly LinkOnlyPost[];
+}> {
   const out = new Map<string, { adapter: PlatformAdapter; sourceItemId: string; handle: string | null; url: string }>();
+  const dark = new Map<string, LinkOnlyPost>();
+  const live = new Set(sources.map((a) => String(a.id)));
+  const parsers = linkOnly.filter((p) => !live.has(p.source));
   for (const raw of urls) {
     let url: string | null;
     try {
@@ -147,15 +192,25 @@ export async function postsNamed(
       continue;
     }
     if (url === null) continue;
+    let taken = false;
     for (const adapter of sources) {
       const link = adapter.parseLink?.(url) ?? null;
       if (link?.kind !== 'post') continue;
       const key = `${adapter.id}:${link.sourceItemId}`;
       if (!out.has(key)) out.set(key, { adapter, sourceItemId: link.sourceItemId, handle: link.handle ?? null, url });
+      taken = true;
+      break;
+    }
+    if (taken) continue;
+    for (const p of parsers) {
+      const link = p.parseLink(url);
+      if (link?.kind !== 'post') continue;
+      const key = `${p.source}:${link.sourceItemId}`;
+      if (!dark.has(key)) dark.set(key, { source: p.source, sourceItemId: link.sourceItemId, url });
       break;
     }
   }
-  return [...out.values()];
+  return { posts: [...out.values()], linkOnly: [...dark.values()] };
 }
 
 /** Whether a post found through a coin is queued for the judge (the header's credit rule). */
@@ -235,7 +290,8 @@ async function linkPass(deps: CoinLinkDeps, fresh: readonly FreshCoin[], handed:
   const sources = deps.sources((source, id) => handles.get(`${source}:${id}`) ?? null);
 
   /* 1. Each new coin's document, read now, `concurrency` at a time. */
-  const named: { coin: FreshCoin; posts: Awaited<ReturnType<typeof postsNamed>> }[] = [];
+  const named: { coin: FreshCoin; posts: Awaited<ReturnType<typeof postsNamed>>; linkOnly: readonly LinkOnlyPost[] }[] = [];
+  const parsers = deps.linkOnly ?? [];
   let read = 0;
   for (let i = 0; i < fresh.length; i += c.concurrency) {
     await Promise.all(
@@ -243,15 +299,15 @@ async function linkPass(deps: CoinLinkDeps, fresh: readonly FreshCoin[], handed:
         const m = await readCoinMetadata(deps, coin, deps.now());
         if (m === null) return;
         read += 1;
-        const posts = await postsNamed(urlsIn(m), sources, deps.follow);
-        if (posts.length > 0) named.push({ coin, posts });
+        const { posts, linkOnly } = await namedIn(urlsIn(m), sources, parsers, deps.follow);
+        if (posts.length > 0 || linkOnly.length > 0) named.push({ coin, posts, linkOnly });
       }),
     );
   }
   /* …and each coin read elsewhere, from the fields as read: its document is not fetched again. */
   for (const h of handed) {
-    const posts = await postsNamed(urlsIn(h.metadata), sources, deps.follow);
-    if (posts.length > 0) named.push({ coin: h.coin, posts });
+    const { posts, linkOnly } = await namedIn(urlsIn(h.metadata), sources, parsers, deps.follow);
+    if (posts.length > 0 || linkOnly.length > 0) named.push({ coin: h.coin, posts, linkOnly });
   }
   if (named.length === 0) {
     const none = { ...EMPTY, coins: fresh.length + handed.length, read, handed: handed.length };
@@ -277,7 +333,7 @@ async function linkPass(deps: CoinLinkDeps, fresh: readonly FreshCoin[], handed:
 
   /* 4. The links, for every post named whatever its age: a promotion followed is recorded as its original, through it. */
   const at = deps.now();
-  const links: CoinPostLink[] = named.flatMap(({ coin, posts }) => {
+  const links: CoinPostLink[] = named.flatMap(({ coin, posts, linkOnly }) => {
     const rows = new Map<string, CoinPostLink>();
     const row = (key: string, source: string, sourceItemId: string, link: string, via: string | null): void => {
       if (!rows.has(key)) rows.set(key, { assetKey: coin.assetKey, address: coin.address, source, sourceItemId, link, mintedAt: coin.mintedAt, ...(via === null ? {} : { via }) });
@@ -292,6 +348,8 @@ async function linkPass(deps: CoinLinkDeps, fresh: readonly FreshCoin[], handed:
       const o = followed.to.get(key);
       if (o !== undefined) row(o.key, String(o.adapter.id), o.sourceItemId, o.link, key);
     }
+    /* A switched-off source's post: its link alone, as named. */
+    for (const p of linkOnly) row(`${p.source}:${p.sourceItemId}`, p.source, p.sourceItemId, p.url, null);
     return [...rows.values()];
   });
   await deps.finders.recordLinks(links, at);
@@ -313,7 +371,7 @@ async function linkPass(deps: CoinLinkDeps, fresh: readonly FreshCoin[], handed:
   if (deps.mode === 'live' && credit.length > 0) await deps.items.markFoundBy(credit, 'coin_link', deps.now());
 
   const result = {
-    coins: fresh.length + handed.length, read, handed: handed.length, links: links.length, postsRead: first.postsRead + followed.postsRead, credited: credit.length,
+    coins: fresh.length + handed.length, read, handed: handed.length, links: links.length, linkOnly: named.reduce((n, x) => n + x.linkOnly.length, 0), postsRead: first.postsRead + followed.postsRead, credited: credit.length,
     followed: followed.to.size, usd: first.usd + followed.usd, secondsAfterLaunch,
   };
   deps.log.info('coins pointing to posts', { ...result, secondsAfterLaunch: undefined, medianSecondsAfterLaunch: median(secondsAfterLaunch) });

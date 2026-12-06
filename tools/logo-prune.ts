@@ -39,7 +39,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { peopleReadable, shownSetSql } from '../services/project/src/coin-logos.ts';
+import { peopleReadable, refreshAlertCoins, shownSetSql } from '../services/project/src/coin-logos.ts';
 import { assertLogoPath, logoCoin, planRemoval, removalCsv, type StoredFile } from '../services/project/src/logo-prune.ts';
 import { asDb, createPool, DB_ROLE } from '../store/src/index.ts';
 
@@ -104,6 +104,7 @@ async function shownSet(): Promise<Set<string>> {
     const [row] = await db.query<{ n: number }>(`select count(*)::int as n from ${table}`);
     if ((row?.n ?? 0) === 0) throw new Error(`${table} is empty; refusing, since a projector mid-outage would make nearly every logo look unshown`);
   }
+  await refreshAlertCoins(db);
   const rows = await db.query<{ address: string }>(`select distinct address from (${shownSetSql(true)}) s(address) where address ~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$'`);
   return new Set(rows.map((r) => r.address));
 }

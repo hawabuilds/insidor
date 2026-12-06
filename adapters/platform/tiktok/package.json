@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@insidor/contracts": "workspace:*",
+    "@insidor/gate-kit": "workspace:*",
     "@insidor/meter": "workspace:*",
     "@insidor/vendor-kit": "workspace:*"
   },

@@ -57,7 +57,7 @@ import { keepFeedHistory } from './feed-history.ts';
 import { changedPosts, lockForYou, type QuickCursor } from './for-you-lock.ts';
 import { loadNameIdeas, writeNameIdeas } from './post-match.ts';
 import { onePolicy, type AnswerPolicies } from './judge-cutoff.ts';
-import { buildRising, forYouBarCheck, heldOffForYou, kindDetail, loadCandidates, mergeForYou, varied, writeRising, type WireRisingPost } from './rising.ts';
+import { buildRising, forYouBarCheck, forYouPlaceMs, heldOffForYou, kindDetail, loadCandidates, mergeForYou, varied, writeRising, type WireRisingPost } from './rising.ts';
 import { barCrossers } from './bar-cross.ts';
 import { replaceSameNameCoins } from './same-name.ts';
 import type { WireCoinLink } from './wire.ts';
@@ -223,7 +223,7 @@ export async function quickForYou(db: Db, nowMs: Millis, cursor: QuickCursor, po
   const mergedIds = [...new Set([...showing.map((p) => p.id), ...frame.fyp.map((p) => p.id)])];
   /* Uncredited too: a late post (late-no-coin.ts) has no lane's credit and must still be found here. */
   const rows = await loadCandidates(db, sinceMs, mergedIds, mergedIds, null, mergedIds);
-  const rowAt = new Map(rows.map((r) => [r.item_id, new Date(r.posted_at ?? r.first_seen_at).getTime()] as const));
+  const rowAt = new Map(rows.map((r) => [r.item_id, forYouPlaceMs(r, policy)] as const));
   /* A post a huge account just shared is counted from the share, as the full frame counts it (resurfaced.ts). */
   const at = (p: WireRisingPost): number => Math.max(rowAt.get(p.id) ?? p.postedAt.at ?? 0, p.sharedBy?.at.at ?? 0);
   const merged = mergeForYou(showing, changed, frame.fyp, at);

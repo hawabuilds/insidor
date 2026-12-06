@@ -228,6 +228,24 @@ export function withVariety<T extends VarietyCard>(cards: readonly T[], rules: r
   return cards.filter((c) => kept.has(c.id)).sort((a, b) => (position.get(a.id) as number) - (position.get(b.id) as number));
 }
 
+/**
+ * The short-video sources, by id. Here and not in policy: policy may not name a platform, and the
+ * project service already reads each post's source. A source added later is mixed in freely until
+ * it is named here.
+ */
+export const SHORT_VIDEO_SOURCES: ReadonlySet<string> = new Set(['tiktok', 'instagram']);
+
+/** The coin answers that mean a coin exists for the post: proven, the board's, or same-named ones. */
+const COINED: ReadonlySet<string> = new Set(['matched', 'one', 'several', 'unsure']);
+
+/**
+ * `rising.shortVideoShare`'s one group: every short video with no coin, so at most `perWindow` of
+ * them stand in any `window` cards. A coined one is left out of the group, and so never held back.
+ */
+export function shortVideoGroup(posts: readonly { readonly id: string; readonly source: string; readonly coinKind: string | null }[]): ReadonlyMap<string, string> {
+  return new Map(posts.filter((p) => SHORT_VIDEO_SOURCES.has(p.source) && !COINED.has(p.coinKind ?? '')).map((p) => [p.id, 'short video, no coin'] as const));
+}
+
 /** A post's account as a group key: the same account on the same source. */
 export const accountKey = (source: string, sourceAuthorId: string): string => `${source}:${sourceAuthorId}`;
 

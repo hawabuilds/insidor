@@ -117,6 +117,17 @@ test('off, the route reads no table', async () => {
   assert.equal(h.reads(), 0);
 });
 
+test('★ a switched-off source\'s recorded links are left out of the running coins; a live one, or none named, leaves out nothing', async () => {
+  const asked: (readonly string[])[] = [];
+  const run = async (linkOnly: readonly string[] | undefined) => {
+    const h = harness([row({})]);
+    await coinFirstPass({ ...h.deps, ...(linkOnly === undefined ? {} : { linkOnly }), repo: { ...h.deps.repo, running: async (_s, _c, _l, excluded = []) => (asked.push(excluded), []) } }, newCoinFirstState());
+  };
+  await run(['txt', 'vid']);
+  await run(undefined);
+  assert.deepEqual(asked, [['vid'], []]);
+});
+
 test('a post we do not hold is read by id once, and the ask is stamped', async () => {
   const h = harness([row({ held: false, postedAtMs: null })]);
   await coinFirstPass(h.deps, newCoinFirstState());

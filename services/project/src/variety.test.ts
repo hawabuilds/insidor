@@ -7,7 +7,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { mentionLinks, topicName, topicsOf, withVariety, type TopicFacts, type VarietyCard } from './variety.ts';
+import { mentionLinks, shortVideoGroup, topicName, topicsOf, withVariety, type TopicFacts, type VarietyCard } from './variety.ts';
 
 test('names normalise: GTA6, GTA VI, gta-6 and GTAVI are one topic; other names stay apart', () => {
   for (const n of ['GTA6', 'GTA VI', 'gta-6', 'GTAVI', 'Gta 6']) assert.equal(topicName(n), 'GTA6', n);
@@ -210,4 +210,24 @@ test('a post whose own name is the bigger topic stays in it when it also mention
   const ids = [...facts.keys()];
   const topics = topicsOf(ids, facts, [], mentionLinks(ids, facts, MENTIONS));
   assert.equal(topics.get('g3'), topics.get('g1'));
+});
+
+test('★ short videos with no coin: at most one in five, the coined ones and the text source never held back', () => {
+  const posts = [
+    { id: 'x1', source: 'x', coinKind: 'none' },
+    { id: 't1', source: 'tiktok', coinKind: 'none' },
+    { id: 't2', source: 'tiktok', coinKind: 'pending' },
+    { id: 'i1', source: 'instagram', coinKind: null },
+    { id: 't3', source: 'tiktok', coinKind: 'matched' },
+    { id: 'x2', source: 'x', coinKind: 'none' },
+    { id: 'x3', source: 'x', coinKind: 'none' },
+    { id: 'x4', source: 'x', coinKind: 'none' },
+    { id: 't4', source: 'tiktok', coinKind: 'none' },
+  ];
+  const group = shortVideoGroup(posts);
+  assert.deepEqual([...group.keys()], ['t1', 't2', 'i1', 't4']);
+  const views: Record<string, number> = { t1: 900, t2: 800, i1: 700, t4: 100 };
+  const cards: VarietyCard[] = posts.map((p, i) => ({ id: p.id, views: views[p.id] ?? 10, at: 1_000 - i }));
+  const kept = withVariety(cards, [{ groupOf: group, perWindow: 1, window: 5 }]).map((c) => c.id);
+  assert.deepEqual(kept, ['x1', 't1', 't3', 'x2', 'x3', 'x4', 't4'], 'the strongest uncoined video stays; the two close behind it wait; the coined one is shown');
 });

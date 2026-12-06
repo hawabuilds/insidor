@@ -94,8 +94,9 @@ export interface RisingPost {
   readonly sharedBy?: SharedBy;
   /**
    * The post's own video file, which the card plays muted while it is on screen (services/read
-   * card-video.ts). Absent for a picture, a TikTok video (played in TikTok's player from `id`), a
-   * video with no file the app can play, and from an older server: the card shows its still.
+   * card-video.ts); a TikTok's is our own stored copy of its file. Absent for a picture, a video
+   * with no file the app can play (a TikTok we hold no copy of: its still, and TikTok's player
+   * on a tap), and from an older server: the card shows its still.
    */
   readonly video?: CardVideo;
   /**

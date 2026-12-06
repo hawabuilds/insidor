@@ -20,7 +20,8 @@
  * had to be read out of the read service's request log. So a crash report that is refused is kept
  * here, and so are the page's sizes when they are found wrong (shared/scroller.ts) and a long list
  * that gave up correcting itself (shared/ui/WindowList.tsx); a trail holding any of them is sent
- * at the next signed-in start, tap or no tap.
+ * at the next signed-in start, tap or no tap. So is what a feed TikTok's player said (2026-12-06,
+ * shared/ui/FeedTikTok.tsx): the owner's iPhone sends posthog nothing, and the player is TikTok's page.
  *
  * ★ ONE SWITCH: `TAP_LOG_ON`. Off, the page deletes the cache, and the worker writes only while the
  * cache exists, so the worker falls silent too without a deploy of its own. To remove it all: this
@@ -44,7 +45,7 @@ const SEND_AFTER_MS = 8_000;
 /** Steps that mean a tap happened; a trail with none of them, and none of `KEPT_STEPS`, is not sent. */
 const TAP_STEPS = new Set(['click', 'message', 'stash', 'launch-mark', 'open']);
 /** Steps kept because they could not be said when they happened (see the header): each is worth a trail by itself. */
-const KEPT_STEPS = new Set(['crash', 'page-size', 'list-stopped']);
+const KEPT_STEPS = new Set(['crash', 'page-size', 'list-stopped', 'tiktok-player']);
 
 type Field = string | number | boolean | null;
 export type TapRow = Readonly<Record<string, Field>> & { readonly at: number; readonly by: string; readonly step: string };

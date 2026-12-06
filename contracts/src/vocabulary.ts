@@ -217,10 +217,18 @@ export interface MediaRef {
   readonly durationMs: number | null;
   /**
    * A video's own playable file, when the source hands one out that plays in a page as it is.
-   * Absent or null when it does not, or when its links are signed and expire: the post then
-   * shows its still, and is never sent out to the source to be watched.
+   * Absent or null when it does not, or when its links are signed and expire (such a link is
+   * `fileUri`): the post then shows its still until we hold our own copy of the file, and is
+   * never sent out to the source to be watched.
    */
   readonly playUri?: string | null;
+  /**
+   * The source's own link to the video's file, when that link is signed and stops loading within
+   * hours. Kept for one use: making our own copy of the file while the link still loads. Never
+   * sent to a page, and never a `playUri`: a page that held it would play for a day and then
+   * show nothing. Each new sighting of the post replaces it with a fresher one.
+   */
+  readonly fileUri?: string | null;
   /**
    * True for a short silent clip the source shows looping on its own, like a picture that moves:
    * played muted, over and over, with no player controls. Absent on a real video and on posts

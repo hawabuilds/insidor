@@ -153,6 +153,37 @@ test('a launch: links recorded seconds after it, the unheld post read once and s
   assert.deepEqual(r.secondsAfterLaunch, [4]);
 });
 
+test('★ a switched-off source: its link recorded from its parser alone, its post never read or credited (no TikTok link 20 Oct – 6 Dec)', async () => {
+  const h = harness({ held: [item('txt:22', NOW - HOUR, 50)] });
+  const vid = adapter('vid', 'video.example', false);
+  const linkOnly = [{ source: 'vid', parseLink: vid.parseLink! }];
+  /* Before the fix: the short-video source not live, its link is simply not seen. */
+  const before = await coinLinksPass({ ...h.deps, sources: () => [h.deps.sources(() => null)[1]!] });
+  assert.deepEqual(h.recorded.map((l) => `${l.source}:${l.sourceItemId}`), ['txt:22']);
+  assert.equal(before.linkOnly, 0);
+  h.recorded.length = 0;
+  const r = await coinLinksPass({ ...h.deps, sources: () => [h.deps.sources(() => null)[1]!], linkOnly });
+  assert.deepEqual(h.recorded.map((l) => [`${l.source}:${l.sourceItemId}`, l.link, l.via ?? null]).sort(), [['txt:22', 'https://text.example/dog/status/22', null], ['vid:11', 'https://video.example/@cat/video/11', null]]);
+  assert.equal(r.links, 2);
+  assert.equal(r.linkOnly, 1);
+  assert.deepEqual(h.looked, [], 'nothing read: the held text post needs no read, the short video has no source to read it');
+  assert.deepEqual(h.credited, []);
+  assert.equal(r.usd, 0);
+});
+
+test('a live source takes its own links: the same parser as link-only changes nothing while it is live', async () => {
+  const h = harness();
+  const live = await coinLinksPass(h.deps);
+  const withParsers = harness();
+  const vid = adapter('vid', 'video.example', false);
+  const r = await coinLinksPass({ ...withParsers.deps, linkOnly: [{ source: 'vid', parseLink: vid.parseLink! }] });
+  assert.deepEqual(withParsers.recorded, h.recorded);
+  assert.deepEqual(withParsers.looked, h.looked);
+  assert.deepEqual(withParsers.credited, h.credited);
+  assert.equal(r.linkOnly, 0);
+  assert.equal(r.links, live.links);
+});
+
 test('a dry run records the links and reads and credits nothing', async () => {
   const h = harness({ mode: 'dry' });
   await coinLinksPass(h.deps);

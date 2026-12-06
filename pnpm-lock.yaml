@@ -90,6 +90,18 @@ importers:
         specifier: workspace:*
         version: link:../../kit/vendor
 
+  adapters/kit/gate:
+    dependencies:
+      '@insidor/contracts':
+        specifier: workspace:*
+        version: link:../../../contracts
+      '@insidor/meter':
+        specifier: workspace:*
+        version: link:../../meter/spend
+      '@insidor/vendor-kit':
+        specifier: workspace:*
+        version: link:../vendor
+
   adapters/kit/vendor:
     dependencies:
       '@insidor/contracts':
@@ -126,6 +138,18 @@ importers:
         specifier: workspace:*
         version: link:../../kit/vendor
 
+  adapters/platform/instagram:
+    dependencies:
+      '@insidor/contracts':
+        specifier: workspace:*
+        version: link:../../../contracts
+      '@insidor/meter':
+        specifier: workspace:*
+        version: link:../../meter/spend
+      '@insidor/vendor-kit':
+        specifier: workspace:*
+        version: link:../../kit/vendor
+
   adapters/platform/reddit:
     dependencies:
       '@insidor/contracts':
@@ -143,6 +167,12 @@ importers:
       '@insidor/contracts':
         specifier: workspace:*
         version: link:../../../contracts
+      '@insidor/gate-kit':
+        specifier: workspace:*
+        version: link:../../kit/gate
+      '@insidor/platform-instagram':
+        specifier: workspace:*
+        version: link:../instagram
       '@insidor/platform-reddit':
         specifier: workspace:*
         version: link:../reddit
@@ -173,6 +203,9 @@ importers:
       '@insidor/contracts':
         specifier: workspace:*
         version: link:../../../contracts
+      '@insidor/gate-kit':
+        specifier: workspace:*
+        version: link:../../kit/gate
       '@insidor/meter':
         specifier: workspace:*
         version: link:../../meter/spend

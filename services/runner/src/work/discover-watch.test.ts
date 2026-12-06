@@ -159,14 +159,21 @@ test('★ several watch words an ask: each ask takes the next ones, the list com
   assert.deepEqual(watchTermsFor([], 4, every, NOW), []);
 });
 
-test('★ the shipped watch words: every ask is one meme word and one pet word, whatever the slot', () => {
+test('★ the shipped watch words: each comes round once in every turn of the list, never twice in one ask', () => {
+  /* On the social API gateway (2026-12-06) each word is its own call, so which two share an ask no
+     longer matters (it did on the scraper, where an ask was one run): what matters is that every word
+     is asked as often as every other. */
   const F = DEFAULT_POLICY.feed;
   const every = F.watchAskEveryMs ?? 900_000;
-  const pets = new Set(['cute', 'dog', 'pet', 'cat', 'puppy', 'kitten']);
-  for (let k = 0; k < F.hashtags.length; k++) {
+  const turn = F.hashtags.length / F.watchWordsPerAsk;
+  assert.ok(Number.isInteger(turn), 'the list is a whole number of asks, so no word waits longer than another');
+  const asked: string[] = [];
+  for (let k = 0; k < turn; k++) {
     const ask = watchTermsFor(F.hashtags, F.watchWordsPerAsk, every, (k * every) as Millis);
-    assert.equal(ask.filter((w) => pets.has(w)).length, 1, `ask ${ask.join(' + ')}`);
+    assert.equal(new Set(ask).size, ask.length, `ask ${ask.join(' + ')}`);
+    asked.push(...ask);
   }
+  assert.deepEqual([...asked].sort(), [...F.hashtags].sort());
 });
 
 /* ── the pass ─────────────────────────────────────────────────────────────── */

@@ -51,6 +51,15 @@
   display: block;
 }
 
+/* "Watch on TikTok" on a full-screen still (PostMedia.tsx `TikTokFull`): the same pill as the
+   sheet's, centred and clear of the phone's home bar. */
+.viewerOut {
+  left: 50%;
+  right: auto;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 28px);
+  transform: translateX(-50%);
+}
+
 .viewerClose {
   position: absolute;
   top: calc(var(--safe-top) + 12px);

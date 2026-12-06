@@ -20,7 +20,7 @@ import { authorKey, itemId, sourceId } from '@insidor/contracts/ids.ts';
 import type { Budget, CostEstimate, Meter, Metered } from '@insidor/contracts/ports/meter.ts';
 import type { Capabilities, Discovered, DiscoveryQuery, PlatformAdapter, PlannedCall } from '@insidor/contracts/ports/platform.ts';
 import { DEFAULT_POLICY, type SearchPagingPolicy } from '@insidor/contracts/policy.ts';
-import { pacedDailyUsd } from '@insidor/core';
+import { pacedDailyUsd, pacedPagesCeilingUsd } from '@insidor/core';
 import type { PlatformRegistry } from '@insidor/platform-registry';
 
 import type { Logger } from '../log.ts';
@@ -57,6 +57,13 @@ const searchOn = (name: string, over: Partial<SearchPagingPolicy> = {}): Policy 
   assert.ok(listed !== undefined, `${name} is listed`);
   return withFeed({ middle: { ...DEFAULT_POLICY.feed.middle, on: false }, paging: { ...DEFAULT_POLICY.feed.paging, searches: { ...OLD_SEARCHES, [name]: { ...listed, full: true, ...over } } } });
 };
+
+/* The policy with `feed.paging.paceAheadMs` unset: an ask's later pages held to the whole day, as from v185. */
+function withoutAhead(p: Policy): Policy {
+  const paging: { -readonly [K in keyof Policy['feed']['paging']]: Policy['feed']['paging'][K] } = { ...p.feed.paging };
+  delete paging.paceAheadMs;
+  return { ...p, feed: { ...p.feed, paging } };
+}
 
 function item(i: number): Item {
   return {
@@ -270,7 +277,9 @@ test('★ a paced search that starts inside its pace reads its window to the end
   /* Room under the pace for the first page and a little: twelve pages of five posts follow. */
   const spent = { [`search:${name}`]: paceNow - 1.5 * pageUsd };
   const pages = Array.from({ length: 12 }, () => 5);
-  const on = searchOn(name, { maxPages: 100, paced: true });
+  /* The v185 rule alone: no `paceAheadMs`, so pages after the first are held to the whole day. */
+  const paced = searchOn(name, { maxPages: 100, paced: true });
+  const on = withoutAhead(paced);
   const seen: DiscoveryQuery[] = [];
   await pass(source(seen, pages), on, { ledger: memoryLaneLedger(spent) }).result;
   assert.equal(lateAsks(seen).length, 12, 'every page of the window, past the pace');
@@ -285,6 +294,39 @@ test('★ a paced search that starts inside its pace reads its window to the end
   const seen3: DiscoveryQuery[] = [];
   await pass(source(seen3, pages), on, { ledger: memoryLaneLedger({ [`search:${name}`]: paceNow }) }).result;
   assert.equal(lateAsks(seen3).length, 0);
+});
+
+test('★ a paced search runs at most `paceAheadMs` past its pace (policy.v294), then stops as a money cut', async () => {
+  const late = DEFAULT_POLICY.feed.fresh.late.bands[0]!;
+  const name = `late_${late.ageMin}`;
+  const dailyUsd = DEFAULT_POLICY.feed.paging.searches[name]!.dailyUsd;
+  const pageUsd = DEFAULT_POLICY.feed.pageLimit * USD_PER_POST;
+  const paceNow = pacedDailyUsd(dailyUsd, NOW, DEFAULT_POLICY);
+  const pages = Array.from({ length: 40 }, () => 5);
+  const spent = { [`search:${name}`]: paceNow - 1.5 * pageUsd };
+  /* Room for six of these five-post pages past the pace: what `paceAheadMs` of this search's day is worth. */
+  const aheadMs = Math.ceil(((6 * 5 * USD_PER_POST) / dailyUsd) * 86_400_000);
+  const paced = searchOn(name, { maxPages: 100, paced: true });
+  const on: Policy = { ...paced, feed: { ...paced.feed, paging: { ...paced.feed.paging, paceAheadMs: aheadMs } } };
+  assert.equal(pacedPagesCeilingUsd(dailyUsd, NOW, on) > paceNow, true);
+  const seen: DiscoveryQuery[] = [];
+  const r = await pass(source(seen, pages), on, { ledger: memoryLaneLedger(spent) }).result;
+  const asked = lateAsks(seen).length;
+  /* Before each page: what was billed (five posts a page) plus the next page's quote (a full page) must fit
+     the pace, the 1.5 pages of room left under it, and the six pages ahead. */
+  assert.ok(asked >= 6 && asked <= 10, `stopped about six pages past its pace, after ${asked} of 40`);
+  assert.ok(r.outcomes.some((o) => o.kind === 'answered'), 'what it read is stored');
+
+  /* As shipped: ten minutes ahead, on every paced search. */
+  assert.equal(DEFAULT_POLICY.feed.paging.paceAheadMs, 600_000);
+});
+
+test('the pages ceiling never passes the whole day, and late in the UTC day it does not wrap to tomorrow', () => {
+  const at = (h: number): number => Math.floor(NOW / 86_400_000) * 86_400_000 + h * 3_600_000;
+  assert.equal(pacedPagesCeilingUsd(2.2, at(23.9), DEFAULT_POLICY), 2.2);
+  assert.ok(pacedPagesCeilingUsd(2.2, at(12), DEFAULT_POLICY) > pacedDailyUsd(2.2, at(12), DEFAULT_POLICY));
+  const none = withoutAhead(DEFAULT_POLICY);
+  assert.equal(pacedPagesCeilingUsd(2.2, at(12), none), 2.2, 'unset: the whole day, as from v185');
 });
 
 test('★ a search switched on keeps its deadline and maxPages', async () => {

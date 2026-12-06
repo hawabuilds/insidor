@@ -532,3 +532,7 @@ export { toItem, toCounters, formatIds } from './to-item.ts';
    sheet's origin column. */
 export { expandShortLink, isShortLink } from './short-link.ts';
 export { parseLink, postTimeFromId } from './post-time.ts';
+/* The same source read through the social API gateway (gate.ts): the registry builds it instead of
+   the path above whenever the gateway key is set. */
+export { fromGate, GATE_CAPABILITIES, tiktokGatePlatform } from './gate.ts';
+export type { TikTokGateDeps } from './gate.ts';

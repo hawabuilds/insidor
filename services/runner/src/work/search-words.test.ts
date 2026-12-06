@@ -17,7 +17,7 @@ import { inMemoryMeter } from '@insidor/meter';
 
 import type { Logger } from '../log.ts';
 import { memoryLaneLedger, type LaneLedger } from './lane-ledger.ts';
-import { learnedTagWords, learnWords, searchWordClock, searchWordsPass, wordsForSlot } from './search-words.ts';
+import { keptTrendWords, learnedTagWords, learnWords, searchWordClock, searchWordsPass, wordsForSlot } from './search-words.ts';
 
 const NOW = 1_800_000_000_000 as Millis;
 const quiet: Logger = { info: () => {}, warn: () => {}, error: () => {}, child: () => quiet } as unknown as Logger;
@@ -215,11 +215,11 @@ test("★ the learned tags: newest-first words walked a slot at a time, the owne
   const lanes: unknown[] = [];
   const ledger = memoryLaneLedger();
   const clock = searchWordClock();
-  const deps = tagDeps(tagSource(asks, 10), tagsOnly, ledger, lanes, ['meme', 'Animals', '#cat', 'fyp', 'memecut', 'blowthisup']);
+  const deps = tagDeps(tagSource(asks, 10), tagsOnly, ledger, lanes, ['meme', 'Capybara', '#raccoon', 'fyp', 'memecut', 'blowthisup']);
   await searchWordsPass(deps, clock);
   await searchWordsPass(deps, clock);
   assert.equal(asks.length, 1, 'once a slot');
-  assert.deepEqual(asks[0], wordsForSlot(['animals', 'cat', 'memecut', 'blowthisup'], LT.wordsPerAsk, Math.floor(NOW / LT.askEveryMs)));
+  assert.deepEqual(asks[0], wordsForSlot(['capybara', 'raccoon', 'memecut', 'blowthisup'], LT.wordsPerAsk, Math.floor(NOW / LT.askEveryMs)));
   assert.ok(!asks[0]!.includes('meme') && !asks[0]!.includes('fyp'));
   assert.deepEqual(lanes, ['learned_tag']);
   const spent = (await ledger.spent('learned_tag', NOW)) ?? 0;
@@ -248,4 +248,50 @@ test('no learned tags yet, the lane switched off, or no lane deps: nothing asked
 test("at most topTags words, in the re-tune's order", () => {
   const many = Array.from({ length: 15 }, (_v, i) => `tag${String.fromCharCode(97 + i)}`);
   assert.deepEqual(learnedTagWords(many, tagsOnly), many.slice(0, LT.topTags));
+});
+
+test('★ the rising words worth a search: only those carrying a kept mark, every word when none is set', () => {
+  const words = [{ value: 'Woolady TikTok Meme' }, { value: 'singlet shirt' }, { value: 'Capybara Spa Day' }, { value: 'Chelsea vs Liverpool' }];
+  assert.deepEqual(keptTrendWords(words, DEFAULT_POLICY.finders.trends.keepIf).map((w) => w.value), ['Woolady TikTok Meme', 'Capybara Spa Day']);
+  assert.equal(keptTrendWords(words, []).length, 4);
+});
+
+test('★ the rising narratives\' names: a slot\'s next two, asked on the short-video source, their videos on the trend lane', async () => {
+  const asked: (readonly string[])[] = [];
+  const lanes: unknown[] = [];
+  const source = {
+    id: 'tiktok',
+    capabilities: { discovery: ['keyword', 'hashtag', 'account'] },
+    estimate: () => ({ vendor: 'v', usd: 0.004 }),
+    discover: async (q: { terms?: readonly string[]; term: string }) => {
+      asked.push(q.terms ?? [q.term]);
+      return { value: { items: [], authors: [] }, spend: { usd: 0.002 } };
+    },
+  } as unknown as PlatformAdapter;
+  const off = DEFAULT_POLICY.finders;
+  const policy: Policy = {
+    ...DEFAULT_POLICY,
+    finders: { ...off, trends: { ...off.trends, on: false, asksOn: false }, learned: { ...off.learned, on: false }, creators: { ...off.creators, on: false }, sounds: { ...off.sounds, on: false }, young: { ...off.young, on: false }, learnedTags: { ...off.learnedTags, on: false } },
+  };
+  const NOW_ = Date.parse('2026-12-06T04:00:00Z');
+  const deps = {
+    finders: { searchWords: async () => [], replaceSearchWords: async () => {}, searchWordsAt: async () => null, coinedPosts: async () => [], youngPosts: async () => [], postsTurning: async () => [] },
+    sources: () => [source],
+    store: async (_i: unknown, _a: unknown, lane: unknown) => {
+      lanes.push(lane);
+      return 0;
+    },
+    meter: inMemoryMeter({ dailyCapUsd: 10, softStop: 1, now: () => NOW_ }),
+    mode: 'live' as const,
+    policy,
+    log: { info: () => {}, warn: () => {}, error: () => {}, child: () => deps.log } as unknown as Logger,
+    now: () => NOW_ as Millis,
+    narrativeSubjects: async () => ['Woolady', 'Glorp the Alien', 'woolady', ' '],
+  };
+  const clock = searchWordClock();
+  await searchWordsPass(deps as never, clock);
+  await searchWordsPass(deps as never, clock);
+  assert.equal(asked.length, 1, 'once a slot');
+  assert.deepEqual([...asked[0]!].sort(), ['glorp the alien', 'woolady']);
+  assert.deepEqual(lanes, ['trend']);
 });

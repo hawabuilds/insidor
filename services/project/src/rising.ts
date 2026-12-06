@@ -171,7 +171,7 @@ import { loadOlderTrading, olderTradingLine } from './older-trading.ts';
 import { loadCharacterCoins, olderVerdictOf } from './older-on-card.ts';
 import { permalinkFor } from './permalinks.ts';
 import { forYouTime, loadShares, projectShare, type WireSharedBy } from './resurfaced.ts';
-import { accountKey, loadTopicLinks, mentionLinks, topicsOf, withVariety, type ShareRule } from './variety.ts';
+import { accountKey, loadTopicLinks, mentionLinks, shortVideoGroup, topicsOf, withVariety, type ShareRule } from './variety.ts';
 import { projectReach, projectSpark } from './project.ts';
 import type { ReachReading } from './project.ts';
 import { assertNoInternalVocabulary, instant, WireLeakError } from './wire.ts';
@@ -437,6 +437,8 @@ export async function loadCandidates(
   uncredited: readonly string[] = [],
   /** The memeable score a judge-"no" post needs (Policy.judge.coinModel.threshold, set by a step of 0201); null: the fit's would-add. */
   netBar: number | null = null,
+  /** ★ The short-video source's own window start (`rising.shortVideoMaxAgeMs`); null: `sinceMs`, as for every source. */
+  shortSinceMs: Millis | null = null,
 ): Promise<readonly RisingRow[]> {
   /* ★ The safety net's one bit, joined only while it is on: before 0096 is applied the table does not
      exist, and with the net off nothing here may depend on it. Only the live target's would-add
@@ -466,7 +468,30 @@ export async function loadCandidates(
             (exists (select 1 from internal.coin_first_post cp where cp.item_id = i.item_id and cp.role = 'pointer')
              and not exists (select 1 from internal.coin_first_post co where co.item_id = i.item_id and co.role = 'original')) as pointer_only,
             i.counters -> 'reach' ->> 'value' as stored_reach
-       from (select fb.item_id, true as credited from internal.item_found_by fb
+       from (/* ★ THE FOUND POSTS OF THE WINDOW, NOT EVERY FOUND POST (2026-12-06). This read every row of
+                item_found_by (~422,000) and looked each up in public.item (1.3 GB) before the window below
+                kept a day of them: minutes of disk a full frame on a database at its read ceiling. The
+                window is found first on item's own time indexes, with the named posts ($2); the filter
+                below is unchanged, so no row that passed before is lost — a post outside both was
+                always dropped by it. What breaks if changed carelessly: the window here must be the
+                filter's window (coalesce of posted_at and first_seen_at, observed posts) or wider.
+                ★ A FRAME OVER NAMED POSTS ($3) STARTS FROM THEM (2026-12-06): the filter below keeps only
+                them anyway, and the window and member checks below still apply to each, so the rows are
+                the same; the day's window is never read. 33 of a golden case's seconds before. */
+             select fb.item_id, true as credited
+               from (select w.item_id from public.item w where $3::text[] is null and w.origin = 'observed' and w.posted_at >= $1
+                     union
+                     select w.item_id from public.item w where $3::text[] is null and w.posted_at is null and w.first_seen_at >= $1 and w.origin = 'observed'
+                     union
+                     select unnest($2::text[]) where $3::text[] is null
+                     union
+                     /* ★ The short-video source's older day (rising.shortVideoMaxAgeMs): only the slice before
+                        the window above, so no post is read twice. */
+                     select w.item_id from public.item w where $3::text[] is null and $6::timestamptz is not null and w.origin = 'observed'
+                        and w.posted_at >= $6 and w.posted_at < $1 and w.source = '${SHORT_VIDEO_SOURCE}'
+                     union
+                     select unnest($3::text[])) win
+               join internal.item_found_by fb on fb.item_id = win.item_id
              union all
              select u.item_id, false from unnest($4::text[]) as u(item_id)
               where not exists (select 1 from internal.item_found_by g where g.item_id = u.item_id)
@@ -533,10 +558,11 @@ export async function loadCandidates(
                limit 1
             ) s on true
       where i.origin = 'observed'
-        and (coalesce(i.posted_at, i.first_seen_at) >= $1 or i.item_id = any($2::text[]))
+        and (coalesce(i.posted_at, i.first_seen_at) >= $1 or i.item_id = any($2::text[])
+             or ($6::timestamptz is not null and i.source = '${SHORT_VIDEO_SOURCE}' and i.posted_at >= $6))
         and (j.coinable is not null or oc.verdict = 'meme')
         and ($3::text[] is null or f.item_id = any($3::text[]))`,
-    [new Date(sinceMs).toISOString(), [...members], only === null ? null : [...only], [...uncredited], DEFAULT_POLICY.group.image.space],
+    [new Date(sinceMs).toISOString(), [...members], only === null ? null : [...only], [...uncredited], DEFAULT_POLICY.group.image.space, shortSinceMs === null ? null : new Date(shortSinceMs).toISOString()],
   );
   /* ★ A post marked adult (0181) is no candidate on any route, the running coin's included (adult-posts.ts). */
   const adult = await adultAmong(db, bare.map((r) => r.item_id));
@@ -1001,6 +1027,19 @@ export function postStanding(row: RisingRow, policy = DEFAULT_POLICY, signal: Cr
  * page boundary. The card's age is `postedAt`, the same posted time; with none it shows a dash
  * and takes its place by when we first saw it.
  */
+/**
+ * ★ WHEN A POST STANDS IN FOR YOU'S NEWEST-FIRST ORDER, before a share moves it (resurfaced.ts
+ * `forYouTime`): when it was posted (when first seen, if its time is unknown) — and a short video,
+ * with `rising.shortVideoPlaceAtFound`, when we first saw it, which is later for a video found after
+ * it was posted. Only the place: the gates count from the post. One function for the full frame, its
+ * merge with the list as committed and the quick frame, so a frame never moves a card the other put.
+ */
+export function forYouPlaceMs(row: { readonly source: string; readonly posted_at: Date | string | null; readonly first_seen_at: Date | string }, policy: typeof DEFAULT_POLICY): number {
+  const found = toMs(row.first_seen_at) ?? 0;
+  const own = toMs(row.posted_at) ?? found;
+  return policy.rising.shortVideoPlaceAtFound && row.source === SHORT_VIDEO_SOURCE ? Math.max(own, found) : own;
+}
+
 export function forYouOrder(a: { readonly at: number; readonly id: string }, b: { readonly at: number; readonly id: string }): number {
   return b.at - a.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
@@ -1102,7 +1141,7 @@ export function forYouBarPolicy<P extends typeof DEFAULT_POLICY>(policy: P): P {
  * to the very bar the full frame would hold it to.
  */
 export function clearsForYouBar(readings: readonly ReachReading[], postedAtMs: number | null, source: string, policy = DEFAULT_POLICY): boolean {
-  const scale = source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoReachScale : 1;
+  const scale = source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoFypScale : 1;
   return clearsReachBar('fyp', barReadings(readings, policy), postedAtMs, forYouBarPolicy(policy), scale);
 }
 
@@ -1123,6 +1162,9 @@ export async function buildRising(
   only: readonly string[] | null = null,
 ): Promise<RisingFrame> {
   const sinceMs = (nowMs - policy.rising.windowMs) as Millis;
+  /* ★ A SHORT VIDEO'S WINDOW (`rising.shortVideoMaxAgeMs`): its posts are loaded and weighed from this far back. */
+  const shortSinceMs = (nowMs - Math.max(policy.rising.windowMs, policy.rising.shortVideoMaxAgeMs)) as Millis;
+  const sinceOf = (row: RisingRow): number => (row.source === SHORT_VIDEO_SOURCE ? shortSinceMs : sinceMs);
   const whyNot = new Map<string, FeedRejectionReason>();
   const heldBy = new Map<string, HeldKind>();
   /* ★ THE COIN-FIRST ROUTE's posts (coin-first.ts): loaded whatever their age, as a member is. */
@@ -1136,7 +1178,7 @@ export async function buildRising(
   const running = await loadRunningPicks(db, nowMs, policy, only, promoted.byPromo);
   /* ★ THE POSTS A HUGE ACCOUNT JUST SHARED (resurfaced.ts): loaded whatever their own age; For You counts them from the share. */
   const shares = await loadShares(db, nowMs, policy, only);
-  const loaded = await loadCandidates(db, sinceMs, [...(membership?.refresh ?? []), ...coinFirst.records.keys(), ...late.keys(), ...running.keys(), ...shares.keys()], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null, [...new Set([...late.keys(), ...running.keys(), ...shares.keys()])], policy.judge.coinModel.threshold);
+  const loaded = await loadCandidates(db, sinceMs, [...(membership?.refresh ?? []), ...coinFirst.records.keys(), ...late.keys(), ...running.keys(), ...shares.keys()], only, policy.judge.coinModel.on ? policy.judge.coinModel.liveTarget : null, [...new Set([...late.keys(), ...running.keys(), ...shares.keys()])], policy.judge.coinModel.threshold, shortSinceMs);
   const crypto = await loadCryptoReads(db, loaded.map((row) => row.item_id));
   /* ★ THE VIRAL EXCEPTION's answers (0138), only while it is on. */
   const viralAnswers = policy.judge.viral.on ? await loadViral(db, loaded.map((row) => row.item_id)) : new Map<string, ViralAnswer>();
@@ -1144,6 +1186,8 @@ export async function buildRising(
   const ownAtOf = (row: RisingRow): number => toMs(row.posted_at) ?? toMs(row.first_seen_at) ?? 0;
   /* For You's time for a post: its own, or its newest huge-account share's when later (resurfaced.ts). */
   const atOf = (row: RisingRow): number => forYouTime(ownAtOf(row), shares.get(row.item_id));
+  /* Where the card stands in For You's order (`forYouPlaceMs`); `atOf` stays what the windows count from. */
+  const placeOf = (row: RisingRow): number => forYouTime(forYouPlaceMs(row, policy), shares.get(row.item_id));
   /* On For You by a share alone (its own time outside the window): For You's, never Popular's. */
   const sharedOnly = new Set(candidates.filter((row) => shares.has(row.item_id) && ownAtOf(row) < sinceMs).map((row) => row.item_id));
   /* Whether each loaded post passes now; a member that no longer does is still projected for its
@@ -1159,7 +1203,7 @@ export async function buildRising(
   const rows = candidates.filter((row) => {
     const signal = cryptoSignalFor(row, crypto.get(row.item_id), policy);
     const own = postRoute(row, policyForAnswer(row.judge_id, answers), signal);
-    const inWindow = atOf(row) >= sinceMs || coinFirst.records.has(row.item_id) || late.has(row.item_id) || running.has(row.item_id);
+    const inWindow = atOf(row) >= sinceOf(row) || coinFirst.records.has(row.item_id) || late.has(row.item_id) || running.has(row.item_id);
     const near = own.route === null && late.has(row.item_id) ? postRoute(row, lateAnswerPolicy(policyForAnswer(row.judge_id, answers), policy), signal) : null;
     const nearYes = near !== null && near.route !== null && near.route !== 'net' && near.route !== 'viral';
     if (nearYes && inWindow) nearOnly.add(row.item_id);
@@ -1332,6 +1376,8 @@ export async function buildRising(
     const lookup = lookups.get(row.item_id) ?? null;
     /* A short video's views run an order of magnitude above a text post's: its own bars (Policy.rising.shortVideoReachScale). */
     const scale = row.source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoReachScale : 1;
+    /* ★ For You's own short-video bar (`rising.shortVideoFypScale`, 200k): the bar only; ranking and Popular keep `scale`. */
+    const fypScale = row.source === SHORT_VIDEO_SOURCE ? policy.rising.shortVideoFypScale : 1;
     const score = fit === null ? null : postRankScore(postSignals({
       coinable: row.coinable, confidence: row.confidence === null ? null : Number(row.confidence), lookedAt: row.looked_at, proposedName: row.proposed_name,
       kindLabel: row.kind_label ?? null, pictureSimilarity: row.picture_similarity === null ? null : Number(row.picture_similarity),
@@ -1359,7 +1405,7 @@ export async function buildRising(
        decide as before. */
     /* A post a key account shared (the Dandy route below) is loaded by id with no lane too: the share stands in for its views. */
     const storedReach = row.stored_reach === null || row.stored_reach === undefined ? null : Number(row.stored_reach);
-    const seen = clearsReachBar('fyp', barViews, postedAt, fypBar, scale) || (storedReach !== null && Number.isFinite(storedReach) && storedReach >= policy.rising.fypMinReach * scale);
+    const seen = clearsReachBar('fyp', barViews, postedAt, fypBar, fypScale) || (storedReach !== null && Number.isFinite(storedReach) && storedReach >= policy.rising.fypMinReach * fypScale);
     /* ★ A POINTER NEVER JOINS (the owner, 2026-10-28: "if post quotes or mentions the link the viral narrative
        was from push that link to fyp not the promotion post"). A post the coin-first walk recorded only as a
        pointer is the launcher's promotion; the original it points at is the route's, and no route — views,
@@ -1374,7 +1420,7 @@ export async function buildRising(
       ownYes: passing.has(row.item_id) && !netOnly.has(row.item_id) && !viralOnly.has(row.item_id) && !nearOnly.has(row.item_id),
     }, policy);
     const coinListHeld = row.pointer_only === true || (!shares.has(row.item_id) && !byKeyAuthor && coinListHolds(row, seen, policy));
-    const byViews = !coinListHeld && !underBar && (clearsReachBar('fyp', barViews, postedAt, fypBar, scale) || coinVouchesFor(vouch.get(row.item_id), policy));
+    const byViews = !coinListHeld && !underBar && (clearsReachBar('fyp', barViews, postedAt, fypBar, fypScale) || coinVouchesFor(vouch.get(row.item_id), policy));
     /* ★ THE LATE ROUTE: the judge's own yes, the views bar, and no coin picked on the card (the owner naming one never blocks it). */
     const byLate = lateLets({
       itemId: row.item_id,
@@ -1413,7 +1459,7 @@ export async function buildRising(
         tickersInReplies: crypto.get(row.item_id)?.othersTickers ?? null,
       }, checks.get(row.item_id) ?? null, (row.reproduction_of === null || row.reproduction_of === undefined ? undefined : quoted.get(row.reproduction_of)) ?? null), lookup)))),
       sameName: postCoins(row.story_id === null ? undefined : coinsByStory.get(row.story_id), lookup, checks.get(row.item_id) ?? null).sameName,
-      at: atOf(row),
+      at: placeOf(row),
       fyp: !coinListHeld && (byViews || byCoin || byRunning || byKeyShare || byKeyAuthor),
       byViews,
       /* Six hours, unless still climbing fast (fyp-freshness.ts), with `rising.fypMaxAgeOn`. For
@@ -1423,7 +1469,8 @@ export async function buildRising(
          on it (feed-members.ts) stays while it is inside the window and passes. */
       member,
       unread: barViews.every((v) => v.reach === null),
-      popular: clearsReachBar('popular', barViews, postedAt, policy, scale),
+      /* Popular keeps its day: a short video loaded from further back for For You (`shortVideoMaxAgeMs`) is For You's alone. */
+      popular: atOf(row) >= sinceMs && clearsReachBar('popular', barViews, postedAt, policy, scale),
     };
   };
   /* One post whose own words carry a word the wire refuses (a post about a vendor, say) is left out
@@ -1516,6 +1563,15 @@ export async function varied<P extends { readonly at: number; readonly post: Wir
       return row === undefined ? [] : [[id, accountKey(row.source, row.source_author_id)] as const];
     }));
     rules.push({ groupOf: accounts, perWindow: policy.rising.authorShare.perWindow, window: policy.rising.authorShare.window });
+  }
+  if (policy.rising.shortVideoShare.on) {
+    /* A post whose row was not loaded has no known source and is left out of the group. */
+    const shorts = shortVideoGroup(list.flatMap((p) => {
+      const row = byId.get(p.post.id);
+      return row === undefined ? [] : [{ id: p.post.id, source: row.source, coinKind: p.post.coins.kind }];
+    }));
+    /* No uncoined short video on the list: no rule, so the list is exactly what it was before this one. */
+    if (shorts.size > 0) rules.push({ groupOf: shorts, perWindow: policy.rising.shortVideoShare.perWindow, window: policy.rising.shortVideoShare.window });
   }
   if (rules.length === 0) return [...list];
   const cards = list.map((p) => ({ id: p.post.id, views: p.post.reach.v, at: p.at, p }));
@@ -1704,7 +1760,7 @@ export async function withNewerCards(db: Db, frame: RisingFrame, began: QuickCur
   const ids = [...new Set([...frame.fyp.map((p) => p.id), ...committed.map((p) => p.id)])];
   /* Uncredited too: a late post (late-no-coin.ts) has no lane's credit and must still be found here. */
   const rows = await loadCandidates(db, sinceMs, ids, ids, null, ids);
-  const rowAt = new Map(rows.map((r) => [r.item_id, new Date(r.posted_at ?? r.first_seen_at).getTime()] as const));
+  const rowAt = new Map(rows.map((r) => [r.item_id, forYouPlaceMs(r, policy)] as const));
   const at = (p: WireRisingPost): number => rowAt.get(p.id) ?? p.postedAt.at ?? 0;
   const cards = mergeForYou(frame.fyp, changed, committed, at).map((post) => ({ at: at(post), post }));
   const fyp = (await varied(db, cards, rows, policy)).slice(0, policy.rising.maxRows).map((c) => c.post);

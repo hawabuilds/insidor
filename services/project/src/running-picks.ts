@@ -95,6 +95,13 @@ export async function loadRunningPicks(
 ): Promise<ReadonlyMap<string, RunningPickRow>> {
   if (!runningOn(policy)) return new Map();
   let rows: { item_id: string; address: string; judged_yes: boolean; cap: unknown; vol: unknown; trades: unknown; at: string | Date | null; reach: unknown; posted: string | Date | null }[];
+  /* ★ A FRAME OVER A FEW POSTS READS ONLY THEIR COINS' PICKS. A coin goes to the most seen of the posts
+     it is picked for, so every post picked for one of these posts' coins is still read and still
+     competes; a pick on another coin can never change which post one of these coins goes to, and is
+     not read. The asked posts include each promotion whose pick moves to one of them. Before this, a
+     one-post read (the quick frame, tools/golden.ts) read every recent pick and each one's views:
+     270 of a golden case's 340 seconds (2026-12-06). Null: every pick, as the full frame needs. */
+  const asked = only === null ? null : [...new Set([...only, ...[...promoted].filter(([, m]) => only.includes(m.original.itemId)).map(([promoId]) => promoId)])];
   try {
     rows = await db.query(
       `select p.item_id, p.address,
@@ -106,8 +113,10 @@ export async function loadRunningPicks(
          join public.asset a on a.address = p.address
          left join lateral (select m.market_cap_usd, m.volume_1h_usd, m.buys_1h, m.sells_1h, m.taken_at from public.market_reading m
                              where m.asset_key = a.asset_key order by m.taken_at desc limit 1) r on true
-        where p.outcome = 'picked' and p.updated_at >= $1`,
-      [new Date(nowMs - policy.runnerLink.running.pickWithinMs).toISOString()],
+        where p.outcome = 'picked' and p.updated_at >= $1
+          and ($2::text[] is null or p.address in (select q.address from internal.post_coin_pick q
+                                                    where q.item_id = any($2::text[]) and q.outcome = 'picked' and q.updated_at >= $1))`,
+      [new Date(nowMs - policy.runnerLink.running.pickWithinMs).toISOString(), asked],
     );
   } catch {
     return new Map();

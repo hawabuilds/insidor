@@ -71,7 +71,7 @@ import type { Author, Item, Millis, Policy } from '@insidor/contracts';
 import type { Budget, Meter, CostEstimate } from '@insidor/contracts/ports/meter.ts';
 import { FEED_LANES } from '@insidor/contracts/ports/platform.ts';
 import type { DiscoveryMode, DiscoveryQuery, FeedLane, PlatformAdapter } from '@insidor/contracts/ports/platform.ts';
-import { bandFloor, bandWindow, effectiveFloor, pacedDailyUsd, paceBetweenPages, langBandWindow, langEveryMs, langPostsPerDay, langSplitOn, langTarget, laneJudgeUsd, laneMayAsk, searchDayAllowanceUsd, searchDayMayAsk, searchDayMayFinish, laneTargets, laneWindowMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLangs, startFloors, type LaneFloors } from '@insidor/core';
+import { bandFloor, bandWindow, effectiveFloor, pacedDailyUsd, pacedPagesCeilingUsd, paceBetweenPages, langBandWindow, langEveryMs, langPostsPerDay, langSplitOn, langTarget, laneJudgeUsd, laneMayAsk, searchDayAllowanceUsd, searchDayMayAsk, searchDayMayFinish, laneTargets, laneWindowMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLangs, startFloors, type LaneFloors } from '@insidor/core';
 import type { PlatformRegistry } from '@insidor/platform-registry';
 import { BudgetRefused, costNothing, isNotCharged } from '@insidor/vendor-kit';
 
@@ -792,8 +792,8 @@ interface PageRule {
   readonly full: boolean;
   readonly maxPages: number;
   readonly deadlineMs: number | null;
-  /* `dailyUsd` what may be spent by now (a paced search's share of its day so far); `hardUsd` its whole day. */
-  readonly ledger: { readonly lane: CappedLane; readonly dailyUsd: number; readonly hardUsd: number; readonly spentUsd: number } | null;
+  /* `dailyUsd` what may be spent by now (a paced search's share of its day so far); `hardUsd` its whole day; `paced` whether its pages after the first are held to its pace plus `feed.paging.paceAheadMs`. */
+  readonly ledger: { readonly lane: CappedLane; readonly dailyUsd: number; readonly hardUsd: number; readonly spentUsd: number; readonly paced: boolean } | null;
 }
 
 /** Why one language's search stopped, for the log: the source's end, or which of our limits. */
@@ -1239,7 +1239,7 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
         deps.log.info(listed.paced === true ? 'a paced search is ahead of its day; not asked this pass' : 'a search has spent its day; not asked', { source, search: key, spentUsd: spent, capUsd: capNow, dailyUsd: listed.dailyUsd });
         return;
       } else {
-        rule = { full: true, maxPages: listed.maxPages, deadlineMs: listed.passDeadlineMs, ledger: { lane: ledgerLane, dailyUsd: capNow, hardUsd: listed.dailyUsd, spentUsd: spent } };
+        rule = { full: true, maxPages: listed.maxPages, deadlineMs: listed.passDeadlineMs, ledger: { lane: ledgerLane, dailyUsd: capNow, hardUsd: listed.dailyUsd, spentUsd: spent, paced: listed.paced === true } };
       }
     }
 
@@ -1366,7 +1366,10 @@ export async function discoverPass(deps: DiscoverDeps): Promise<DiscoverPassResu
       const bill = (dayGated ? ((await dayBill(estimate.vendor)) ?? Number.NaN) : 0) + held;
       if (dayGated && !(pacedPages ? searchDayMayAsk(bill, estimate.usd, deps.now(), deps.policy) : searchDayMayFinish(bill, estimate.usd, deps.policy))) return 'day';
       if (middle && !laneMayAsk(laneSpent + laneUsd + held, estimate.usd, cap)) return 'cap';
-      if (rule.ledger !== null && rule.ledger.spentUsd + laneUsd + held + estimate.usd > (pacedPages ? rule.ledger.dailyUsd : rule.ledger.hardUsd)) return 'cap';
+      /* ★ AT MOST `feed.paging.paceAheadMs` PAST THE PACE (policy.v294): a paced search's ask stops there, its
+         unread older end owed (`carryUnread`), so its day is spent in slices and not one long read and a long wait. */
+      const ceiling = rule.ledger === null ? 0 : pacedPages ? rule.ledger.dailyUsd : rule.ledger.paced ? pacedPagesCeilingUsd(rule.ledger.hardUsd, deps.now(), deps.policy) : rule.ledger.hardUsd;
+      if (rule.ledger !== null && rule.ledger.spentUsd + laneUsd + held + estimate.usd > ceiling) return 'cap';
       if (deps.signal.aborted) return 'aborted';
       /* ★ THE DEADLINE (`feed.middle.passDeadlineMs`, a search's `passDeadlineMs`): a slow or
          refusing supplier costs the ask its deeper pages this pass, never minutes. The next pass

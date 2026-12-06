@@ -11,6 +11,7 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 
 import { acceptKey, CARD_SHARP_H, CARD_SHARP_W, createBadgeVideo, FULL_H, FULL_W, pack, palette, ROWS_A_MESSAGE, SHARP_H, SHARP_W, VIDEO_H, VIDEO_W } from './badge-video.ts';
+import { CARD_VIDEO_OWN_SQL } from './card-video.ts';
 import type { Db } from './queries.ts';
 
 const media = (url: string) => [{ kind: 'video', uri: 'https://pbs.twimg.com/p.jpg', playUri: url, durationMs: 5000 }];
@@ -97,6 +98,21 @@ test('size=sharp sends each frame as rows of palette letters, every message unde
   assert.equal(strips.length, 2 * Math.ceil(SHARP_H / ROWS_A_MESSAGE));
   assert.equal(strips.slice(0, Math.ceil(SHARP_H / ROWS_A_MESSAGE)).reduce((n, s) => n + s.rows.length, 0), SHARP_H);
   assert.ok(strips.every((s) => s.rows.every((r) => r.length === SHARP_W && [...r].every((c) => c in head.chars))));
+});
+
+test('the badge reads the post\'s own media and never our copy of a video: a database without the copies\' table plays as before', async () => {
+  const asked: string[] = [];
+  const db: Db = { query: async (sql) => {
+    asked.push(sql);
+    if (sql.includes('post_video')) throw Object.assign(new Error('missing'), { code: '42P01' });
+    return [{ item_id: 'x:1', media: media('https://video.twimg.com/v.mp4') }];
+  } };
+  const dec = fakeDecoder(1);
+  const { server, port } = await serve(db, dec.decode);
+  const { frames } = await collect(port, 'post=x:1');
+  server.close();
+  assert.equal(frames.length, 1);
+  assert.deepEqual(asked, [CARD_VIDEO_OWN_SQL]);
 });
 
 test('no playable file, a foreign host and a bad id are each told why, and nothing is decoded', async () => {

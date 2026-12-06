@@ -75,7 +75,7 @@ import { anthropicNamer } from '@insidor/judge-anthropic/name-guess.ts';
 import { anthropicTranslator } from '@insidor/judge-anthropic/translate.ts';
 import type { NamePort } from '@insidor/contracts/ports/names.ts';
 import type { TranslatePort } from '@insidor/contracts/ports/translate.ts';
-import { followLink, KEY_ACCOUNTS, KEY_PEOPLE, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
+import { followLink, KEY_ACCOUNTS, KEY_PEOPLE, LINK_PARSERS, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SHORT_VIDEO_GATE, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
 import {
   DB_ROLE,
   PgAssetRepo,
@@ -167,7 +167,7 @@ import { scoreCoinModel, type CoinModelResult } from './work/coin-model.ts';
 import { readingsMemory, readingsPass, type ReadingsResult } from './work/readings.ts';
 import { linkedRereadMemory, linkedRereadPass, type LinkedRereadResult } from './work/linked-reread.ts';
 import { sortTop } from './work/sort-top.ts';
-import { narrativeNameClock, narrativeNamesPass, type NarrativeNamesResult } from './work/narrative-names.ts';
+import { narrativeNameClock, narrativeNamesPass, risingNames, type NarrativeNamesResult } from './work/narrative-names.ts';
 import { fightWordsPass } from './work/fight-words.ts';
 import { quoteClock, quoteSearchPass, type QuoteSearchResult } from './work/quote-search.ts';
 import { accountWatchPass, accountWatchState, type AccountWatchResult } from './work/account-watch.ts';
@@ -764,6 +764,10 @@ export async function withRuntime<T>(
         },
         /* Warn, never stop: only the day's total refuses a call (Policy.budget.vendorLinesStop). */
         vendorLinesWarnOnly: !policy.budget.vendorLinesStop,
+        /* ★ EXCEPT THE SHORT-VIDEO SOURCES' GATEWAY: the owner's hard $3 a day for TikTok and Instagram
+           together (Policy.budget.shortVideoUsdPerDay), which refuses, paced over the day. */
+        stopLinesUsd: { [SHORT_VIDEO_GATE.vendor]: policy.budget.shortVideoUsdPerDay },
+        stopLinesPaceAheadMs: policy.budget.shortVideoPaceAheadMs,
         softStop: policy.budget.softStopFraction,
         now: () => Date.now(),
         /* Reported, not acted on. A write that failed means the NEXT process will not
@@ -1962,6 +1966,8 @@ export async function withRuntime<T>(
                 handOff: coinLinkHandOffs,
                 sources: finderSources,
                 follow: (url) => followLink(url, globalThis.fetch),
+                /* A switched-off source's links are still recorded, never read (work/coin-links.ts header). */
+                linkOnly: LINK_PARSERS,
                 items: repos.items,
                 store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                 meter,
@@ -2003,6 +2009,8 @@ export async function withRuntime<T>(
                     repo: new PgCoinFirstRepo(db),
                     items: repos.items,
                     sources: finderSources,
+                    /* The coin links' switched-off sources: left out of the route while off (work/coin-first.ts header). */
+                    linkOnly: LINK_PARSERS.map((p) => p.source),
                     store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
                     score: (queue) =>
                       scorePosts({
@@ -2053,6 +2061,8 @@ export async function withRuntime<T>(
                   policy,
                   log: log.child({ step: 'search-words' }),
                   now: () => Date.now() as Millis,
+                  /* The narratives rising on the text source, by name (`finders.narrativeSubjects`). */
+                  narrativeSubjects: () => risingNames(new PgNarrativeRepo(db), policy, Date.now(), policy.finders.narrativeSubjects.maxNarratives),
                   /* The learned-tag lane (`finders.learnedTags`): the latest re-tune's tags, its own cap (0088). */
                   learnedTags: {
                     tags: () => new PgCoinedVideoRepo(db).latestTags(),
@@ -2194,7 +2204,7 @@ export async function withRuntime<T>(
                           { judge: characterJudge, pairs: new PgImagePairRepo(db), mode: cfg.spend.kind, policy, log: log.child({ step: 'same-character' }), now: () => Date.now() as Millis },
                           a,
                           b,
-                          { perDay: policy.narrative.archive.character.perDay, promptPrefix: 'same-character@' },
+                          { perDay: policy.narrative.archive.character.perDay, promptPrefix: 'same-character@', paceAheadMs: policy.narrative.archive.character.paceAheadMs },
                         ),
                       inherit: (joins: readonly CharacterJoined[], nowMs: number) =>
                         inheritCharacterCoins(
@@ -2208,7 +2218,7 @@ export async function withRuntime<T>(
                                 { judge: characterJudge, pairs: new PgImagePairRepo(db), mode: cfg.spend.kind, policy, log: log.child({ step: 'same-character' }), now: () => Date.now() as Millis },
                                 a,
                                 b,
-                                { perDay: policy.narrative.archive.character.perDay, promptPrefix: 'same-character@' },
+                                { perDay: policy.narrative.archive.character.perDay, promptPrefix: 'same-character@', paceAheadMs: policy.narrative.archive.character.paceAheadMs },
                               ),
                             watchMs: policy.oneCoin.watchMs,
                           },

@@ -63,6 +63,19 @@ export function pacedDailyUsd(dailyUsd: number, now: number, p: Policy): number 
   return dailyUsd * Math.min(1, (sinceStart + Math.max(0, p.feed.searchDay.aheadMs)) / MS_PER_DAY);
 }
 
+/**
+ * ★ WHERE A PACED SEARCH'S PAGES AFTER ITS FIRST STOP (`feed.paging.paceAheadMs`): what its pace allows
+ * `paceAheadMs` past `now`, never above its whole `dailyUsd`. Without `paceAheadMs`, the whole day,
+ * as from `paceBeforeAskOnly`. Counted from the same 00:00 UTC as `pacedDailyUsd`, so an ask late in
+ * the day reaches the whole day and does not wrap to tomorrow's small share.
+ */
+export function pacedPagesCeilingUsd(dailyUsd: number, now: number, p: Policy): number {
+  const ahead = p.feed.paging.paceAheadMs;
+  if (ahead === undefined || !Number.isFinite(ahead)) return dailyUsd;
+  const sinceStart = (((now % MS_PER_DAY) + MS_PER_DAY) % MS_PER_DAY);
+  return dailyUsd * Math.min(1, (sinceStart + Math.max(0, p.feed.searchDay.aheadMs) + Math.max(0, ahead)) / MS_PER_DAY);
+}
+
 /** What the day's X re-reads may have spent by `now`: `rereadDailyUsd` on the search day's pace and start. */
 export function rereadAllowanceUsd(now: number, p: Policy): number {
   const d = p.feed.searchDay;

@@ -85,3 +85,16 @@ test('★ a coin older than the original is never carried to it (the owner, 2026
   /* An unknown launch cannot be shown to have come after. */
   assert.equal(carriedBy([promoted({ original, address: 'X', age: 'young', revives: false, launchedAtMs: null })]).size, 0);
 });
+
+test('★ a frame over a few posts reads only their coins\' picks, and a promotion moving to one of them is asked too', async () => {
+  const asked: unknown[] = [];
+  const spy = (rows: readonly unknown[]): Db => ({ query: async (_sql: string, params: readonly unknown[]) => { asked.push(params[1]); return rows; } }) as unknown as Db;
+  const promos = new Map([[INFINITIDIGITS, promoted()]]);
+  const one = await loadRunningPicks(spy([pickRow(INFINITIDIGITS)]), NOW, undefined, [LIGHT_BABY], promos);
+  assert.deepEqual([...one.keys()], [LIGHT_BABY], 'the original still comes back in its promotion\'s place');
+  assert.deepEqual(asked[0], [LIGHT_BABY, INFINITIDIGITS], 'the promotion is asked with the original');
+  await loadRunningPicks(spy([]), NOW, undefined, ['x:other'], promos);
+  assert.deepEqual(asked[1], ['x:other'], 'a promotion moving to another post is not asked');
+  await loadRunningPicks(spy([]), NOW, undefined, null, promos);
+  assert.equal(asked[2], null, 'the full frame reads every pick, as before');
+});

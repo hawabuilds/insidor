@@ -221,13 +221,6 @@
   object-fit: contain;
 }
 
-/* TikTok's own player, filling the box once its play is tapped (TikTokPlayer.tsx). */
-.mediaFill {
-  position: absolute;
-  inset: 0;
-  background: #000;
-}
-
 .mediaPlay {
   border: 0;
   padding: 0;

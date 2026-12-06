@@ -44,7 +44,8 @@ test('★ unread views, or no post time for the growth paths, never pass', () =>
 });
 
 test('★ a short video takes its own growth paths: 150k inside two hours, or 1,500 a minute inside four', () => {
-  const S = P.rising.shortVideoReachScale;
+  /* The growth paths, held to the 500k total they were measured against (scale 12.5 until 2026-12-06). */
+  const S = 12.5;
   /* Measured 2026-10-13: the fastest newly found video, 130k at 72 minutes (1,812 a minute). */
   assert.equal(clearsReachBar('fyp', [at(72, 130_460)], POSTED, P, S), true, '1,812 a minute inside four hours');
   assert.equal(clearsReachBar('fyp', [at(76, 53_312)], POSTED, P, S), false, '700 a minute waits for the 500k bar');
@@ -93,7 +94,8 @@ test('speed bar on: everything that passes with it off still passes', () => {
 });
 
 test('★ the short-video speed bar: off, nothing changes; on (as it ships), 20k inside two hours or 250 a minute inside four pass', () => {
-  const S = P.rising.shortVideoReachScale;
+  /* The growth paths, held to the 500k total they were measured against (scale 12.5 until 2026-12-06). */
+  const S = 12.5;
   const ON = { ...P, rising: { ...P.rising, shortVideoSpeedBar: DEFAULT_POLICY.rising.shortVideoSpeedBar } };
   assert.equal(ON.rising.shortVideoSpeedBar.enabled, true, 'ships on since 2026-10-14, the owner\'s call');
   /* Measured 2026-10-13: the two young videos that went on past 150k, at their first reading. */
@@ -108,4 +110,12 @@ test('★ the short-video speed bar: off, nothing changes; on (as it ships), 20k
   assert.equal(clearsReachBar('fyp', [at(300, 480_000)], POSTED, ON, S), false, 'past four hours only the 500k total counts');
   /* Text posts never take it. */
   assert.equal(clearsReachBar('fyp', [at(55, 30_000)], POSTED, ON), clearsReachBar('fyp', [at(55, 30_000)], POSTED, P));
+});
+
+test('★ for You\'s short-video total as it ships: 200k views (the owner, 2026-12-06); Popular keeps about 3.1M', () => {
+  const F = P.rising.shortVideoFypScale;
+  assert.equal(clearsReachBar('fyp', [at(600, 199_000)], POSTED, P, F), false);
+  assert.equal(clearsReachBar('fyp', [at(600, 200_000)], POSTED, P, F), true, 'the frozen-dog video at 416k would pass');
+  assert.equal(clearsReachBar('popular', [at(600, 3_000_000)], POSTED, P, P.rising.shortVideoReachScale), false);
+  assert.equal(clearsReachBar('popular', [at(600, 3_125_000)], POSTED, P, P.rising.shortVideoReachScale), true);
 });

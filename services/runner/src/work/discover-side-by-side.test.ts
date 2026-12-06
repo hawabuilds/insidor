@@ -146,7 +146,8 @@ const deepIn = (deep: string, pages: number): Depth => (lang) => (lang === deep 
 test('★ side by side, an ask\'s languages go out together from the first page', async () => {
   const r = await pass(() => 1, { took: pause });
   assert.equal(r.asks.length, LANGS.length);
-  assert.deepEqual(r.asks.map((a) => a.beside), [0, 1, 2, 3, 4], 'all five in flight at once');
+  /* At most `SIDE_BY_SIDE` (three) in flight: the fourth and fifth wait for a page to come back. */
+  assert.deepEqual(r.asks.map((a) => a.beside), [0, 1, 2, 2, 2], 'three in flight at once, never more');
   const off = await pass(() => 1, { policy: band({ sideBySide: false }), took: pause });
   assert.equal(Math.max(...off.asks.map((a) => a.beside)), 0, 'off: one at a time, as before');
 });

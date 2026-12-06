@@ -21,8 +21,10 @@
  * (MediaStrip.tsx, the server's `gallery`). The rules and numbers are X's own
  * (shared/media-box.ts). The box has its shape before the picture loads, from the size the server
  * sends (`thumbSize`), so the cards under it do not jump. An X video or GIF plays in it, muted,
- * while it is on screen (FeedVideo.tsx, the server's `video`); a TikTok video shows its cover with
- * a play icon and plays in TikTok's own player in the box. The narrative tag sits on the media's
+ * while it is on screen (FeedVideo.tsx, the server's `video`); a TikTok video plays the same way,
+ * from our own copy of its file (the server sends it as `video` like any other), and one we hold no
+ * copy of is its cover with a play icon. A tap on any video opens it full screen; a TikTok with no
+ * copy opens in TikTok's player there (with a link to TikTok if that player cannot play it). The narrative tag sits on the media's
  * bottom left, or under it where the media is a row or too small to carry it; a card with no media
  * shows it under the words. A post with no picture, or one that will not load, has no media box.
  *
@@ -36,7 +38,8 @@
  *
  * ★ THE CARD IS READ IN THE FEED; A TAP ON IT OPENS NOTHING (the owner, 2026-11-10: "get rid of the
  * view pop up", for For You cards only). Its words open with Show more, its video plays in place and
- * a tap on a video turns its sound on, a TikTok video plays in TikTok's player inside the card. Buy
+ * a tap on a video opens it full screen with its sound, a TikTok's in TikTok's player (its sound
+ * from that player's own volume button). Buy
  * opens the buy ticket at once (`buy`, BuyOpen.tsx), never the post sheet; the coin's name opens its
  * chart. The post sheet is still where a PvP's Buy, View coins and See N coins go (a choice between
  * coins, with its warnings), and where shared links and alerts open. Create coin opens the create
@@ -117,7 +120,6 @@ import { loadedSize, noteLoadedSize } from '../loaded-sizes.ts';
 import { CoinLogo } from './CoinLogo.tsx';
 import { FeedVideo } from './FeedVideo.tsx';
 import { MediaStrip } from './MediaStrip.tsx';
-import { TikTokPlayer } from '../../features/post-sheet/TikTokPlayer.tsx';
 import { Viewer, type Full } from '../../features/post-sheet/PostMedia.tsx';
 import { tiktokVideoId } from '../../features/post-sheet/tiktok-player.ts';
 import { PlayIcon, ShareIcon } from './icons.tsx';
@@ -376,7 +378,8 @@ export function CardPictures({ post, tag = null, badge = null }: { post: MediaPo
  * (shared/loaded-sizes.ts keeps it for the visit, so a card drawn again opens at the right shape).
  */
 /** What a media box needs of a post: a For You card's post, or one post of a narrative's row (Story.rowPosts). */
-export type MediaPost = Pick<RisingPost, 'id' | 'sourceLabel' | 'thumbUrl' | 'thumbFile' | 'thumbIsVideo' | 'video' | 'thumbSize' | 'gallery'>;
+/** `permalink`: the post on its source, where a caller has it; a TikTok full screen links there when TikTok's player will not play it. */
+export type MediaPost = Pick<RisingPost, 'id' | 'sourceLabel' | 'thumbUrl' | 'thumbFile' | 'thumbIsVideo' | 'video' | 'thumbSize' | 'gallery'> & { readonly permalink?: string | null };
 
 /**
  * `badge`: something laid on the box's bottom left, under nothing else (the narrative row's views);
@@ -387,21 +390,34 @@ function CardMedia({ post, tag = null, badge = null }: { post: MediaPost; tag?: 
   const sources = postPicSources(post.thumbFile, post.thumbUrl === null ? [] : [post.thumbUrl], POST_PIC_BASE, 'sheet');
   const { src, tryKey, fail } = usePictureTries(sources);
   const [videoFailed, setVideoFailed] = useState(false);
-  /* A TikTok video has no file we can play: a tap puts TikTok's own player in the box (TikTokPlayer.tsx). */
-  const tiktok = post.video === undefined && post.thumbIsVideo && platformOf(post.sourceLabel) === 'tiktok' ? tiktokVideoId(post.id) : null;
-  const [tiktokOn, setTiktokOn] = useState(false);
+  const video = post.video !== undefined && !videoFailed ? post.video : null;
+  const fromTikTok = platformOf(post.sourceLabel) === 'tiktok';
+  /* ★ A TIKTOK PLAYS LIKE AN X VIDEO, FROM OUR OWN COPY OF ITS FILE (2026-12-06, the owner: "figure
+     out a way to get it working like our X currently is"). The server sends that copy as `video`,
+     so the card below treats it as any video. TikTok's own player is NOT loaded in a card any more:
+     loading one for each TikTok scrolled past ran into TikTok's usage limit that day and every
+     TikTok in the app stopped playing. One we hold no copy of (not copied yet, too long, or its
+     copy failed to play) is its still with a play button; a tap opens it full screen in TikTok's
+     player, one load for one tap, with a link to TikTok if that will not play. */
+  const tiktok = video === null && post.thumbIsVideo && fromTikTok ? tiktokVideoId(post.id) : null;
   /* ★ A TAP ON THE MEDIA OPENS IT FULL SCREEN (the post sheet's Viewer): a picture whole, a video
-     with sound and controls from the second it was at, a GIF looping. A TikTok video plays in
-     TikTok's player in the box instead, whose own full-screen button is the way to full screen. */
+     with sound and controls from the second it was at, a GIF looping (2026-12-06, the owner:
+     "doesn't expand like X"). */
   const [full, setFull] = useState<Full | null>(null);
   /* The size the picture itself reported when it loaded, in this visit (shared/loaded-sizes.ts). */
   const [loaded, setLoaded] = useState<PictureSize | null>(() => loadedSize(post.id));
   /* The playing video's own shape, once its file has said it. */
   const [videoShape, setVideoShape] = useState<number | null>(null);
-  const video = post.video !== undefined && !videoFailed ? post.video : null;
   if (src === null && video === null) return tag;
-  /* A video we hold only the cover of is upright until its cover says otherwise; any other picture of unknown size, square. */
-  const box = mediaBox(settledSize(post.thumbSize, loaded), CARD_BOX, post.thumbIsVideo && post.video === undefined ? UPRIGHT : SQUARE);
+  /* A video we hold only the cover of is upright until its cover says otherwise, and so is a TikTok
+     whose copy we play (its cover comes with no size, and a square box would cut an upright video
+     to its middle until the cover loaded); any other picture of unknown size, square.
+     ★ A TIKTOK WE PLAY TAKES ITS BOX FROM THE FILE, NOT THE COVER (`fileSizes`): TikTok cuts every
+     cover to one upright shape whatever the video's is, so a wide or square video sat in a tall
+     box with dark bands above and below (2026-12-06). The file says its real size as its first
+     bytes arrive; the cover's is then not kept, or a card drawn again would jump back to it. */
+  const fileSizes = fromTikTok && video !== null;
+  const box = mediaBox(settledSize(post.thumbSize, loaded), CARD_BOX, post.thumbIsVideo && (post.video === undefined || fromTikTok) ? UPRIGHT : SQUARE);
   const onBox = carriesLabel(box);
   /* The playing file can be another shape than the still (a post of several, from a server that
      sends no gallery; a box at a stand-in shape): fitted inside, never cut. */
@@ -411,7 +427,7 @@ function CardMedia({ post, tag = null, badge = null }: { post: MediaPost; tag?: 
     if (size !== null) setLoaded(size);
   };
   const tap = () => {
-    if (tiktok !== null) setTiktokOn(true);
+    if (tiktok !== null) setFull({ kind: 'tiktok', id: tiktok, link: post.permalink ?? `https://www.tiktok.com/@/video/${tiktok}` });
     else if (src !== null) setFull({ kind: 'picture' });
   };
   /* The box's shape (read by row.module.css `.media`) and the widest it may be; it is the column's width where that is less. */
@@ -426,7 +442,7 @@ function CardMedia({ post, tag = null, badge = null }: { post: MediaPost; tag?: 
         <Viewer media={{ playUrl: video?.playUrl ?? null, posterUrl: src ?? '' }} full={full} onClose={() => setFull(null)} />
       </span>
     ) : null}
-    <div className={styles['media']} style={shape} onClick={tiktokOn ? undefined : (e) => { e.stopPropagation(); tap(); }}>
+    <div className={styles['media']} style={shape} onClick={(e) => { e.stopPropagation(); tap(); }}>
       {src !== null ? (
         <img
           key={tryKey}
@@ -435,7 +451,7 @@ function CardMedia({ post, tag = null, badge = null }: { post: MediaPost; tag?: 
           alt=""
           loading="lazy"
           decoding="async"
-          onLoad={(e) => noteSize(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
+          onLoad={(e) => { if (!fileSizes) noteSize(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight); }}
           onError={() => fail(src)}
         />
       ) : null}
@@ -447,18 +463,14 @@ function CardMedia({ post, tag = null, badge = null }: { post: MediaPost; tag?: 
           hold={full !== null}
           whole={videoWhole}
           onShape={setVideoShape}
+          {...(fileSizes ? { onSize: noteSize } : {})}
           onOpen={(at) => setFull({ kind: 'video', at, muted: video.loops, loop: video.loops })}
           onFail={() => setVideoFailed(true)}
         />
       ) : null}
-      {tiktok !== null && tiktokOn && src !== null ? (
-        <div className={styles['mediaFill']}>
-          <TikTokPlayer id={tiktok} posterUrl={src} height="100%" onFail={() => setTiktokOn(false)} />
-        </div>
-      ) : null}
-      {video === null && post.thumbIsVideo && !tiktokOn ? (
+      {video === null && post.thumbIsVideo ? (
         tiktok !== null ? (
-          <button type="button" className={styles['mediaPlay']} aria-label="Play the video" onClick={(e) => { e.stopPropagation(); setTiktokOn(true); }}>
+          <button type="button" className={styles['mediaPlay']} aria-label="Play the video" onClick={(e) => { e.stopPropagation(); tap(); }}>
             <PlayIcon size={18} />
           </button>
         ) : (

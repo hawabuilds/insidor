@@ -39,6 +39,7 @@ import { notAdult } from './adult-posts.ts';
 import type { Db, Row } from './queries.ts';
 import { withCardVideos } from './card-video.ts';
 import { withPictureFiles } from './post-pics.ts';
+import { copyRead, readWithCopy, type CopyRead } from './post-video.ts';
 import { listedMedia, withCardMedia } from './card-media.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { scamAmong } from './scam-coins.ts';
@@ -61,9 +62,12 @@ export const MEMBERS_MAX = 60;
  *
  * `only`: for chosen posts of the page alone (`$2`, their ids), and the bound moves to `$3`.
  * `scroll`: the infinite scroll's table is there (0075); without it a card comes from the frame only.
+ * Each is written with our copy of a post's video laid on its media and without (post-video.ts
+ * `copyRead`): a post with no card plays its video from that media, and a database without the
+ * copies' table reads the plain one.
  */
-function membersSql(only: boolean, scroll: boolean): string {
-  return `
+function membersRead(only: boolean, scroll: boolean): CopyRead {
+  return copyRead('i', 'vc', (media, join) => `
 with page as materialized (
   select coalesce(v.payload -> 'evidence', '[]'::jsonb) as evidence,
          v.payload -> 'coins' as coins,
@@ -74,7 +78,7 @@ with page as materialized (
 select e.value ->> 'evidenceId' as item_id,
        (e.value -> 'postedAt' ->> 'at')::double precision as posted_at,
        e.value ->> 'thumbUrl' as thumb_url,
-       (select i.media from public.item i where i.item_id = e.value ->> 'evidenceId') as media,
+       (select ${media} from public.item i ${join} where i.item_id = e.value ->> 'evidenceId') as media,
        coalesce(
          (select r.payload from public.rising_row r where r.item_id = e.value ->> 'evidenceId' order by (r.feed_id = 'fyp') desc limit 1),
          ${scroll ? "(select f.payload from public.feed_post f where f.item_id = e.value ->> 'evidenceId' and f.payload is not null order by (f.feed_id = 'fyp') desc limit 1)" : 'null::jsonb'}
@@ -89,24 +93,28 @@ select e.value ->> 'evidenceId' as item_id,
   cross join lateral jsonb_array_elements(p.evidence) with ordinality as e(value, ord)
  where ${only ? "(e.value ->> 'evidenceId') = any($2::text[]) and " : ''}${notAdult("e.value ->> 'evidenceId'")}
  order by e.ord
- limit ${only ? '$3' : '$2'}`;
+ limit ${only ? '$3' : '$2'}`);
 }
 
 /** The page's first posts; `$2` is the bound. */
-export const STORY_MEMBERS_SQL = membersSql(false, true);
+export const STORY_MEMBERS = membersRead(false, true);
+export const STORY_MEMBERS_SQL = STORY_MEMBERS.sql;
 
 /** The same, on a database from before the infinite scroll's table (0075): the frame only. */
-export const STORY_MEMBERS_FRAME_SQL = membersSql(false, false);
+export const STORY_MEMBERS_FRAME = membersRead(false, false);
+export const STORY_MEMBERS_FRAME_SQL = STORY_MEMBERS_FRAME.sql;
 
 /**
  * The same, for chosen posts of the page only (`$2`, at most MEMBERS_MAX ids): the next page of a
  * long narrative's posts as the phone scrolls to them. A post the page does not list is not
  * answered, so an id cannot fetch a card from outside the narrative.
  */
-export const STORY_MEMBERS_OF_SQL = membersSql(true, true);
+export const STORY_MEMBERS_OF = membersRead(true, true);
+export const STORY_MEMBERS_OF_SQL = STORY_MEMBERS_OF.sql;
 
 /** Its copy for a database from before the infinite scroll's table. */
-export const STORY_MEMBERS_OF_FRAME_SQL = membersSql(true, false);
+export const STORY_MEMBERS_OF_FRAME = membersRead(true, false);
+export const STORY_MEMBERS_OF_FRAME_SQL = STORY_MEMBERS_OF_FRAME.sql;
 
 /** Whether the story has a page at all: a story with no listed posts is still a story. */
 export const STORY_EXISTS_SQL = `select payload -> 'coins' as coins, payload -> 'foundAt' as found_at from public.story_view where story_id = $1`;
@@ -156,13 +164,15 @@ function storyLink(coins: unknown): { readonly proven: string | null; readonly a
 }
 
 async function members(db: Db, storyId: string, only: readonly string[] | null = null): Promise<readonly Row[]> {
-  const [sql, frame, params] = only === null
-    ? [STORY_MEMBERS_SQL, STORY_MEMBERS_FRAME_SQL, [storyId, MEMBERS_MAX]]
-    : [STORY_MEMBERS_OF_SQL, STORY_MEMBERS_OF_FRAME_SQL, [storyId, [...only], MEMBERS_MAX]];
+  const [read, frame, params]: [CopyRead, CopyRead, readonly unknown[]] = only === null
+    ? [STORY_MEMBERS, STORY_MEMBERS_FRAME, [storyId, MEMBERS_MAX]]
+    : [STORY_MEMBERS_OF, STORY_MEMBERS_OF_FRAME, [storyId, [...only], MEMBERS_MAX]];
+  /* Two tables may be missing, each with its own fallback: the copies' (inside `readWithCopy`) and
+     the scroll's (here). Only a miss the plain statement repeats is the scroll's. */
   try {
-    return await db.query(sql, params);
+    return await readWithCopy(db, read, params);
   } catch (e) {
-    if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '42P01') return db.query(frame, params);
+    if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '42P01') return readWithCopy(db, frame, params);
     throw e;
   }
 }

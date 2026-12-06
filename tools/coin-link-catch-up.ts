@@ -1,6 +1,7 @@
 /**
  * `node --env-file=.env.local --experimental-strip-types tools/coin-link-catch-up.ts [--days <n>]`
  * `SPEND=live node --env-file=.env.local --experimental-strip-types tools/coin-link-catch-up.ts --yes`
+ * `… tools/coin-link-catch-up.ts --link-only tiktok|instagram --days 50 [--yes]`
  *
  * THE COINS THE COIN-LINK STEP NEVER SAW, LINKED ONCE (the owner, 2026-10-25: "ship it and run the
  * catch-up"). Until 99e4124 the coin-link step took only coins with no metadata row, so a coin the
@@ -24,6 +25,14 @@
  * reads and prints them. Live needs SPEND=live and --yes, and spends on the LIVE book under the
  * runner's own supplier lines (tools/lib/shared-meter.ts 'live'), capped at `CAP_USD` in all.
  *
+ * ★ --link-only <source>: A SWITCHED-OFF SOURCE'S MISSED LINKS, RECORDED AND NOTHING ELSE (2026-12-06).
+ * While the short-video source was off (from 2026-10-20) the runner recorded no coin's link to a
+ * short video (work/coin-links.ts, its switched-off rule). This mode takes the coins whose stored
+ * metadata names that source and that have no link row OF THAT SOURCE — many already have an X row,
+ * which the plain mode's "no link row" would skip — and records only that source's links: no source
+ * is live in the pass, so nothing is read, followed or credited, and the coin's X posts, linked
+ * already, are not handed through again. It spends nothing.
+ *
  * What breaks if changed carelessly: the candidate read must keep "no link row". A coin already
  * linked (Nuggets, linked by hand) is then skipped rather than handed again; `recordLinks` would not
  * double a row, but the pass would read and credit its posts a second time.
@@ -35,7 +44,7 @@ import type { Millis } from '../contracts/src/index.ts';
 import { DEFAULT_POLICY as P, type Policy } from '../contracts/src/policy.ts';
 import type { Meter } from '../contracts/src/ports/meter.ts';
 import { inMemoryMeter } from '../adapters/meter/spend/src/index.ts';
-import { followLink, resolvePlatforms } from '../adapters/platform/registry/src/registry.ts';
+import { followLink, LINK_PARSERS, resolvePlatforms } from '../adapters/platform/registry/src/registry.ts';
 import { asDb, createPool, DB_ROLE, PgAuthorRepo, PgCoinUniverseRepo, PgFinderRepo, PgItemRepo, PgObservationRepo, type CoinPostLink, type Db } from '../store/src/index.ts';
 import type { Logger } from '../services/runner/src/log.ts';
 import { storeArrivals } from '../services/runner/src/work/arrivals.ts';
@@ -52,6 +61,8 @@ const BATCH = P.finders.coinLinks.perPass;
 const READS_PER_BATCH = 400;
 /* A link a source's parser could take for a post, its own short forms included; the parser decides. */
 const POST_SHAPED = String.raw`(x|twitter)\.com/|tiktok\.com/|t\.co/`;
+/* The same, for the one source the link-only mode takes. */
+const SOURCE_SHAPED: Readonly<Record<string, string>> = { tiktok: String.raw`tiktok\.com/`, instagram: String.raw`instagram\.com/`, x: String.raw`(x|twitter)\.com/|t\.co/` };
 const WRITE = /\b(insert|update|delete|truncate|alter|create|drop)\b/i;
 
 const arg = (name: string, fallback: string): string => {
@@ -59,6 +70,13 @@ const arg = (name: string, fallback: string): string => {
   return i >= 0 ? (process.argv[i + 1] ?? fallback) : fallback;
 };
 const days = Number(arg('--days', '3'));
+/* --link-only <source>: the header's switched-off mode, for that source's parser alone. */
+const linkOnlySource = arg('--link-only', '');
+const linkOnly = LINK_PARSERS.filter((p) => p.source === linkOnlySource);
+if (linkOnlySource !== '' && linkOnly.length === 0) {
+  console.error(`coin-link-catch-up refused: no link parser for "${linkOnlySource}" (${LINK_PARSERS.map((p) => p.source).join(', ')})`);
+  process.exit(2);
+}
 const live = process.env['SPEND'] === 'live' && process.argv.includes('--yes');
 if (process.env['SPEND'] === 'live' && !live) {
   console.error('coin-link-catch-up refused: SPEND=live also needs --yes.');
@@ -84,9 +102,9 @@ async function candidates(sinceMs: number): Promise<readonly Candidate[]> {
         and a.first_seen_at >= $1
         and m.outcome = 'read'
         and concat_ws(' ', m.social_link, m.website, m.chat_link, m.description) ~* $2
-        and not exists (select 1 from internal.coin_post_link l where l.asset_key = a.asset_key)
+        and not exists (select 1 from internal.coin_post_link l where l.asset_key = a.asset_key and ($3 = '' or l.source = $3))
       order by a.first_seen_at`,
-    [new Date(sinceMs), POST_SHAPED],
+    [new Date(sinceMs), linkOnlySource === '' ? POST_SHAPED : (SOURCE_SHAPED[linkOnlySource] ?? POST_SHAPED), linkOnlySource],
   );
 }
 
@@ -109,7 +127,8 @@ async function earliestOthers(rows: readonly CoinPostLink[], before: number): Pr
 async function main(): Promise<void> {
   const started = Date.now();
   const list = await candidates(started - days * DAY_MS);
-  console.log(`${list.length} coins first seen in the last ${days} days whose stored metadata names a post-shaped link and has no link row (${live ? 'LIVE' : 'dry run'})`);
+  const what = linkOnlySource === '' ? 'a post-shaped link and has no link row' : `a ${linkOnlySource} link and has no ${linkOnlySource} link row; links recorded only, nothing read`;
+  console.log(`${list.length} coins first seen in the last ${days} days whose stored metadata names ${what} (${live ? 'LIVE' : 'dry run'})`);
 
   let closeMeter: (() => Promise<void>) | null = null;
   let meter: Meter;
@@ -139,7 +158,7 @@ async function main(): Promise<void> {
   const handOff = coinLinkHandOff(DAY_MS);
   const policy: Policy = { ...P, finders: { ...P.finders, coinLinks: { ...P.finders.coinLinks, on: true, perPass: BATCH, readsPerPass: READS_PER_BATCH } } };
   const sources = (handles: (source: string, sourceItemId: string) => string | null) =>
-    resolvePlatforms(P.budget.shortVideoFirstScraperOff ? { ...process.env, APIFY_TOKEN: '' } : process.env, { meter, now: () => Date.now(), fetch: globalThis.fetch, handles: (source, id) => handles(String(source), id) }).all();
+    linkOnlySource !== '' ? [] : resolvePlatforms(P.budget.shortVideoFirstScraperOff ? { ...process.env, APIFY_TOKEN: '' } : process.env, { meter, now: () => Date.now(), fetch: globalThis.fetch, handles: (source, id) => handles(String(source), id) }).all();
   const totals = { coins: 0, links: 0, postsRead: 0, credited: 0, followed: 0, usd: 0 };
 
   try {
@@ -169,6 +188,7 @@ async function main(): Promise<void> {
         metadata: { read: async () => Promise.reject(new Error('the catch-up never reads a document')) },
         handOff,
         sources,
+        linkOnly,
         follow: (url) => followLink(url, globalThis.fetch),
         items,
         store: storeArrivals({ authors: new PgAuthorRepo(db), items, observations: new PgObservationRepo(db) }, P, () => Date.now() as Millis),

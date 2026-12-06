@@ -33,7 +33,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useScreenActive } from '../../shared/screen-active.ts';
-import { playerSays, playerUrl, RETRIES, SILENT_WAIT_MS } from './tiktok-player.ts';
+import { isUsageLimit, noteUsageLimit, playerErrorOf, playerSays, playerUrl, resting, RETRIES, SILENT_WAIT_MS } from './tiktok-player.ts';
 import styles from './post-sheet.module.css';
 import own from './post-media.module.css';
 
@@ -43,8 +43,13 @@ export function TikTokPlayer({ id, posterUrl, height, onFail }: { id: string; po
   /* Each reload is a new frame (its `key`), so the player starts clean with the cookie it now has. */
   const [attempt, setAttempt] = useState(0);
   const active = useScreenActive();
+  /* While TikTok's limit is waited out (tiktok-player.ts `LIMIT_REST_MS`) no player is loaded: the still and its link to TikTok. */
+  const [rest] = useState(() => resting(Date.now()));
   useEffect(() => {
-    if (!active) return;
+    if (rest) onFail();
+  }, [rest, onFail]);
+  useEffect(() => {
+    if (!active || rest) return;
     let heard = false;
     let played = false;
     const onMessage = (e: MessageEvent) => {
@@ -53,6 +58,11 @@ export function TikTokPlayer({ id, posterUrl, height, onFail }: { id: string; po
       if (said === null) return;
       heard = true;
       if (said === 'playing') played = true;
+      if (said === 'failed' && isUsageLimit(playerErrorOf(e.data))) {
+        noteUsageLimit(Date.now());
+        onFail();
+        return;
+      }
       /* A failure after it has played (a stall near the end) is not worth a reload that starts it over. */
       if (said === 'failed' && !played) {
         if (attempt < RETRIES) setAttempt(attempt + 1);
@@ -67,12 +77,12 @@ export function TikTokPlayer({ id, posterUrl, height, onFail }: { id: string; po
       window.removeEventListener('message', onMessage);
       clearTimeout(t);
     };
-  }, [id, attempt, onFail, active]);
+  }, [id, attempt, onFail, active, rest]);
   return (
     <div className={styles['media']} style={{ height }} data-no-swipe>
       {/* The cover, under the frame: what shows until the player has drawn itself. */}
       <img className={`${styles['mediaImg']} ${own['under']}`} src={posterUrl} alt="" />
-      {active ? <iframe
+      {active && !rest ? <iframe
         key={attempt}
         ref={frame}
         className={own['frame']}

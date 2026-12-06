@@ -381,6 +381,13 @@ export interface KineticsPolicy {
   readonly stepSafetyFactor: number;
   /** Two readings closer together than this cannot support a difference. */
   readonly minElapsedMs: number;
+  /**
+   * Two readings further apart than this are no prior for a rate: censored `no_prior`, never a pace
+   * averaged over weeks. Set to the most milliseconds the stored interval holds (a 32-bit integer
+   * column, store 0003), so every rate written before is written the same, and one that could not
+   * be written no longer fails its whole batch (2026-12-06).
+   */
+  readonly maxElapsedMs: number;
   /** A drop larger than this fraction is a correction at the source, not a decline. */
   readonly nonMonotonicTolerance: number;
 }
@@ -1874,6 +1881,12 @@ export interface FeedPolicy {
    */
   readonly watchMaxAgeMs: number;
   /**
+   * ★ AND GAINING FAST (the owner, 2026-12-06: only viral, memeable short videos, no wasted judging).
+   * A watch-, word- or tag-lane video is credited (and so judged and shown) only when its views per
+   * hour since posting, as found, are at least this. 0 credits every young video, as before.
+   */
+  readonly watchMinReachPerHour: number;
+  /**
    * ★ THE SHORT-VIDEO SOURCE'S SECOND VENDOR FOR RE-READS AND CREATOR PAGES (the owner's approval,
    * 2026-10-15). With `on`, a video re-read and a creator's latest page go to the second vendor first
    * (one credit each) and the first scraper is the automatic backup: `failAfter` failures in a row
@@ -2118,6 +2131,24 @@ export interface FeedPolicy {
      * about $0.03 at 9 to 15 pages of 20 posts), and a hard total is never crossed.
      */
     readonly paceBeforeAskOnly?: boolean;
+    /**
+     * ★ HOW FAR AN ASK MAY RUN PAST ITS PACE (policy.v294, the owner, 2026-12-06). Set, a paced search's
+     * pages after its first are held to what its pace allows this much later (`aheadMs` included),
+     * never above its whole day; the stop is a money stop, so the unread older end is owed
+     * (`carryUnread`) and the language's floor counts the cut. Absent: held to the whole day, as from v185.
+     *
+     * Why: once v286 asked every language side by side, the 60-second deadline no longer ended an ask,
+     * so a paced search read its whole window at once and then waited for its pace to catch up. On
+     * 5 Dec 07:00–13:00 UTC, with the supplier refusing nothing, the 6-minute band asked four times,
+     * about ninety minutes apart, 65 to 77 pages each; the median post was found 50 minutes after it
+     * was posted, against 21 to 27 before 3 Dec. Ten minutes ahead spends the same day in slices
+     * about ten minutes apart.
+     *
+     * What breaks if changed carelessly: too small, and every ask stops after a page or two, so the
+     * languages asked last wait passes for a turn; too large, and the ninety-minute bursts come back.
+     * It moves no money: the day and the pace before an ask are unchanged.
+     */
+    readonly paceAheadMs?: number;
     /**
      * ★ EVERY LANGUAGE OF AN ASK AT ONCE (policy.v286, the owner, 2026-12-03). True: an ask keeps up to
      * `SIDE_BY_SIDE` pages in flight from its first page (runner work/free-refusals.ts), so its languages
@@ -3397,6 +3428,34 @@ export interface RisingPolicy {
    */
   readonly shortVideoReachScale: number;
   /**
+   * ★ FOR YOU'S OWN SHORT-VIDEO BAR (the owner, 2026-12-06: "yh do it"): For You's reach bar for a
+   * short video is `fypMinReach` times this, not times `shortVideoReachScale` — 200k views, not 500k —
+   * and the judge's queue (services/runner score-posts.ts, early-judge.ts) holds it to the same, so a
+   * video over it is judged. `shortVideoReachScale` stays the measured ratio of the two sources' views
+   * every other reader ranks and compares by (Popular, Trending, the risers alert, narratives), so
+   * none of them moves.
+   */
+  readonly shortVideoFypScale: number;
+  /**
+   * ★ A SHORT VIDEO MAY BE ON FOR YOU UP TO THIS OLD (the owner, 2026-12-06: "yh do it"), in place of
+   * `fypMaxAgeMs`'s six hours, and the frame loads its posts from this far back (`windowMs` for every
+   * other source). A coined short video was coined a median 68 hours after it was posted, and its
+   * search returns a day-old video as readily as an hour-old one, so six hours showed none: on the
+   * first day the five the judge said yes to were 41 to 59 hours old. Popular is not changed by it.
+   */
+  readonly shortVideoMaxAgeMs: number;
+  /**
+   * ★ A SHORT VIDEO STANDS IN FOR YOU AT WHEN WE FOUND IT, NOT WHEN IT WAS POSTED (2026-12-06). For You
+   * is newest first and keeps `maxRows` cards, which on 6 Dec reached back only 10.6 hours; a short
+   * video posted a day before we found it sorted under every one of them and was cut, so
+   * `shortVideoMaxAgeMs`'s two days showed nothing (the first frame after it: 12 videos passing every
+   * gate, one on the list). A video found now is new to the people reading For You, as a post a huge
+   * account just shared is (resurfaced.ts), so it is placed by when we first saw it, and its age on
+   * the card is still its own. Only the place: every gate, the two days included, still counts from
+   * the post. Off: posted time, as every other post.
+   */
+  readonly shortVideoPlaceAtFound: boolean;
+  /**
    * ★ FOR YOU'S TRENDING AND MOST VIEWED (core rank/post-sorts.ts, the owner 2026-10-17 and 18).
    * `freshMs`: a post whose newest reading is this old or more is listed after every post read
    * since ("a post can only rank in the top 20 if its latest reading is less than 30 minutes old").
@@ -3664,6 +3723,18 @@ export interface RisingPolicy {
    * Off: no account limit.
    */
   readonly authorShare: {
+    readonly on: boolean;
+    readonly perWindow: number;
+    readonly window: number;
+  };
+  /**
+   * ★ SHORT VIDEOS WITH NO COIN, AT MOST ONE IN FIVE (the owner, 2026-12-06: the short-video sources
+   * "mixed into For You"). Of any `window` consecutive cards, at most `perWindow` are short videos
+   * with no coin linked; a short video that has a coin is exempt — those must never be missed. Over
+   * the share, the weakest by views is left off, as the other share rules do (services/project
+   * variety.ts).
+   */
+  readonly shortVideoShare: {
     readonly on: boolean;
     readonly perWindow: number;
     readonly window: number;
@@ -4096,6 +4167,15 @@ export interface BudgetPolicy {
    * The second vendor's reads are unaffected.
    */
   readonly shortVideoFirstScraperOff: boolean;
+  /**
+   * ★ THE SHORT-VIDEO SOURCES' HARD LINE (the owner, 2026-12-06: "$3 cap" for both short-video sources
+   * together). Every call both make through the social API gateway is booked under one vendor, and
+   * this line REFUSES past it — unlike `supplierLines`, which only warn (`vendorLinesStop`). Paced
+   * over the UTC day `shortVideoPaceAheadMs` ahead, so a busy morning cannot leave the evening dark.
+   * The judging of what they find is not on it: that is the judge's line, as for every source.
+   */
+  readonly shortVideoUsdPerDay: number;
+  readonly shortVideoPaceAheadMs: number;
   readonly supplierLines: { readonly posts: number; readonly judge: number; readonly video: number; readonly actors: number; readonly embeddings: number; readonly secondVideo: number };
   /** Shares of a supplier's line at which the owner is warned (a push and a log line), once each a day. */
   readonly warnAt: readonly number[];
@@ -5362,6 +5442,15 @@ export interface NarrativePolicy {
       readonly narrativesPerPost: number;
       readonly perPass: number;
       readonly perDay: number;
+      /**
+       * ★ THE DAY'S QUESTIONS SPREAD OVER THE DAY (the owner, 2026-12-06: "it lasts throughout the day"). By a
+       * moment of the UTC day at most `perDay` times the share of the day gone, plus this much ahead, may have
+       * been asked; an hour not spent is kept for a busier one. Until then the 400 were gone by 02:00 to 08:00
+       * UTC (3 to 6 December) and nothing was asked through the rest of the day, the American hours included.
+       * Null: the whole day's questions at once, as before. A coin carried to a joined post (character-coins.ts)
+       * draws on the same questions and is paced with them.
+       */
+      readonly paceAheadMs: number | null;
       readonly maxOutputTokens: number;
       /**
        * The model that answers the question (policy.v271), its own and not the open judge's, by role: `strong-vision`
@@ -6000,6 +6089,13 @@ export interface FindersPolicy {
     readonly asksOn: boolean;
     readonly askEveryMs: number;
     readonly wordsPerAsk: number;
+    /**
+     * ★ ONLY THE RISING WORDS WORTH A SEARCH (the owner, 2026-12-06: "I don't want us to waste
+     * searches"). A word is kept only when it contains one of these (lower case); empty keeps every
+     * word. The gateway's rising list is mostly news, shopping and sport ("singlet shirt", "Chelsea vs
+     * Liverpool"), with a meme or an animal among them ("Woolady … Meme").
+     */
+    readonly keepIf: readonly string[];
   };
   /**
    * The tags, sounds and creators of every post that was coined (a coin named it, or the owner
@@ -6071,6 +6167,20 @@ export interface FindersPolicy {
     readonly everyMs: number;
     readonly regions: readonly string[];
     readonly creditMaxAgeMs: number;
+  };
+  /**
+   * ★ THE NARRATIVES RISING ON THE TEXT SOURCE, SEARCHED ON THE SHORT-VIDEO SOURCE (the owner,
+   * 2026-12-06: search the subjects of what is rising on X, so no search is wasted). Every
+   * `askEveryMs`, the next `perAsk` names of the `maxNarratives` live narratives whose posts changed
+   * most recently, each chosen as the name search chooses it (`feed.narrativeNames`: a phrase the
+   * narrative's own posts carry word for word). Found videos go to the 'trend' lane, held to its age
+   * and pace like the other word asks.
+   */
+  readonly narrativeSubjects: {
+    readonly on: boolean;
+    readonly askEveryMs: number;
+    readonly perAsk: number;
+    readonly maxNarratives: number;
   };
   /**
    * ★ THE LEARNED-TAG LANE (the owner's approval, 2026-10-16). Every `askEveryMs` slot, the next
@@ -6226,6 +6336,47 @@ export interface PostPicturePolicy {
   readonly quality: number;
   /** A refused picture (a host that failed, a timeout) is tried again after this long, while its link still loads. */
   readonly retryAfterMs: number;
+}
+
+/**
+ * A shown short video's file, copied into our own storage (services/project post-videos.ts, 0214),
+ * so the post plays in the app's own player. The source hands the file out only as a signed link
+ * that stops loading within a day (`MediaRef.fileUri`), and no page may be handed that; the copy
+ * does not expire, and the read service sends it as the post's file.
+ *
+ * Copied as it is, never re-encoded: measured 2026-12-06 on 29 files of one search page, every one
+ * was already the format a phone plays, at about a megabit a second (2.2 MB at the median, 1.1 MB
+ * for a video of a minute or less, 40 MB for one of 342 seconds).
+ */
+export interface PostVideoPolicy {
+  /** Off: no file is fetched and nothing is recorded; a short video shows its still, as before. */
+  readonly on: boolean;
+  /** Files fetched per pass at most (one pass every two minutes, in the logo job). */
+  readonly perPass: number;
+  /** Files copied in any one UTC day at most. Nothing deletes a copy, so this is what bounds the storage a day can add. */
+  readonly perDay: number;
+  /** Files fetched at once. Each is held whole in memory, about three times over while it is stored. */
+  readonly concurrency: number;
+  /** The pass's whole time. After its first round, a file is started only while a whole try still fits inside it. */
+  readonly budgetMs: number;
+  /** One file's fetch and store together are abandoned after this long. */
+  readonly tryTimeoutMs: number;
+  /** A video longer than this is not copied: recorded as too long, never fetched. */
+  readonly maxDurationMs: number;
+  /** The largest file copied; a bigger one is refused, by its stated size before a byte is read when the host states it. */
+  readonly maxBytes: number;
+  /** After a try that made no copy, the post is left alone this long, and then taken up only with a link it has not been tried with. */
+  readonly retryAfterMs: number;
+  /**
+   * After a try that failed for a passing reason — our own store refused, the fetch ran out of time
+   * or the host did not answer — the post is taken up again this soon, with the same link too. Such
+   * a failure says nothing about the file, and the link is still good for hours.
+   */
+  readonly retrySoonAfterMs: number;
+  /** How many tries in a row one link gets for such passing reasons before it is left like any other miss. */
+  readonly sameLinkTries: number;
+  /** A link that stops loading within this long is treated as already dead: the fetch would race it. */
+  readonly expiryMarginMs: number;
 }
 
 /**
@@ -6611,6 +6762,8 @@ export interface Policy {
   readonly coinVectors: CoinVectorPolicy;
   /** Shown posts' pictures copied into our storage, so a card never goes blank when the source's link expires. */
   readonly postPictures: PostPicturePolicy;
+  /** Shown short videos' files copied into our storage, so they play in the app's own player. */
+  readonly postVideos: PostVideoPolicy;
   /** The database host's disk and bill: the owner's alerts when the disk fills or the bill heads over his line. */
   readonly store: StorePolicy;
   /** The running coins strip on For You and the Narratives tab (services/read running-coins.ts). */
@@ -7219,8 +7372,32 @@ const POLICY_V1: Policy = {
      $Schrodinger, $Jesus, $Suzy. A candidate is not a push: the pick bars and every push screen still apply.
      v293 (2026-12-04, the owner, of $Jesus: "can you iterate until fix 1 and 2 are done") adds
      `notify.launch.storyTiming`: push rule 2 compares a coin's launch with the first time the post's story (the
-     original, its quotes and its replies) was on For You, not the one post's. Replayed 27 Nov-4 Dec: adds $Jesus. */
-  version: 'policy.v293',
+     original, its quotes and its replies) was on For You, not the one post's. Replayed 27 Nov-4 Dec: adds $Jesus.
+     v294 (2026-12-06, the owner, after For You's newest post was two hours old) adds `feed.paging.paceAheadMs`: a
+     paced search's ask stops ten minutes past its pace, so the day is spent in slices instead of a ninety-minute
+     burst. Same money.
+     v295 (2026-12-06, the owner: "make sure [it] works the way that we discussed today") reads the short-video
+     source through the social API gateway: `budget.shortVideoUsdPerDay` ($3 a day for both short-video sources together,
+     a line that refuses), twelve evergreen meme words learned from coined TikToks as `feed.hashtags`, two days and
+     `feed.watchMinReachPerHour` (2,000 views an hour) for a found video to be judged, the platform's rising search
+     words hourly with `finders.trends.keepIf` keeping only the memeable ones, and coined creators no longer watched.
+     v296 (2026-12-06, the owner: search the subjects of what is rising on X) adds `finders.narrativeSubjects`: the
+     names of the twelve live narratives whose posts changed last, two every half hour, asked on the short-video source.
+     v297 (2026-12-06, the owner: short videos "mixed into For You") adds `rising.shortVideoShare`: at most one short
+     video with no coin in any five For You cards; one with a coin is never held back.
+     v298 (2026-12-06) adds `kinetics.maxElapsedMs`: a reading further back than a stored rate's interval holds
+     (24.8 days) is no prior, so a source switched back on after weeks cannot fail the readings write.
+     v299 (2026-12-06, the owner: "yh do it") adds `rising.shortVideoFypScale` (5: 200k views for For You and the
+     judge's queue, where `shortVideoReachScale`'s 12.5 asked 500k) and `rising.shortVideoMaxAgeMs` (two days on
+     For You for a short video, in place of six hours). Popular, Trending and every other reader are unchanged.
+     v300 (2026-12-06, the owner: the same-character questions "last throughout the day") adds
+     `narrative.archive.character.paceAheadMs`: the 400 a day spread over the UTC day, two hours ahead at most.
+     v301 (2026-12-06) adds `rising.shortVideoPlaceAtFound`: a short video stands in For You at when we first saw
+     it, not when it was posted, so a video found a day late is not cut under ten hours of newer posts.
+     v302 (2026-12-06, the owner: a short video plays in the app as an X video does) adds `postVideos`: the files
+     of the short videos a card shows are copied into our own storage from the source's signed link, four a pass
+     and 300 a day at most, none longer than three minutes or bigger than 24 MB. Nothing else reads it. */
+  version: 'policy.v302',
 
   admit: {
     maxAgeMin: 240,
@@ -7313,6 +7490,7 @@ const POLICY_V1: Policy = {
     slowTauMin: 360,
     stepSafetyFactor: 1,
     minElapsedMs: 30_000,
+    maxElapsedMs: 2_147_483_647,
     nonMonotonicTolerance: 0.02,
   },
 
@@ -7936,7 +8114,15 @@ const POLICY_V1: Policy = {
        of every hour. Pet is dropped with them: four words keep each ask to one meme word and one
        pet word (five could not, every neighbouring pair goes out together), and cute's videos are
        younger (5.2 under an hour a run against pet's 2.8) at about half the price a run. */
-    hashtags: ['meme', 'cute', 'memes', 'dog'],
+    /* ★ THE EVERGREEN MEME WORDS (2026-12-06, on the social API gateway): the words most often in the
+       captions of the 274 coined TikToks with a caption since 2026-10-20, of which 35% carry one of
+       these (and 83% either one of these or a coin that also named an X post). The gateway's search
+       ranks by relevance and engagement, not date, so each word is asked for 30 and only the young,
+       fast videos are credited (`watchMinReachPerHour`). No dance or trend words: the owner's rule.
+       Twelve, so the day's 192 word-asks give each word exactly 16 (every 90 minutes); "scary", the
+       thirteenth and rarest, is left to the learned tags. Each word is its own call on the gateway,
+       so which two share an ask no longer matters. */
+    hashtags: ['meme', 'cat', 'funny', 'dog', 'catsoftiktok', 'dogsoftiktok', 'animals', 'kitten', 'cute', 'dogmeme', 'animation', 'edit'],
     /* 20, sorted by most liked over the past day: a live run on 2026-10-13 returned 20 videos, all
        under 24 hours old, the top five at 1.5M to 3M views, for $0.101 once its charges settled
        ($0.071 was read before they had). Asks now alternate newest-first and most-liked. */
@@ -7954,7 +8140,12 @@ const POLICY_V1: Policy = {
        day of judging (an estimate: half of the watch's videos over 10k views are judged, and a run
        an hour is guessed to bring 4 to 8 news videos we do not hold; at worst all 30, $3.20). */
     watchExtra: { on: true, words: ['news'], everyAsks: 4 },
-    watchMaxAgeMs: 86_400_000, // a day
+    /* Two days from 2026-12-06: coined TikToks were coined a median 68 hours after they were posted,
+       and the gateway's search returns a day-old video as readily as an hour-old one. */
+    watchMaxAgeMs: 172_800_000, // two days
+    /* 2,000 views an hour since posting: 216 of the 1,353 videos under two days in 243 searches of
+       2026-12-06 (16%), so a few hundred new videos a day for the judge, not thousands. */
+    watchMinReachPerHour: 2_000,
     /* On from 2026-10-16, the owner's approval (move the short-video search and re-reads to the second
        vendor, the first scraper as an automatic backup for a week). Re-reads and creator pages only: measured that night
        on 12 credits, the second vendor's newest-first search gave "meme" 8 to 30 videos 3 to 95 hours
@@ -8161,6 +8352,8 @@ const POLICY_V1: Policy = {
       maxEmptyRun: 3, // an empty page is still billed $0.00015; three in a row ends a pass
       /* On from policy.v185 (FeedPolicy.paging): a pace ends no ask between its pages. */
       paceBeforeAskOnly: true,
+      /* From policy.v294 (FeedPolicy.paging): an ask runs at most ten minutes past its pace. */
+      paceAheadMs: 600_000,
       /* From policy.v286 (FeedPolicy.paging): every language of an ask at once. From policy.v287: no window marked read past what was read. */
       sideBySide: true,
       carryUnread: { on: true, maxWaitMs: 7_200_000, maxPerWindow: 4 }, // two hours
@@ -9282,6 +9475,12 @@ const POLICY_V1: Policy = {
     feedBarCountsEveryReading: true, // on 2026-10-14, the owner's call: a first reading counts, $0
     watchMinReachPerMinute: 500,
     shortVideoReachScale: 12.5,
+    /* 5 from 2026-12-06 (the owner): 200k views for For You. 12.5 (500k) held every memeable video
+       of the first day under the bar — a frozen-dog video at 416k at 11 hours, cats at 250-300k —
+       while the eight young videos over 500k were news, K-pop and politics, all judged no. */
+    shortVideoFypScale: 5,
+    shortVideoMaxAgeMs: 172_800_000, // two days
+    shortVideoPlaceAtFound: true,
     /* Trending's floors, the owner 2026-10-18: 1h at 300. 6h and 24h from the 24 hours before, replayed
        hourly: 6h at 30 keeps a median 17 of 29 fresh posts with a trend (now 19 of 30); 24h at 10 keeps a
        median 10 of 11 (now 10 of 13). Fewer than 20 qualify because fewer than 20 posts have a trend at
@@ -9353,6 +9552,7 @@ const POLICY_V1: Policy = {
        GTA sales post at 0.865). The words half is values 1-768 (me5), the picture 769-1536 (SigLIP 2). */
     varietyMentions: { on: true, minNamed: 2, minLength: 4, maxWords: 3, scroll: true, samePicture: { bar: 0.95, from: 769, width: 768 } },
     authorShare: { on: true, perWindow: 2, window: 60 },
+    shortVideoShare: { on: true, perWindow: 1, window: 5 },
     /* Two batched reads of 50 a pass; 1,000 posts a day is at most $0.15 at $0.00015 a post. */
     refillPerPass: 100,
     refillPerDay: 1_000,
@@ -9516,6 +9716,11 @@ const POLICY_V1: Policy = {
        adds about $1.10. Each line is that and about a tenth, so the warnings mean something again. */
     /* embeddings was $6 and posts $24 on 2026-10-19 only (an outage catch-up, then X re-reads over the line); back on the 20th. */
     shortVideoFirstScraperOff: true,
+    /* The owner's $3, 2026-12-06. Expected about $1.70 a day for the short-video search as set below
+       (watch 96 asks of 2 words, a third with a page 2; learned tags 48 of 3; rising words hourly and
+       their asks; young and band re-reads at $0.001 a video), leaving room for the second source. */
+    shortVideoUsdPerDay: 3,
+    shortVideoPaceAheadMs: 7_200_000, // two hours
     supplierLines: { posts: 17, judge: 10.5, video: 4.5, actors: 2, embeddings: 4.5, secondVideo: 2.5 },
     warnAt: [0.8, 0.95],
     /* $6: tonight's measuring and re-scoring had already spent $4.44 of the judge by 02:00 UTC. With the live $21 the day's total is $28, under the owner's $30; $7 lets the smaller-picture test run tonight. */
@@ -9655,7 +9860,7 @@ const POLICY_V1: Policy = {
        group only (one post of two): 0.99, as eight of the eleven such merges under it over every narrative
        were another story's picture (a hot dog under the McRib, a trillion-dollar coin under the debt). */
     archive: { on: true, pictureBar: 0.97, minShare: 0.5, halfPictureBar: 0.99, samePicture: 0.99, maxPictures: 8, refreshMs: 1_800_000, loadPerPass: 2_000,
-      character: { on: true, floor: 0.73, narrativesPerPost: 2, perPass: 8, perDay: 400, maxOutputTokens: 1500, model: 'strong-vision' } },
+      character: { on: true, floor: 0.73, narrativesPerPost: 2, perPass: 8, perDay: 400, paceAheadMs: 7_200_000, maxOutputTokens: 1500, model: 'strong-vision' } },
     ownerName: { on: true, minWords: 2, minLetters: 6, minShare: 0.5 },
     /* policy.v278, copy-tested 30 Nov on the live board: the mixed leopard narrative's footballer, Neymar and
        fat-leopard news posts called outliers, Pan Baobao named in both of his narratives, Mike Love's death
@@ -9975,15 +10180,19 @@ const POLICY_V1: Policy = {
       creditMaxAgeMs: 172_800_000, // two days
     },
     trends: {
-      on: false,
-      /* Daily, not hourly: the trend data is daily and about two days behind (read 2026-10-15 17:00
-         UTC, its newest point was 2026-10-13), so an hourly read buys the same list 24 times. */
-      everyMs: 86_400_000,
+      /* On from 2026-12-06 on the social API gateway: its rising search words are the platform's own
+         and current (read 02:39 UTC: "Woolady … Meme" first), one global list of 50 for $0.003,
+         so hourly is $0.07 a day. (The old trend data was daily and two days behind; that is gone.)
+         The asks go out every 15 minutes, two words each, the kept rising words first, then the
+         tags learned from coined videos: at most 192 searches and their page 2s, about $0.25 a day. */
+      on: true,
+      everyMs: 3_600_000, // hourly
       regions: ['US', 'GB'],
-      perKind: 10,
-      asksOn: false,
+      perKind: 50,
+      asksOn: true,
       askEveryMs: 900_000, // fifteen minutes
       wordsPerAsk: 2,
+      keepIf: ['meme', 'funny', 'cat', 'kitten', 'dog', 'puppy', 'animal', 'monkey', 'goat', 'frog', 'penguin', 'capybara', 'hamster', 'raccoon', 'duck', 'bear', 'cartoon character', 'brainrot'],
     },
     learned: {
       on: true,
@@ -9999,8 +10208,10 @@ const POLICY_V1: Policy = {
        creators with coined posts checked more often"): a creator's latest page is one credit on the
        second vendor, so 5 every half hour is 240 credits, $0.45 a day, and each of the 11 learned
        creators is checked about every 66 minutes; about 40 new videos a day to judge, ~$0.08. */
+    /* Off from 2026-12-06 (the owner): the creators with repeat coined videos are mostly news accounts
+       (@whitehouse, @dailymail, @cnn); 1 of their 312 repeat videos passed $100k, none $1M. */
     creators: {
-      on: true,
+      on: false,
       askEveryMs: 1_800_000, // half an hour
       perAsk: 5,
       postsPerCreator: 3,
@@ -10059,6 +10270,9 @@ const POLICY_V1: Policy = {
        day, stopped at $2. The 08:03 UTC re-tune of 2026-10-16 learned meme, animals, cat, memecut,
        blowthisup, dachshundpuppy and dancing; meme is the owner's own word and is left to the watch
        list, so today 6 tags, each searched every hour. Up to 10 as the set grows, every 100 minutes. */
+    /* On from 2026-12-06: 48 asks a day of 2 names, one or two searches each, about $0.15 a day.
+       Twelve narratives, so each is asked every three hours while it is still among the newest. */
+    narrativeSubjects: { on: true, askEveryMs: 1_800_000, perAsk: 2, maxNarratives: 12 },
     learnedTags: {
       on: true,
       askEveryMs: 1_800_000, // half an hour
@@ -10147,6 +10361,63 @@ const POLICY_V1: Policy = {
     sheetPx: 1080,
     quality: 80,
     retryAfterMs: 21_600_000, // six hours
+  },
+
+  /* Sized from 2026-12-06 (read only): 342 short videos on the scroll, 16 of them first shown in the
+     last day; their lengths 30 s at the median, 107 s at the 90th percentile and 1,277 s at the
+     longest, 21 over two minutes and 8 over three. Files run about a megabit a second, so about
+     4 MB a copy at the median: ~65 MB on a usual day, ~2 GB a month, in a bucket that charges
+     nothing to serve. */
+  postVideos: {
+    on: true,
+    /* Four a pass every two minutes is 2,880 a day against ~16 newly shown: a post is copied in
+       the first pass or two after it shows. No more, because files start only early in the pass
+       (`budgetMs`) and two at a time: a fifth would usually wait for the next pass anyway. The
+       link is signed for a day from a search and six hours from a by-id read, and posts first
+       show a median 8 minutes after we find them (2.7 hours at the 90th percentile), so waiting
+       a pass loses nothing. */
+    perPass: 4,
+    /* Nearly twenty usual days, so a busy day or the first day's catch-up is never held back, and
+       the ceiling on what one day can add: 300 files at the 4 MB median is 1.2 GB, and at
+       `maxBytes` each, 7.2 GB. */
+    perDay: 300,
+    /* Two, for memory: the store hashes the file and copies it into the request, so a file being
+       stored is held about three times: 72 MB at `maxBytes`, 144 MB for two. The pictures run six
+       at once, but at 8 MB each and usually a few hundred KB. */
+    concurrency: 2,
+    /* The logo job's lane is shared: the logos take about 50 s, the faces at most 30 and the
+       pictures at most 30. After the first round a file is started only in the first
+       `budgetMs - tryTimeoutMs` (5 s), so the pass ends inside this and no try is cut short by it
+       and recorded as a failure that was ours. */
+    budgetMs: 25_000,
+    /* Fetch and store together. 20 s moves the 4 MB median at 3.2 Mbit/s each way and a file at
+       `maxBytes` at 20; the pictures' 4 s (logos-main.ts) would refuse most videos. Speeds from
+       the service's host to either end are not measured yet. */
+    tryTimeoutMs: 20_000,
+    /* Three minutes leaves out 8 of the 342 shown today (2%) and keeps a file at the usual rate
+       under `maxBytes`: the three measured between 131 and 164 s were 18.8 to 20.9 MB. */
+    maxDurationMs: 180_000,
+    /* A megabit a second for the three minutes of `maxDurationMs` is 22.5 MB, and the largest file
+       measured at three minutes or less was 20.9 MB. A length is known before the fetch and a size
+       is not, so this is the second line, for a short video at an unusually high rate; it is also
+       what bounds memory (`concurrency`). */
+    maxBytes: 24 * 1024 * 1024,
+    /* Six hours, as the pictures wait. With "only a link not tried before" it means one try per
+       post per six hours at most however often a search finds the post again, so a file that
+       cannot be copied is not fetched over and over. */
+    retryAfterMs: 21_600_000, // six hours
+    /* Ten minutes: five passes on, long enough for a store hiccup or a slow host to clear, short
+       against a link's life (six hours at the least). Without it one bad pass used a post's link
+       up for good, and an older post is found again, with a new link, almost never (4 of 326 in a
+       day, 2026-12-06): a ten-minute store outage would have left every post it touched a still. */
+    retrySoonAfterMs: 600_000,
+    /* Four: forty minutes of trying, which outlasts a hiccup. A file that still will not come
+       (always too slow for `tryTimeoutMs`) then waits like any other miss, so a pass's two places
+       are not spent on it for the whole day its link lives. */
+    sameLinkTries: 4,
+    /* One minute, the pictures' margin (post-pics.ts): a fetch begun closer to the end than this
+       would be refused halfway and recorded as the host's failure. */
+    expiryMarginMs: 60_000,
   },
 
   /* The owner, 2026-10-18: let the disk grow past 8 GB, tell me at 80% and when the bill heads over

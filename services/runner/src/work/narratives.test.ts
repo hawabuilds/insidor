@@ -504,6 +504,30 @@ test('★ the same character in a new scene: the $hello man by a river joins the
   assert.equal(asked.length, 2, JSON.stringify(asked));
 });
 
+test('★ a second picture only after the first one\'s yes: a no on the closest picture asks nothing more; a yes asks the second the next pass, and both yeses join', async () => {
+  const pair: StoredNarrative = { id: 'n-man', members: ['anchor', 'other'], anchor: 'anchor', shown: true, firstShownAtMs: NOW - 4 * DAY, postsChangedAtMs: NOW - 4 * DAY, title: 'Meme Man', titlePosts: 2, newestPostAtMs: NOW - 4 * DAY, early: [] };
+  /* The swimmer is closest to the anchor (cos 0.5), and in the band with the second picture too (cos 0.6); the two pictures are far apart, so the archive keeps both. */
+  const pictures: Record<string, Float32Array> = { anchor: unit(0), other: unit(1.1), swimmer: unit(0.5) };
+  const run = async (answer: (b: string) => 'yes' | 'no') => {
+    const asked: string[] = [];
+    const s = setup([row('swimmer', { proposedName: 'SWIMMER' })], { swimmer: unit(0) }, 'live', [], [], () => [pair], CHARACTER_ON, {
+      vectors: async (ids: readonly string[], _space: string, kind: 'post' | 'picture') => new Map(ids.flatMap((id) => { const v = kind === 'picture' ? pictures[id] : unit(0); return v === undefined ? [] : [[id, v] as const]; })),
+      openMembers: async () => [{ narrativeId: 'n-man', itemId: 'anchor' }, { narrativeId: 'n-man', itemId: 'other' }],
+      media: async (ids: readonly string[]) => new Map(ids.map((id) => [id, [{ kind: 'image', uri: `https://pics.invalid/${id}.jpg` }]] as const)),
+      pictureUris: async (ids: readonly string[]) => new Map(ids.map((id) => [id, `https://pics.invalid/${id}.jpg`] as const)),
+    }, { ask: async (_a: string, b: string) => (asked.push(b), answer(b)), inherit: async (j: readonly unknown[]) => j.length });
+    const first = await s.grouper.pass();
+    const second = await s.grouper.pass();
+    return { asked, joined: (first.joinedCharacter ?? 0) + (second.joinedCharacter ?? 0) };
+  };
+  const no = await run(() => 'no');
+  assert.deepEqual(no.asked, ['https://pics.invalid/anchor.jpg'], 'the closest picture said no: the second is never asked');
+  assert.equal(no.joined, 0);
+  const yes = await run(() => 'yes');
+  assert.deepEqual(yes.asked, ['https://pics.invalid/anchor.jpg', 'https://pics.invalid/other.jpg'], 'the second is asked only once the first said yes');
+  assert.equal(yes.joined, 1);
+});
+
 test('★ off, nothing is asked and nothing joins', async () => {
   const man: StoredNarrative = { id: 'n-man', members: ['anchor'], anchor: 'anchor', shown: true, firstShownAtMs: NOW - 4 * DAY, postsChangedAtMs: NOW - 4 * DAY, title: 'Meme Man', titlePosts: 1, newestPostAtMs: NOW - 4 * DAY, early: [] };
   const pictures: Record<string, Float32Array> = { anchor: unit(0), swimmer: unit(0.5) };

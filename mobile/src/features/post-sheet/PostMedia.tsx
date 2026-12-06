@@ -22,10 +22,10 @@
  * link to the post: the one way out of the media, and only then (the owner, 2026-10-13). Never a
  * play button that does nothing. A picture shows no link: there is nothing more to see.
  *
- * ★ A TIKTOK VIDEO PLAYS IN TIKTOK'S OWN PLAYER (`tiktokId`, TikTokPlayer.tsx). Its file is a 403 to
- * any page but TikTok's (tiktok-player.ts), so it never has a `playUrl`; with the post's id their
- * player sits in the same box, over the cover, and a tap on its own play button starts it with
- * sound (a tap on ours could only start it muted). If that player cannot play, it is the still with "Play on TikTok", as above.
+ * ★ A TIKTOK VIDEO WE HOLD NO COPY OF PLAYS IN TIKTOK'S OWN PLAYER (`tiktokId`, TikTokPlayer.tsx).
+ * One we hold a copy of has a `playUrl` and plays here like any video (2026-12-06). Without a copy,
+ * with the post's id their player sits in the same box, over the cover, and a tap on its own play
+ * button starts it with sound (a tap on ours could only start it muted). If that player cannot play, it is the still with "Play on TikTok", as above.
  *
  * ★ OUR STORED COPY OF THE PICTURE FIRST (`posterFile`, at the sheet's 1080 pixels; shared/post-pic.ts),
  * then the source's link: the source's signed link expires — a short-video cover about a day after
@@ -62,6 +62,7 @@ import { useScreenActive } from '../../shared/screen-active.ts';
 import { useDismiss, useSwipeClose } from '../../shared/ui/dismiss.ts';
 import { postPicSources } from '../../shared/post-pic.ts';
 import { CloseIcon } from '../../shared/ui/icons.tsx';
+import { FeedTikTok } from '../../shared/ui/FeedTikTok.tsx';
 import { POST_PIC_BASE } from '../../shared/ui/post-pic-base.ts';
 import { TikTokPlayer } from './TikTokPlayer.tsx';
 import { FullIcon, OpenIcon, PauseIcon, PlayFillIcon, SoundOffIcon, SoundOnIcon } from './sheet-icons.tsx';
@@ -97,7 +98,8 @@ export interface PostMediaProps {
 }
 
 /** What the full-screen viewer shows: the picture, or the video from a time, with or without sound. */
-export type Full = { readonly kind: 'picture' } | { readonly kind: 'video'; readonly at: number; readonly muted: boolean; readonly loop: boolean };
+/** `tiktok`: a TikTok video, played full screen in TikTok's own player (see `Viewer`). */
+export type Full = { readonly kind: 'picture' } | { readonly kind: 'video'; readonly at: number; readonly muted: boolean; readonly loop: boolean } | { readonly kind: 'tiktok'; readonly id: string; readonly link: string };
 
 export function PostMedia({ media: given, height, onGone, postUrl = null, sourceLabel = null, tiktokId = null }: PostMediaProps) {
   const [broken, setBroken] = useState(false);
@@ -142,6 +144,11 @@ export function PostMedia({ media: given, height, onGone, postUrl = null, source
  * picture or video whole at its own shape, a 44px X at the top right. Closes with the X, a swipe
  * down, back or Escape, one layer like any pop-up (shared/ui/dismiss.ts), back to where it opened.
  * Shared with the For You card (shared/ui/PostRow.tsx), so a tap on a card's media opens the same view.
+ *
+ * A TikTok video (2026-12-06, the owner: "doesn't expand like X") has no file we can play, so full
+ * screen holds TikTok's own player, carrying on by itself, muted, with its volume button. If TikTok
+ * will not play it (its usage limit), the still stays with a link to watch it on TikTok, never an
+ * empty black screen.
  */
 export function Viewer({ media, full, onClose }: { media: Pick<SheetMedia, 'playUrl' | 'posterUrl'>; full: Full; onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -156,7 +163,9 @@ export function Viewer({ media, full, onClose }: { media: Pick<SheetMedia, 'play
   }, [full]);
   return createPortal(
     <div ref={panel} className={own['viewer']} role="dialog" aria-modal="true" aria-label="Full screen" data-sheet-grab>
-      {full.kind === 'video' && media.playUrl !== null ? (
+      {full.kind === 'tiktok' ? (
+        <TikTokFull id={full.id} link={full.link} poster={media.posterUrl} />
+      ) : full.kind === 'video' && media.playUrl !== null ? (
         <video
           ref={video}
           className={own['viewerMedia']}
@@ -176,6 +185,24 @@ export function Viewer({ media, full, onClose }: { media: Pick<SheetMedia, 'play
       </button>
     </div>,
     document.body,
+  );
+}
+
+/** A TikTok full screen: its player, or the still and a link to TikTok once the player cannot play. */
+function TikTokFull({ id, link, poster }: { id: string; link: string; poster: string }) {
+  const [gone, setGone] = useState(false);
+  const fail = useCallback(() => setGone(true), []);
+  return gone ? (
+    <>
+      <img className={own['viewerMedia']} src={poster} alt="" />
+      <a className={`${own['out']} ${own['viewerOut']}`} href={link} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+        Watch on TikTok <OpenIcon size={14} />
+      </a>
+    </>
+  ) : (
+    <div className={own['viewerMedia']}>
+      <FeedTikTok id={id} poster={poster} whole big onFail={fail} />
+    </div>
   );
 }
 

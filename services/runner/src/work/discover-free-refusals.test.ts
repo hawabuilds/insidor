@@ -187,7 +187,7 @@ test('★ from the first free refusal the rest of the ask goes side by side; an 
   const bad = await pass((lang, _page, nth) => (lang === 'en' && nth === 0 ? 'free' : one(lang, 0, 0)), { took: pause });
   assert.equal(bad.result.failed, 0);
   assert.deepEqual(bad.asks.slice(0, LANGS.length).map((a) => a.lang), LANGS, 'the first round is still asked in its order');
-  assert.deepEqual(bad.asks.slice(0, LANGS.length).map((a) => a.beside), [0, 0, 1, 2, 3], 'English was refused alone; the other four went out together');
+  assert.deepEqual(bad.asks.slice(0, LANGS.length).map((a) => a.beside), [0, 0, 1, 2, 2], 'English was refused alone; the other four went out side by side, three at most');
   assert.ok(Math.max(...bad.asks.map((a) => a.beside)) < SIDE_BY_SIDE);
   assert.equal(count(bad.stored, 'en'), 1, 'and English was asked again in the next round');
 });

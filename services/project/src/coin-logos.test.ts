@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { MAX_ATTEMPTS, mirrorPass, resolveCoin, shownSetSql, shownSql, type DueCoin, type MirrorDeps } from './coin-logos.ts';
+import { MAX_ATTEMPTS, mirrorPass, REFRESH_ALERT_COINS_SQL, resolveCoin, shownSetSql, shownSql, type DueCoin, type MirrorDeps } from './coin-logos.ts';
 
 const A = 'So1aNaCoinMint1111111111111111111111111pmp';
 const coin = (over: Partial<DueCoin> = {}): DueCoin => ({ address: A, metadataUri: 'https://ipfs.example/ipfs/doc', metadataImage: null, lastOutcome: null, attempts: 0, ...over });
@@ -132,7 +132,7 @@ test('the launchpad stops being asked this pass after it fails in a row', async 
 
 test('★ only coins the app shows are due: no backfill of every coin we hold, and the watchlist only when readable', async () => {
   const withPeople = shownSetSql(true);
-  for (const t of ['public.rising_row', 'public.feed_post', 'public.same_name_coin', 'internal.coin_post_link', 'public.story_view', 'public.history_coin', 'people.watch_coin', 'people.alert', 'people.post_watch']) {
+  for (const t of ['public.rising_row', 'public.feed_post', 'public.same_name_coin', 'internal.coin_post_link', 'public.story_view', 'public.history_coin', 'people.watch_coin', 'internal.alert_coin', 'people.post_watch']) {
     assert.ok(withPeople.includes(t), t);
   }
   assert.ok(!withPeople.includes('public.coin_name'));
@@ -152,6 +152,16 @@ test('★ only coins the app shows are due: no backfill of every coin we hold, a
   const due = asked.find((s) => s.includes('with shown')) ?? '';
   assert.ok(due.includes('public.feed_post') && !due.includes('people.'));
   assert.ok(d.logged.some(([m]) => m.includes('watchlist')));
+  assert.ok(!asked.some((s) => s.includes('internal.alert_coin')), 'no watchlist: the alerts are not read');
+});
+
+test('★ the alerts\' coins are refreshed from the newest alerts only, before the shown set is read', async () => {
+  assert.ok(REFRESH_ALERT_COINS_SQL.includes('a.at >= coalesce((select max(seen_at) from internal.alert_coin)'));
+  const asked: [string, readonly unknown[]][] = [];
+  await mirrorPass(deps({ db: sizedDb({ address: A, metadata_uri: null, metadata_image: null, last_outcome: null, attempts: 0 }, asked) }));
+  const refresh = asked.findIndex(([s]) => s.includes('insert into internal.alert_coin'));
+  const shown = asked.findIndex(([s]) => s.includes('with shown'));
+  assert.ok(refresh >= 0 && refresh < shown, 'refreshed, then read');
 });
 
 /** A database stand-in: 0071 and 0102 run, one due coin, every statement kept. */

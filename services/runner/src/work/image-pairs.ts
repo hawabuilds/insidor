@@ -42,6 +42,18 @@ export interface PairCap {
   readonly perDay: number;
   /** Count only answers whose prompt id starts with this; absent: every answer. */
   readonly promptPrefix?: string;
+  /**
+   * ★ Spread over the UTC day: by now at most `perDay` times the share of the day gone plus this much
+   * ahead may have been asked; absent or null, the whole day at once. An hour not spent is kept for later.
+   */
+  readonly paceAheadMs?: number | null;
+}
+
+/** How many of the day's `perDay` questions may have been asked by `now` (see `PairCap.paceAheadMs`). */
+export function pairsAllowedBy(now: number, perDay: number, paceAheadMs: number | null | undefined): number {
+  if (paceAheadMs === null || paceAheadMs === undefined) return perDay;
+  const intoDay = now - Math.floor(now / DAY_MS) * DAY_MS;
+  return Math.min(perDay, Math.floor((perDay * Math.min(DAY_MS, intoDay + paceAheadMs)) / DAY_MS));
 }
 
 export async function checkPair(deps: PairCheckDeps, itemUri: string, memberUri: string, cap?: PairCap): Promise<SameSubjectAnswer | null> {
@@ -56,8 +68,9 @@ export async function checkPair(deps: PairCheckDeps, itemUri: string, memberUri:
   const now = deps.now();
   const perDay = cap?.perDay ?? deps.policy.group.image.pairChecksPerDay;
   const asked = await deps.pairs.countSince((Math.floor(now / DAY_MS) * DAY_MS) as Millis, cap?.promptPrefix);
-  if (asked >= perDay) {
-    deps.log.info('picture-pair checks at the day\'s cap; this pair carries no picture evidence', { cap: perDay, prompt: cap?.promptPrefix ?? 'all' });
+  const allowed = pairsAllowedBy(now, perDay, cap?.paceAheadMs);
+  if (asked >= allowed) {
+    deps.log.info('picture-pair checks at the day\'s cap or its pace so far; this pair carries no picture evidence yet', { cap: perDay, allowedByNow: allowed, prompt: cap?.promptPrefix ?? 'all' });
     return null;
   }
 

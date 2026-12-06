@@ -89,6 +89,18 @@ test("★ the configured scraper's flattened post becomes the same Item: text, a
   assert.equal(toAuthor(SCRAPER_POST, 0 as never)?.handle, 'zookeeperdiary');
 });
 
+test('a post from the scraper paths is stored as it always was: a cover with a length, and no file link', async () => {
+  const { SCRAPER_POST } = await import('./__fixtures__/posts.ts');
+  for (const raw of [SCRAPER_POST, WITH_SOUND, STITCH]) {
+    const entry = toItem(raw, AT).media[0];
+    assert.ok(entry !== undefined);
+    assert.deepEqual(Object.keys(entry).sort(), ['durationMs', 'height', 'kind', 'uri', 'width']);
+  }
+  /* The platform's own object names its file `playAddr` and `downloadAddr`: neither is our field, and neither is kept. */
+  const own = toItem({ id: '1', video: { cover: 'https://p16.example/c.jpeg', duration: 9, playAddr: 'https://v16.example/a', downloadAddr: 'https://v16.example/b' } }, AT);
+  assert.deepEqual(own.media, [{ kind: 'image', uri: 'https://p16.example/c.jpeg', width: null, height: null, durationMs: 9_000 }]);
+});
+
 test("the account's follower count, name and picture are kept from the scraper's spelling", () => {
   const a = toAuthor({ id: '1', authorMeta: { id: '6900', name: 'zoo', nickName: 'Zoo Keeper', fans: 52_000, avatar: 'https://p16-sign.tiktokcdn.com/a.jpeg' } }, 5 as never);
   assert.deepEqual(a?.audience, { value: 52_000, fidelity: { kind: 'exact' }, observedAt: 5 });

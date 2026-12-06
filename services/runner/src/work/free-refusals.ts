@@ -24,9 +24,16 @@
  *   SIDE_BY_SIDE  once any language of an ask has been refused for nothing, the rest of that ask
  *                 keeps up to this many pages in flight instead of one, so one language's seventeen
  *                 seconds are no longer every other language's. An ask the supplier answers is paged
- *                 one language at a time, exactly as before: a good day does not change. Above the
- *                 thirteen languages a search has today, and far under the 200 requests a second the
- *                 supplier documents.
+ *                 one language at a time, exactly as before: a good day does not change. The same
+ *                 number bounds an ask asked side by side from its first page (`feed.paging.sideBySide`).
+ *
+ * ★ THREE, NOT SIXTEEN (2026-12-06). The supplier documents 200 requests a second, but on 6 Dec, while
+ * its search refused about half our asks for hours, it told us to keep our rate very low. Sixteen in
+ * flight had doubled our busiest moments since 3 Dec (11 → 22 billed pages in ten seconds at the 99th
+ * percentile, 16 → 48 at the most), and a refusal sent the rest of its ask out sixteen wide, so we
+ * were busiest exactly when the supplier was failing. Three keeps thirteen first pages inside the
+ * one-minute deadline at the usual two to three seconds a page; on a slow or refusing hour, the
+ * languages not reached keep their windows open for the next pass, as they always have.
  *
  * Its own file because the discover pass (discover.ts) and the lane searches (lane-search.ts) must
  * give up after the same number of asks, and neither owns the other.
@@ -40,4 +47,4 @@
 export const FREE_REASKS = 3;
 
 /** How many pages an ask keeps in flight once the supplier has refused one of its pages for nothing. */
-export const SIDE_BY_SIDE = 16;
+export const SIDE_BY_SIDE = 3;

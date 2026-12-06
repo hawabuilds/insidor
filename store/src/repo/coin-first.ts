@@ -169,9 +169,11 @@ export class PgCoinFirstRepo {
   /**
    * The posts tied by the own links of observed coins launched since `sinceMs` that have traded at
    * `minCapUsd` or more since their launch (a market reading, or the trade feed's minute), each with
-   * what we hold of it and the route's record; oldest launch first, at most `limit`.
+   * what we hold of it and the route's record; oldest launch first, at most `limit`. Links to the
+   * posts of `excluded` sources are left out: the runner passes the switched-off ones, whose links
+   * are recorded and never read (runner work/coin-links.ts), so they take no row, read slot or record.
    */
-  async running(sinceMs: Millis, minCapUsd: number, limit: number): Promise<readonly CoinFirstRow[]> {
+  async running(sinceMs: Millis, minCapUsd: number, limit: number, excluded: readonly string[] = []): Promise<readonly CoinFirstRow[]> {
     return this.#guard([] as readonly CoinFirstRow[], async () => {
       const rows = await this.#db.query<{
         item_id: string; source: string; source_item_id: string; link: string | null; via: 'link' | 'hop'; address: string; launched_at: Date | string;
@@ -183,6 +185,7 @@ export class PgCoinFirstRepo {
              from internal.coin_post_link l
              join public.asset a on a.asset_key = l.asset_key
             where l.found_at >= $1 and a.origin = any($2::text[]) and a.first_seen_at >= $1
+              and l.source <> all($5::text[])
          ), running as (
            select c.* from coins c
             where coalesce((select max(r.market_cap_usd) from public.market_reading r
@@ -197,6 +200,7 @@ export class PgCoinFirstRepo {
          ), links as (
            select r.address, r.launched_at, l.source, l.source_item_id, l.link, l.source || ':' || l.source_item_id as linked_id
              from running r join internal.coin_post_link l on l.asset_key = r.asset_key
+            where l.source <> all($5::text[])
          ), ties as (
            select distinct k.address, k.launched_at, k.source, k.source_item_id, k.link, k.linked_id as item_id, 'link' as via from links k
          )
@@ -210,7 +214,7 @@ export class PgCoinFirstRepo {
            left join internal.coin_first_post c on c.item_id = t.item_id
           order by t.launched_at, t.item_id, t.address
           limit $4`,
-        [toTimestamp(sinceMs), [...OBSERVED_ASSET_ORIGINS], minCapUsd, limit],
+        [toTimestamp(sinceMs), [...OBSERVED_ASSET_ORIGINS], minCapUsd, limit, [...excluded]],
       );
       return rows.map((r) => ({
         itemId: r.item_id,

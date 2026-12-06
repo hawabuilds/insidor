@@ -23,6 +23,7 @@ const KINETICS: KineticsPolicy = {
   slowTauMin: 360,
   stepSafetyFactor: 1,
   minElapsedMs: 30_000,
+  maxElapsedMs: 2_147_483_647,
   nonMonotonicTolerance: 0.02,
 };
 
@@ -138,4 +139,15 @@ test('a measured rate is per minute over the interval actually elapsed', () => {
   assert.equal(rate.perMin, 60);
   assert.equal(rate.overMs, 2 * MINUTE);
   assert.equal(rate.level, 220);
+});
+
+test('a reading from further back than a stored interval holds is no prior: the level is kept, no pace is made', () => {
+  const DAY = 1_440 * MINUTE;
+  const rate = emitRate(reading(1_000, 0, EXACT), reading(9_000, 47 * DAY, EXACT), false, KINETICS);
+  assert.equal(rate.kind, 'censored');
+  if (rate.kind !== 'censored') return;
+  assert.equal(rate.reason, 'no_prior');
+  assert.equal(rate.lastLevel, 9_000);
+  const edge = emitRate(reading(1_000, 0, EXACT), reading(9_000, KINETICS.maxElapsedMs, EXACT), false, KINETICS);
+  assert.equal(edge.kind, 'measured', 'the longest interval that can be stored is still a rate, as before');
 });

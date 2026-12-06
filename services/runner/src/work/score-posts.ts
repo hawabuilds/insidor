@@ -191,7 +191,7 @@ export function subjectFor(item: Item, p: Policy, precedents: readonly JudgePrec
 /** The subject with a huge account's share beside it (Policy.judge.resurface); unchanged without one. */
 export const withShare = (subject: JudgeSubject, share: JudgeShare | undefined): JudgeSubject => (share === undefined ? subject : { ...subject, sharedBy: share });
 
-/** The source held to the short-video bars (Policy.rising.shortVideoReachScale): the projector applies the same. */
+/** The source held to For You's short-video bar (Policy.rising.shortVideoFypScale): the projector applies the same. */
 const SHORT_VIDEO_SOURCE = 'tiktok';
 
 /** The store's read of what posts quote (PgItemRepo.quotedOf). */
@@ -313,7 +313,7 @@ export async function scorePosts(deps: ScoringDeps): Promise<ScoringResult> {
   const readings = await deps.items.reachReadings([...wide, ...stale].map((i) => i.itemId), since);
   const backfilled = await deps.items.backfilled(wide.map((i) => i.itemId));
   const reaches = (item: Item): boolean =>
-    clearsReachBar('fyp', readings.get(String(item.itemId)) ?? [], item.postedAt, deps.policy, String(item.source) === SHORT_VIDEO_SOURCE ? deps.policy.rising.shortVideoReachScale : 1);
+    clearsReachBar('fyp', readings.get(String(item.itemId)) ?? [], item.postedAt, deps.policy, String(item.source) === SHORT_VIDEO_SOURCE ? deps.policy.rising.shortVideoFypScale : 1);
   const rescoring = stale.filter(reaches).slice(0, r.rescorePerPass);
   const queue = [...wide.filter((item) => backfilled.has(String(item.itemId)) || reaches(item)).slice(0, r.postsPerPass), ...rescoring];
   const result = await judgeQueue(deps, queue, { rescoring, junkFit, kindLabel, now });

@@ -659,7 +659,20 @@ export function narrativeGrouper(deps: NarrativeDeps) {
       return a !== undefined && a !== 'yes';
     };
     const asks = characterAsks(candidates, narratives, new Set(joined.keys()), blocked, settled, p);
-    const fresh = asks.filter((x) => !characterAnswered.has(characterAskId(x.postId, x.narrativeId, x.entryId))).slice(0, c.perPass);
+    /* ★ THE MOST ALIKE FIRST, AND A SECOND PICTURE ONLY AFTER A YES ON THE FIRST (2026-12-06). A join needs a
+       yes on every picture asked, and both were asked at once, so a no on the first wasted the second; and a
+       pass took its questions in the order the candidates came. Now each pass asks the closest pairs of all,
+       and a narrative's second picture waits for the first's yes (asked the next pass). Same joins, fewer questions. */
+    const firstOf = new Map<string, string>();
+    for (const x of asks) if (!firstOf.has(`${x.postId}|${x.narrativeId}`)) firstOf.set(`${x.postId}|${x.narrativeId}`, x.entryId);
+    const firstSaidYes = (x: (typeof asks)[number]): boolean => {
+      const first = firstOf.get(`${x.postId}|${x.narrativeId}`);
+      return first === x.entryId || (first !== undefined && characterAnswered.get(characterAskId(x.postId, x.narrativeId, first)) === 'yes');
+    };
+    const fresh = asks
+      .filter((x) => !characterAnswered.has(characterAskId(x.postId, x.narrativeId, x.entryId)) && firstSaidYes(x))
+      .sort((l, r) => r.score - l.score)
+      .slice(0, c.perPass);
     if (fresh.length > 0) {
       try {
         const uris = await pictureUris.call(deps.repo, [...new Set(fresh.flatMap((x) => [x.postId, x.entryId]))], p.group.image.space);

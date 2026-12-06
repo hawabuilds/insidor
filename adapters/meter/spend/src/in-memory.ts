@@ -78,6 +78,17 @@ export interface InMemoryMeterOptions {
    * never paused by its own line. Absent, every line binds, as it always did.
    */
   readonly vendorLinesWarnOnly?: boolean;
+  /**
+   * ★ LINES THAT STOP WHATEVER `vendorLinesWarnOnly` SAYS: per vendor, dollars a day, paced over the
+   * UTC day so a busy morning cannot spend the evening's share (`stopLinesPaceAheadMs` ahead of the
+   * day's fraction). The owner's hard cap on the short-video sources (2026-12-06: $3 a day for
+   * TikTok and Instagram together) is one: unlike the supplier lines it is a promise about the bill,
+   * not a warning. A vendor here is held to this line AND to the total; its warn-only line, if any,
+   * still only warns.
+   */
+  readonly stopLinesUsd?: Readonly<Record<string, number>>;
+  /** How far ahead of the day's fraction a stop line may run; absent, the whole line from midnight. */
+  readonly stopLinesPaceAheadMs?: number;
   /** Injected, never `Date.now` — a meter that reads a clock cannot be replayed. */
   readonly now: () => number;
   /**
@@ -181,6 +192,13 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
     return vendorCap === undefined ? opts.dailyCapUsd : Math.min(vendorCap, opts.dailyCapUsd);
   };
 
+  /** A stop line's share spendable by now, on its own pace. */
+  const stopPaced = (cap: number): number => {
+    if (opts.stopLinesPaceAheadMs === undefined) return cap;
+    const at = opts.now();
+    return cap * Math.min((at - dayStart(at) + opts.stopLinesPaceAheadMs) / DAY_MS, 1);
+  };
+
   /** The share of a line spendable by now: all of it unpaced, the day's fraction paced. */
   const paced = (cap: number): number => {
     if (opts.paceAheadMs === undefined) return cap;
@@ -214,6 +232,11 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
       rollover(opts.now());
       if (spentUsd() + usd > opts.dailyCapUsd * opts.softStop) return false;
       if (paceSpentUsd() + usd > paced(opts.dailyCapUsd) * opts.softStop) return false;
+      const stopLine = opts.stopLinesUsd?.[vendor];
+      if (stopLine !== undefined) {
+        if (spentUsd(vendor) + usd > stopLine) return false;
+        if (paceSpentUsd(vendor) + usd > stopPaced(stopLine)) return false;
+      }
       if (opts.vendorLinesWarnOnly === true) return true;
       const vendorCap = vendorCapFor(vendor);
       if (vendorCap !== undefined && spentUsd(vendor) + usd > vendorCap * opts.softStop) return false;
@@ -232,6 +255,18 @@ export function inMemoryMeter(opts: InMemoryMeterOptions): InMemoryMeter {
       rollover(opts.now());
       const capUsd = capFor(vendor);
       const spent = spentUsd(vendor);
+      /* A stop line is the vendor's line whatever else is set: its cap, its pace, and what is left of both. */
+      const stopLine = vendor === undefined ? undefined : opts.stopLinesUsd?.[vendor];
+      if (stopLine !== undefined) {
+        const stopAtUsd = Math.min(stopPaced(stopLine), paced(opts.dailyCapUsd) * opts.softStop);
+        return {
+          capUsd: Math.min(stopLine, opts.dailyCapUsd),
+          spentUsd: spent,
+          stopAtUsd,
+          remainingUsd: Math.max(Math.min(stopPaced(stopLine) - paceSpentUsd(vendor), stopLine - spent, paced(opts.dailyCapUsd) * opts.softStop - paceSpentUsd(), opts.dailyCapUsd * opts.softStop - spentUsd()), 0),
+          unrecordedUsd: 0,
+        };
+      }
       /* A warn-only vendor line stops nothing: what may be spent is what the total has left. */
       if (opts.vendorLinesWarnOnly === true && vendor !== undefined) {
         const totalStop = paced(opts.dailyCapUsd) * opts.softStop;

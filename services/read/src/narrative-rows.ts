@@ -23,6 +23,7 @@
  */
 
 import { listedMedia } from './card-media.ts';
+import { copyRead, readWithCopy } from './post-video.ts';
 import type { Db } from './queries.ts';
 import { cardText } from './translations.ts';
 
@@ -36,10 +37,12 @@ function unescaped(t: string): string {
   return t.replace(/&(amp|lt|gt|quot|#39|#x27);/g, (_, e: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'" })[e] ?? _);
 }
 
-export const ROW_POSTS_SQL = `
-select i.item_id, i.media, to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
-  from public.item i left join public.author a on a.author_key = i.author_key
- where i.item_id = any($1::text[])`;
+/** `$1` post ids: each post's face and media, the media with our copy of its video when we hold one (post-video.ts). */
+export const ROW_POSTS = copyRead('i', 'vc', (media, join) => `
+select i.item_id, ${media} as media, to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
+  from public.item i left join public.author a on a.author_key = i.author_key ${join}
+ where i.item_id = any($1::text[])`);
+export const ROW_POSTS_SQL = ROW_POSTS.sql;
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -74,7 +77,7 @@ export async function withRowFaces(db: Db, cards: readonly unknown[]): Promise<r
   if (ids.length === 0) return cards;
   let rows: readonly Record<string, unknown>[];
   try {
-    rows = await db.query(ROW_POSTS_SQL, [[...new Set(ids)]]);
+    rows = await readWithCopy(db, ROW_POSTS, [[...new Set(ids)]]);
   } catch (e) {
     if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '42P01') return cards;
     throw e;

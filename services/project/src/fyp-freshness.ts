@@ -54,7 +54,8 @@ export function freshForYou(
   scale = 1,
 ): boolean {
   const r = policy.rising;
-  if (nowMs - postedAtMs <= r.fypMaxAgeMs) return true;
+  /* A short video (its bars scaled) has its own age on For You: two days, not six hours (`shortVideoMaxAgeMs`). */
+  if (nowMs - postedAtMs <= (scale !== 1 ? r.shortVideoMaxAgeMs : r.fypMaxAgeMs)) return true;
   const growth = recentGrowthPerMinute(views, nowMs, policy);
   return growth !== null && growth >= r.fypStillGrowingPerMinute * scale;
 }

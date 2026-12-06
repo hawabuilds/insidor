@@ -25,6 +25,15 @@ const MS_PER_HOUR = 3_600_000;
 /** Every lane a stored post can be credited to (0025, 0030, 0061, 0083, 0084, 0088, 0097, 0115). */
 export type FoundLane = FeedLane | 'watch' | 'trend' | 'creator' | 'coin_link' | 'x_repost' | 'trending' | 'middle' | 'learned_tag' | 'narrative_name' | 'quote' | 'account';
 
+/** Views per hour since posting at or over `minPerHour`; 0 lets every video through. */
+export function fastEnough(item: Item, at: Millis, minPerHour: number): boolean {
+  if (!(minPerHour > 0)) return true;
+  const views = item.counters.reach?.value ?? null;
+  if (views === null || item.postedAt === null) return false;
+  /* Ten minutes at the least: a two-minute-old video's first hundred views are not a rate yet. */
+  return views / Math.max(1 / 6, (at - item.postedAt) / MS_PER_HOUR) >= minPerHour;
+}
+
 export function storeArrivals(
   repos: { readonly authors: PgAuthorRepo; readonly items: PgItemRepo; readonly observations: PgObservationRepo },
   policy: Policy,
@@ -48,9 +57,13 @@ export function storeArrivals(
        are stored and never judged. A post with no time is not shown to be fresh, so it is not. */
     /* The finders' word and creator asks (work/search-words.ts, 0083) and the learned-tag lane (0088)
        are the same kind of ask as the watch list's and are held to the same age. */
+    /* ★ AND ONLY THE FAST ONES (`feed.watchMinReachPerHour`, 2026-12-06): a search by word on the
+       short-video source returns the most-engaged videos of any age and pace, and only the young ones
+       gaining fast are worth the judge. Views per hour since posting, as found; a video with no view
+       count is not shown to be fast, so it is not credited either. */
     const credited =
       lane === 'watch' || lane === 'trend' || lane === 'creator' || lane === 'learned_tag'
-        ? items.filter((item) => item.postedAt !== null && now() - item.postedAt <= policy.feed.watchMaxAgeMs)
+        ? items.filter((item) => item.postedAt !== null && now() - item.postedAt <= policy.feed.watchMaxAgeMs && fastEnough(item, now(), policy.feed.watchMinReachPerHour))
         : items;
     if (lane !== null) await repos.items.markFoundBy(credited.map((item) => item.itemId), lane, now());
 

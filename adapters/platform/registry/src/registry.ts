@@ -78,9 +78,12 @@ import {
   SC_VENDOR as TIKTOK_SECOND_VENDOR,
   lastCreditReading as tiktokSecondVendorCredits,
   httpClient as tiktokHttpClient,
+  parseLink as tiktokParseLink,
+  tiktokGatePlatform,
   tiktokPlatform,
 } from '@insidor/platform-tiktok';
-import type { TikTokAdapterDeps } from '@insidor/platform-tiktok';
+import type { TikTokAdapterDeps, TikTokGateDeps } from '@insidor/platform-tiktok';
+import { GATE_KEY, GATE_VENDOR, gateClient, gateCredentials } from '@insidor/gate-kit';
 import {
   CREDENTIALS as X_CREDENTIALS,
   SOURCE as X_SOURCE,
@@ -89,9 +92,11 @@ import {
   clientConfig as xClientConfig,
   expandShortLink as xExpandShortLink,
   httpClient as xHttpClient,
+  parseLink as xParseLink,
   xPlatform,
 } from '@insidor/platform-x';
 import type { XAdapterDeps } from '@insidor/platform-x';
+import { SOURCE as INSTAGRAM_SOURCE, parseLink as instagramParseLink } from '@insidor/platform-instagram';
 /* The key accounts whose share counts whatever their followers (Policy.judge.resurface.keyAccountsOn): re-exported
    so the runner, which names no single platform, can read them. */
 export { KEY_ACCOUNTS, KEY_PEOPLE } from '@insidor/platform-x/key-accounts.ts';
@@ -127,6 +132,21 @@ export const SECOND_VIDEO_VENDOR = {
 export const SHORT_LINKS = { source: String(X_SOURCE), pattern: X_SHORT_LINK_PATTERN } as const;
 
 /**
+ * Each source's own post-link parser, for a caller that must recognise a post's URL whether or not
+ * the source is live: pure, free, and needing no credential. The coin-link finder records a coin's
+ * link to a post of a source that is switched off (the short-video source since 2026-10-20) from
+ * these, and reads nothing for it (the picture-and-reel source, which has no reader at all yet, is
+ * recorded the same way from 2026-12-06); without them a source switched off for its bill also stops the
+ * record of which coins its posts became, and the cost of switching it back on can no longer be
+ * weighed against what it would have caught. Here for the reason SUPPLIER_VENDORS is.
+ */
+export const LINK_PARSERS: readonly { readonly source: string; readonly parseLink: NonNullable<PlatformAdapter['parseLink']> }[] = [
+  { source: String(X_SOURCE), parseLink: xParseLink },
+  { source: String(TIKTOK_SOURCE), parseLink: tiktokParseLink },
+  { source: INSTAGRAM_SOURCE, parseLink: instagramParseLink },
+];
+
+/**
  * A link followed through every source's own short form, at most twice (a text post's short link
  * that leads to a short video's share link): the full post URL, or the link as given when it is
  * no short link. Null when a short link led nowhere. Free; a failed request throws.
@@ -142,7 +162,14 @@ export async function followLink(url: string, fetch: typeof globalThis.fetch): P
  * spec, so their absence is neither dormant nor misconfigured. A caller that hands the registry a
  * slice of its environment (the runner's config) must include these too, or the extra never arrives.
  */
-export const OPTIONAL_SOURCE_VARIABLES: readonly string[] = [TIKTOK_FEED_KEY];
+export const OPTIONAL_SOURCE_VARIABLES: readonly string[] = [TIKTOK_FEED_KEY, GATE_KEY];
+
+/**
+ * ★ THE SOCIAL API GATEWAY'S VENDOR TOKEN, for the runner's one hard line over both short-video
+ * sources (Policy.budget.shortVideoUsdPerDay, the owner's $3 a day for TikTok and Instagram
+ * together, 2026-12-06). Here for the reason SUPPLIER_VENDORS is.
+ */
+export const SHORT_VIDEO_GATE = { vendor: GATE_VENDOR } as const;
 
 /* ── what a source is supplied with, or why it is not ─────────────────── */
 
@@ -267,6 +294,28 @@ const BUILDERS = {
     build: (deps: RedditAdapterDeps) => redditPlatform(deps),
   },
 } as const satisfies Readonly<Record<string, SourceBuilder>>;
+
+/**
+ * ★ A SOURCE'S PREFERRED PATH: built INSTEAD of its BUILDERS entry whenever this one's credentials
+ * are all set; when they are not, the source falls back to its entry and is judged dormant or
+ * misconfigured by that entry's spec alone, exactly as before.
+ *
+ * The short-video source read through the social API gateway (2026-12-06). Not a third route inside
+ * the scraper adapter: with the gateway key set, the scraper and the old second vendor are not
+ * built at all, so neither can spend while their keys stay set on the services (tiktok gate.ts).
+ * Removing the gateway key is the switch back, and a configuration change, like every other here.
+ */
+const PREFERRED: Partial<Readonly<Record<KnownSource, SourceBuilder>>> = {
+  tiktok: {
+    spec: gateCredentials(String(TIKTOK_SOURCE)),
+    deps: (values: CredentialValues, runtime: PlatformRuntime): TikTokGateDeps => {
+      const gate = gateClient({ apiKey: values(GATE_KEY), fetch: runtime.fetch, now: runtime.now });
+      if (gate === null) throw new Error('the gateway key is blank');
+      return { gate, meter: runtime.meter, now: runtime.now };
+    },
+    build: (deps: TikTokGateDeps) => tiktokGatePlatform(deps),
+  },
+};
 
 export type KnownSource = keyof typeof BUILDERS;
 
@@ -462,8 +511,10 @@ export function resolvePlatforms(env: CredentialEnv, runtime: PlatformRuntime): 
   const results = new Map<KnownSource, Resolution>();
 
   for (const source of KNOWN_SOURCES) {
-    const builder = BUILDERS[source] as unknown as SourceBuilder;
-    const check: CredentialCheck = readCredentials(builder.spec, env);
+    const preferred = PREFERRED[source];
+    const preferredCheck: CredentialCheck | null = preferred === undefined ? null : readCredentials(preferred.spec, env);
+    const builder = preferred !== undefined && preferredCheck?.kind === 'ready' ? preferred : (BUILDERS[source] as unknown as SourceBuilder);
+    const check: CredentialCheck = preferredCheck?.kind === 'ready' ? preferredCheck : readCredentials(builder.spec, env);
 
     if (check.kind === 'dormant') {
       results.set(source, absent(source, 'dormant', check.missing));

@@ -288,3 +288,22 @@ test('the live set and the absent set together are always every known source', (
     assert.deepEqual(named, [...KNOWN_SOURCES].sort());
   }
 });
+
+/* ── the short-video source's preferred path (the social API gateway, 2026-12-06) ── */
+
+test('with the gateway key set, the short-video source is built on it alone, whatever else is set', () => {
+  const registry = resolvePlatforms({ ...TIKTOK_ONLY, SCRAPECREATORS_API_KEY: 'old-second', AGENTAPIGATE_API_KEY: 'gate-key' }, runtime);
+  const tiktok = registry.all().find((a) => String(a.id) === 'tiktok');
+  assert.ok(tiktok !== undefined);
+  assert.equal(tiktok.capabilities.billing, 'per-call');
+  const quote = tiktok.estimate({ kind: 'discover', query: { mode: 'keyword', term: 'cat', sinceMs: null, untilMs: null, limit: 20, cursor: null } });
+  assert.equal(quote.vendor, 'agentapigate');
+  assert.equal(tiktok.soundPosts, undefined, 'the old second vendor\'s sound search must not be reachable');
+  assert.equal(tiktok.trendingFeed, undefined, 'nor its recommendation feed');
+});
+
+test('with only the gateway key set, the short-video source is live; without it, it is judged as before', () => {
+  assert.deepEqual(ids(resolvePlatforms({ AGENTAPIGATE_API_KEY: 'gate-key' }, runtime).all()), ['tiktok']);
+  const half = resolvePlatforms({ APIFY_TOKEN: 'scrape-token', AGENTAPIGATE_API_KEY: '  ' }, runtime);
+  assert.equal(half.absent().find((a) => a.source === 'tiktok')?.configuration, 'misconfigured');
+});

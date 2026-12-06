@@ -12,7 +12,8 @@
  * WHERE EACH PART COMES FROM, and why this process may read it: the post and its sheet facts from
  * public.rising_row (the projector read observation and the crypto reads, which this role cannot);
  * the author's name, picture and count from public.author; the found time and media from
- * public.item; the coins from public.same_name_coin and the post's own coin link, their names and
+ * public.item, with our copy of a short video's file from public.post_video (0214, post-video.ts);
+ * the coins from public.same_name_coin and the post's own coin link, their names and
  * launches from public.coin_name and public.asset. Market numbers come from the market source's
  * keyless token read, once per post per `keepMs`, the same read the Portfolio tab prices with.
  *
@@ -36,7 +37,8 @@
  * What breaks if changed carelessly: `picture_url` arrives through `to_jsonb(a)`, so this reads the
  * same before and after migration 0067 adds the column; naming the column directly would make every
  * sheet a 500 until the migration ran. And a video's file is passed on only when it is an https mp4
- * link the source serves unsigned: anything else would be a blank player.
+ * link the source serves unsigned, or our own copy of the file (post-video.ts): anything else would
+ * be a blank player.
  */
 
 import { notAdult } from './adult-posts.ts';
@@ -46,6 +48,7 @@ import type { Logger } from './log.ts';
 import type { Db, Row } from './queries.ts';
 import { buildStoryPosts, buildStorySheet } from './story-sheet.ts';
 import { fileOf, pictureFiles, pictureLinks, withFile } from './post-pics.ts';
+import { copyRead, readWithCopy } from './post-video.ts';
 import { quoteFaces, withQuoteFace } from './quote-faces.ts';
 import { scamAmong } from './scam-coins.ts';
 import { withTranslations } from './translations.ts';
@@ -54,35 +57,44 @@ import { sheetMedia } from './sheet-media.ts';
 
 export { sheetMedia };
 
-/** The post on whichever feed holds it, For You first. */
-export const SHEET_POST_SQL = `
-select r.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::text as follower_count,
+/**
+ * The post on whichever feed holds it, For You first. Its media carries our copy of its video as
+ * the file to play when we hold one (post-video.ts), so a short video plays in the sheet's own
+ * player; a database without the copies' table reads the same statement without it.
+ */
+export const SHEET_POST = copyRead('i', 'vc', (media, join) => `
+select r.payload, i.first_seen_at, ${media} as media, a.display_name, a.follower_count::text as follower_count,
        to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy,
        pv.views as newest_views, pv.read_at as newest_read_at
   from public.rising_row r
   join public.item i on i.item_id = r.item_id
   left join public.author a on a.author_key = i.author_key
   left join public.post_views pv on pv.item_id = r.item_id
+  ${join}
  where r.item_id = $1 and ${notAdult('r.item_id')}
  order by (r.feed_id = 'fyp') desc
- limit 1`;
+ limit 1`);
+export const SHEET_POST_SQL = SHEET_POST.sql;
 
 /**
  * A post that has left the frame but is still on the infinite scroll (0075 public.feed_post): its
  * last projected card, so a tap on an old card opens its sheet. Read only when the frame does not
- * hold the post; a database without 0075 makes this a 404, as before.
+ * hold the post; a database without 0075 makes this a 404, as before. Its media carries our copy
+ * of its video, as SHEET_POST's does.
  */
-export const SHEET_MEMBER_SQL = `
-select f.payload, i.first_seen_at, i.media, a.display_name, a.follower_count::text as follower_count,
+export const SHEET_MEMBER = copyRead('i', 'vc', (media, join) => `
+select f.payload, i.first_seen_at, ${media} as media, a.display_name, a.follower_count::text as follower_count,
        to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy,
        pv.views as newest_views, pv.read_at as newest_read_at
   from public.feed_post f
   join public.item i on i.item_id = f.item_id
   left join public.author a on a.author_key = i.author_key
   left join public.post_views pv on pv.item_id = f.item_id
+  ${join}
  where f.item_id = $1 and f.withdrawn_at is null and f.payload is not null and ${notAdult('f.item_id')}
  order by (f.feed_id = 'fyp') desc
- limit 1`;
+ limit 1`);
+export const SHEET_MEMBER_SQL = SHEET_MEMBER.sql;
 
 /**
  * ★ AN X POST NO FEED HELD (see the header): read only when the frame and the scroll do not hold it,
@@ -356,7 +368,7 @@ export function createPostSheet(deps: PostSheetDeps) {
 
   async function memberRow(itemId: string): Promise<Row | undefined> {
     try {
-      return (await deps.db.query(SHEET_MEMBER_SQL, [itemId]))[0];
+      return (await readWithCopy(deps.db, SHEET_MEMBER, [itemId]))[0];
     } catch (e) {
       if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '42P01') return undefined;
       throw e;
@@ -370,7 +382,7 @@ export function createPostSheet(deps: PostSheetDeps) {
   }
 
   async function build(itemId: string): Promise<SheetReply> {
-    const row = (await deps.db.query(SHEET_POST_SQL, [itemId]))[0] ?? (await memberRow(itemId)) ?? (await itemRow(itemId));
+    const row = (await readWithCopy(deps.db, SHEET_POST, [itemId]))[0] ?? (await memberRow(itemId)) ?? (await itemRow(itemId));
     if (row === undefined) return json(404, { error: 'not found' });
     /* The post's English when it was written in another language (translations.ts, 0081). */
     /* Sent together: both are read by the post's id alone, and each round trip crosses a sea. */

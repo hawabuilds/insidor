@@ -8,7 +8,7 @@ import type { JudgePort, SameSubjectAnswer } from '@insidor/contracts/ports/judg
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
 import type { Logger } from '../log.ts';
-import { checkPair } from './image-pairs.ts';
+import { checkPair, pairsAllowedBy } from './image-pairs.ts';
 
 const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined, child: () => quiet };
 
@@ -75,4 +75,15 @@ test('★ the same-character question counts only its own answers against its ow
   const full = { ...s.pairs, countSince: async () => cap.perDay };
   assert.equal(await checkPair({ ...deps(s), pairs: full }, 'c', 'd', cap), null);
   assert.equal(s.asked(), 1);
+});
+
+test('★ the day\'s questions are spread over the UTC day, two hours ahead, and an hour not spent is kept (the owner, 2026-12-06)', () => {
+  const DAY = 86_400_000;
+  const HOUR = 3_600_000;
+  const midnight = Date.UTC(2026, 11, 6);
+  assert.equal(pairsAllowedBy(midnight, 400, 2 * HOUR), 33, 'at midnight: two hours ahead, a twelfth of the day');
+  assert.equal(pairsAllowedBy(midnight + 8 * HOUR, 400, 2 * HOUR), 166, 'at 08:00 UTC, where the 400 used to be gone');
+  assert.equal(pairsAllowedBy(midnight + 22 * HOUR, 400, 2 * HOUR), 400, 'the whole day by 22:00');
+  assert.equal(pairsAllowedBy(midnight + DAY - 1, 400, 2 * HOUR), 400);
+  assert.equal(pairsAllowedBy(midnight + 8 * HOUR, 400, null), 400, 'no pace: the whole day at once, as before');
 });

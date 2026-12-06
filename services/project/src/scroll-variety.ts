@@ -25,7 +25,7 @@
 import type { DEFAULT_POLICY } from '@insidor/contracts';
 import type { Db } from '@insidor/store';
 
-import { accountKey, mentionLinks, topicsOf, withVariety, type ShareRule, type TopicFacts } from './variety.ts';
+import { accountKey, mentionLinks, shortVideoGroup, topicsOf, withVariety, type ShareRule, type TopicFacts } from './variety.ts';
 
 interface MemberRow {
   readonly item_id: string;
@@ -37,6 +37,8 @@ interface MemberRow {
   readonly proposed_name: string | null;
   readonly guess: string | null;
   readonly story_id: string | null;
+  /** The card's coin answer (`coins.kind` in its payload); null when it has none. */
+  readonly coin_kind?: string | null;
 }
 
 /** Every For You member the scroll can serve, with what the shares group it by, newest posted first. */
@@ -44,6 +46,7 @@ const MEMBERS_SQL = `
 select f.item_id,
        (extract(epoch from date_trunc('milliseconds', coalesce(i.posted_at, i.first_seen_at))) * 1000)::bigint as at_ms,
        f.payload -> 'reach' ->> 'v' as views,
+       f.payload -> 'coins' ->> 'kind' as coin_kind,
        i.source, a.source_author_id, i.body,
        (select pj.proposed_name from internal.post_judgement pj
          where pj.item_id = f.item_id and pj.prompt_id not like 'post-kind%'
@@ -81,6 +84,10 @@ export function crowdedOf(rows: readonly MemberRow[], policy: typeof DEFAULT_POL
   if (policy.rising.authorShare.on) {
     const accounts = new Map(rows.flatMap((r) => (r.source_author_id === null ? [] : [[r.item_id, accountKey(r.source, r.source_author_id)] as const])));
     rules.push({ groupOf: accounts, perWindow: policy.rising.authorShare.perWindow, window: policy.rising.authorShare.window });
+  }
+  if (policy.rising.shortVideoShare.on) {
+    const shorts = shortVideoGroup(rows.map((r) => ({ id: r.item_id, source: r.source, coinKind: r.coin_kind ?? null })));
+    if (shorts.size > 0) rules.push({ groupOf: shorts, perWindow: policy.rising.shortVideoShare.perWindow, window: policy.rising.shortVideoShare.window });
   }
   if (rules.length === 0) return new Set();
   const kept = new Set(withVariety(rows.map((r) => ({ id: r.item_id, views: num(r.views), at: Number(r.at_ms) })), rules).map((c) => c.id));

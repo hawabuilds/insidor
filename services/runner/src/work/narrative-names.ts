@@ -148,6 +148,25 @@ const NONE: NarrativeNamesResult = { narratives: 0, named: 0, asked: 0, returned
 /** The ends that stop the whole pass, not just one narrative's ask. */
 const PASS_ENDS: ReadonlySet<LaneAskEnd> = new Set(['capped', 'unreadable', 'budget', 'deadline', 'dry']);
 
+/**
+ * The names of the live, shown narratives whose posts changed most recently, newest first, at most
+ * `max`: for the short-video source's word asks (`finders.narrativeSubjects`). Chosen exactly as
+ * this pass chooses them, so a name the posts do not carry is never searched there either.
+ */
+export async function risingNames(narratives: NarrativeNamesDeps['narratives'], policy: Policy, now: number, max: number): Promise<readonly string[]> {
+  const p = policy.feed.narrativeNames;
+  const open = (await narratives.live(now - policy.narrative.dead.afterMs)).filter((n) => n.shown).sort((a, b) => b.postsChangedAtMs - a.postsChangedAtMs);
+  const out: string[] = [];
+  /* Three narratives read for each name wanted, at most: one with no safe name is skipped, not chased. */
+  for (const n of open.slice(0, 3 * max)) {
+    if (out.length >= max) break;
+    const rows = await narratives.standingRows([...n.members].sort().slice(-p.membersRead));
+    const name = chooseName(n.title, rows, p);
+    if (name !== null && !out.includes(name.name)) out.push(name.name);
+  }
+  return out;
+}
+
 export async function narrativeNamesPass(deps: NarrativeNamesDeps, clock: NarrativeNameClock): Promise<NarrativeNamesResult> {
   const p = deps.policy.feed.narrativeNames;
   if (!p.on) return NONE;

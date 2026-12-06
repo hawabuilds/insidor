@@ -212,7 +212,7 @@ export interface RowPost {
   readonly thumbSize?: { readonly width: number; readonly height: number };
   /** Every picture of a post that holds several, as a For You card's (`RisingPost.gallery`); absent for one picture or none. */
   readonly gallery?: Gallery;
-  /** Its own playable file, as a For You card's (`RisingPost.video`); absent for a picture or TikTok. */
+  /** Its own playable file, as a For You card's (`RisingPost.video`); absent for a picture, or a TikTok we hold no copy of. */
   readonly video?: { readonly playUrl: string; readonly loops: boolean };
   readonly postedAt: Instant;
   /** Its newest views; null when they were never read, shown as nothing, never as 0. */

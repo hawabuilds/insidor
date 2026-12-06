@@ -20,6 +20,9 @@
  *             read again by id, so their speed is measured in minutes, not half hours
  *   sounds    every `sounds.askEveryMs` slot: the next `perAsk` learned sounds' posts, one page each
  *             on the source's sound endpoint (`soundPosts`), the 'trend' lane like the learned words
+ *   subjects  (`narrativeSubjects`, 2026-12-06) every `askEveryMs` slot: the next `perAsk` names of the
+ *             narratives rising on the text source (the name search's own choice of name), the
+ *             'trend' lane — the owner's "search what is rising on X", so no word is a guess
  *   learned tags  (`learnedTags`) every `learnedTags.askEveryMs` slot: the next `wordsPerAsk` of the
  *             top tags the coined-video training set teaches, as the latest re-tune recorded them,
  *             newest first, the 'learned_tag' lane (0088), inside its own daily cap
@@ -62,6 +65,8 @@ export interface SearchWordDeps {
    * The learned-tag lane (`finders.learnedTags`): the tags the latest re-tune learned, most coined
    * first; its ledger (0088); and how many of a run's videos no lane holds yet. Absent: not asked.
    */
+  /** The names of the narratives rising on the text source, newest first (`finders.narrativeSubjects`). */
+  readonly narrativeSubjects?: () => Promise<readonly string[]>;
   readonly learnedTags?: {
     readonly tags: () => Promise<readonly string[]>;
     readonly ledger: LaneLedger;
@@ -76,9 +81,10 @@ export interface SearchWordClock {
   young: number | null;
   sounds: number | null;
   learnedTags: number | null;
+  subjects?: number | null;
 }
 
-export const searchWordClock = (): SearchWordClock => ({ words: null, creators: null, young: null, sounds: null, learnedTags: null });
+export const searchWordClock = (): SearchWordClock => ({ words: null, creators: null, young: null, sounds: null, learnedTags: null, subjects: null });
 
 /**
  * The words the learned-tag lane walks: the re-tune's tags in its order, lower-cased, without the
@@ -130,6 +136,12 @@ export function learnWords(posts: readonly { readonly source: string; readonly h
     ...top(sounds, l.minPosts, l.topSounds).map(([value, c], i): SearchWord => ({ origin: 'coined', kind: 'sound', source: wordSourceId, value, rank: i + 1, facts: { coinedPosts: c } })),
     ...top(creators, 1, l.topCreators).map(([value, c], i): SearchWord => ({ origin: 'coined', kind: 'creator', source: wordSourceId, value, rank: i + 1, facts: { coinedPosts: c } })),
   ];
+}
+
+/** The rising words containing one of `keepIf` (lower case); every word when it is empty. */
+export function keptTrendWords<T extends { readonly value: string }>(words: readonly T[], keepIf: readonly string[]): T[] {
+  const marks = keepIf.map((k) => k.trim().toLowerCase()).filter((k) => k !== '');
+  return marks.length === 0 ? [...words] : words.filter((w) => marks.some((m) => w.value.toLowerCase().includes(m)));
 }
 
 /** The words asked in slot `slot`: the next `n` of the list, from the clock, so asks walk it. */
@@ -185,7 +197,8 @@ export async function searchWordsPass(deps: SearchWordDeps, clock: SearchWordClo
       if (got !== null) {
         usd += got.spend.usd;
         /* Rising first, then by the list's own rank; one row per word across regions. */
-        const words = [...got.value].sort((a, b) => Number(b.rising === true) - Number(a.rising === true) || (a.rank ?? Infinity) - (b.rank ?? Infinity));
+        /* Only the words worth a search (`trends.keepIf`): the rest are never stored, so never asked. */
+        const words = keptTrendWords(got.value, f.trends.keepIf).sort((a, b) => Number(b.rising === true) - Number(a.rising === true) || (a.rank ?? Infinity) - (b.rank ?? Infinity));
         await deps.finders.replaceSearchWords('trend', words.map((w, i) => ({ origin: 'trend', kind: w.kind, source: sourceId, value: w.value.toLowerCase(), rank: i + 1, facts: { ...w.facts, region: w.region, rising: w.rising } })), now);
         trendWords = words.length;
       }
@@ -223,6 +236,31 @@ export async function searchWordsPass(deps: SearchWordDeps, clock: SearchWordClo
   }
 
   /* 3b. The learned-tag lane: the training set's tags, newest first, inside its own cap. */
+  /* ★ THE NARRATIVES RISING ON THE TEXT SOURCE, by the names their own posts carry: a slot's next
+     `perAsk` of them, the 'trend' lane like the other word asks. */
+  const ns = f.narrativeSubjects;
+  const nsSlot = Math.floor(now / ns.askEveryMs);
+  if (ns.on && deps.narrativeSubjects !== undefined && clock.subjects !== nsSlot) {
+    let names: readonly string[] = [];
+    try {
+      names = [...new Set((await deps.narrativeSubjects()).map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))].slice(0, ns.maxNarratives);
+    } catch (e) {
+      deps.log.warn('the rising narratives could not be read; their names wait for the next slot', { err: errorText(e) });
+    }
+    if (names.length > 0) {
+      clock.subjects = nsSlot;
+      const words = wordsForSlot(names, ns.perAsk, nsSlot);
+      const query: DiscoveryQuery = { mode: 'keyword', term: words[0] ?? '', terms: words, sinceMs: null, untilMs: null, limit: deps.policy.feed.hashtagResults, cursor: null };
+      const quote = source.estimate({ kind: 'discover', query });
+      const got = await paid(deps, quote.vendor, quote.usd, 'the rising narratives\' names', () => source.discover(query, budgetOf(deps, quote.vendor)));
+      if (got !== null) {
+        usd += got.spend.usd;
+        stored += await deps.store(got.value.items, got.value.authors, 'trend');
+        asked.push(...words.map((w) => `"${w}"`));
+      }
+    }
+  }
+
   const lt = f.learnedTags;
   const ltSlot = Math.floor(now / lt.askEveryMs);
   if (lt.on && deps.learnedTags !== undefined && clock.learnedTags !== ltSlot) {

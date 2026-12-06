@@ -3,7 +3,8 @@
  * yet (only those: coin-logos.ts says which), copy each one's picture there, record
  * the outcome and, for a coin left as a letter, why; then copy the profile pictures of the posters
  * on the feeds the same way (poster-pics.ts), and the pictures of the posts on For You, Popular,
- * the scroll and the narratives at the two sizes the app draws (post-pics.ts); exit. Scheduled
+ * the scroll and the narratives at the two sizes the app draws (post-pics.ts), and the files of
+ * the short videos among those posts (post-videos.ts); exit. Scheduled
  * every two minutes by
  * tools/railway-start.mjs beside the board's projector.
  *
@@ -26,7 +27,10 @@ import { dexscreenerProfiles } from '@insidor/market-dexscreener';
 import { coinLogoStore } from '@insidor/storage-supabase/coin-logo.ts';
 import { readR2Config } from '@insidor/storage-supabase/r2.ts';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
+import { SOURCE as SHORT_VIDEO } from '@insidor/platform-tiktok/capabilities.ts';
+import { fileLinkExpiresAtMs } from '@insidor/platform-tiktok/file-link.ts';
 import { postPicStore } from '@insidor/storage-supabase/post-pic.ts';
+import { postVideoStore } from '@insidor/storage-supabase/post-video.ts';
 import { posterPicStore } from '@insidor/storage-supabase/poster-pic.ts';
 import { asDb, createPool, DB_ROLE } from '@insidor/store';
 import { launchpadPicture, metadataPicture, pictureUrls } from '@insidor/venue-solana-pumpfun';
@@ -35,6 +39,7 @@ import { MAX_LOGO_BYTES, mirrorPass } from './coin-logos.ts';
 import { logoSizes } from './logo-sizes.ts';
 import { postPicSizes } from './post-pic-sizes.ts';
 import { postPicPass } from './post-pics.ts';
+import { postVideoPass, videoCopier } from './post-videos.ts';
 import { MAX_POSTER_BYTES, posterPass } from './poster-pics.ts';
 
 /** One market call is abandoned after this long. */
@@ -108,6 +113,24 @@ async function main(): Promise<void> {
       log,
     });
     console.log(JSON.stringify({ level: 'info', msg: 'post pictures copied', ...posts }));
+    /* Then the shown short videos' own files (post-videos.ts), while their signed links still load.
+       Into R2 or nowhere: a video has no second home (adapters/storage/supabase post-video.ts), so
+       without R2 the pass says so and fetches nothing. Its time limit is the policy's, not
+       TRY_TIMEOUT_MS: four seconds is a picture's, and would refuse most videos. It never throws. */
+    const videoPolicy = DEFAULT_POLICY.postVideos;
+    const r2 = readR2Config(process.env);
+    const videosStarted = Date.now();
+    const videos = await postVideoPass({
+      db: asDb(pool),
+      policy: videoPolicy,
+      nowMs: videosStarted,
+      elapsedMs: () => Date.now() - videosStarted,
+      sources: [SHORT_VIDEO],
+      expiresAtMs: fileLinkExpiresAtMs,
+      copy: r2 === null ? null : videoCopier(postVideoStore({ r2, fetch: globalThis.fetch }), videoPolicy.maxBytes, Date.now),
+      log,
+    });
+    if (videos !== null) console.log(JSON.stringify({ level: 'info', msg: 'post videos copied', ...videos }));
   } finally {
     await pool.end();
   }

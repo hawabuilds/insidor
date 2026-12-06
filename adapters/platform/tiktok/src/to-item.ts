@@ -22,6 +22,7 @@ import { arr, hashtagKey, num, rec, secondsToMillis, shingles, str } from '@insi
 import type { Rec } from '@insidor/vendor-kit';
 
 import { FIDELITY, SOURCE } from './capabilities.ts';
+import { fileLink } from './file-link.ts';
 
 const counter = (value: number | null, fidelity: Counter['fidelity'], at: Millis): Counter => ({
   value,
@@ -37,6 +38,12 @@ function media(r: Rec): readonly MediaRef[] {
   const cover = str(v.coverUrl) ?? str(v.originalCoverUrl) ?? str(v.cover) ?? str(v.originCover);
   if (cover === null) return [];
   const durationS = num(v.duration);
+  /* The file's signed link, which only the gateway's answer carries (gate.ts `fromGate` names it
+     `fileUrl`; neither scraper sends the field). It rides beside the cover as `fileUri` and never
+     as `playUri`: it dies within a day, and the entry stays a still with a length, which is what
+     every reader of a stored short video already expects. Absent, not null, when there is none,
+     so a post from the other paths is stored exactly as it was. */
+  const file = fileLink(v.fileUrl);
   return [
     {
       kind: 'image',
@@ -44,6 +51,7 @@ function media(r: Rec): readonly MediaRef[] {
       width: num(v.width),
       height: num(v.height),
       durationMs: durationS === null ? null : durationS * 1000,
+      ...(file === null ? {} : { fileUri: file }),
     },
   ];
 }

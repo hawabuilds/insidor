@@ -162,6 +162,8 @@ export async function openDurableMeter(opts: DurableMeterOptions): Promise<Durab
     softStop: opts.softStop,
     ...(opts.paceAheadMs === undefined ? {} : { paceAheadMs: opts.paceAheadMs }),
     ...(opts.vendorLinesWarnOnly === undefined ? {} : { vendorLinesWarnOnly: opts.vendorLinesWarnOnly }),
+    ...(opts.stopLinesUsd === undefined ? {} : { stopLinesUsd: opts.stopLinesUsd }),
+    ...(opts.stopLinesPaceAheadMs === undefined ? {} : { stopLinesPaceAheadMs: opts.stopLinesPaceAheadMs }),
     now: opts.now,
     opening: paceOpening,
     onRecord: persist,

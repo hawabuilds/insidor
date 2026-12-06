@@ -19,6 +19,7 @@ import { asDb, createPool, DB_ROLE, withTransaction } from '@insidor/store';
 
 import { loadAnswerPolicies } from './judge-cutoff.ts';
 import { holdLogoHoursIn } from './post-match.ts';
+import { holdArchiveFrom, restoreLogoHold } from './logo-hold-archive.ts';
 import { quickForYou, type QuickCursor } from './quick-frame.ts';
 
 function cursorOf(argv: readonly string[]): QuickCursor {
@@ -34,7 +35,9 @@ async function main(): Promise<void> {
   const url = process.env['DATABASE_URL'];
   if (url === undefined || url === '') throw new Error('DATABASE_URL is not set; refusing to start (see main.ts)');
   /* The picture search's logo hours, shared with the full frame (post-match.ts holdLogoHoursIn). */
-  holdLogoHoursIn(url);
+  const holdFile = holdLogoHoursIn(url);
+  /* A new container's first frame may be a quick one: it restores the same copy (logo-hold-archive.ts); only the full frame sends one. */
+  await restoreLogoHold(holdFile, holdArchiveFrom(process.env, globalThis.fetch), (m) => console.warn(m));
   const pool = createPool(DB_ROLE.service, { applicationName: 'insidor-project-quick', env: { DATABASE_URL_SERVICE: url }, statementTimeoutMs: 60_000 });
   try {
     const started = performance.now();

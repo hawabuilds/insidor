@@ -37,9 +37,18 @@ test('★ a stale, too-close or unread growth never keeps an old post', () => {
   assert.equal(freshForYou([], posted, NOW), false);
 });
 
-test('a short video is held to its own, scaled growth bar', () => {
-  const posted = NOW - 10 * HOUR;
+test('a short video past its two days is held to its own, scaled growth bar', () => {
+  const posted = NOW - 50 * HOUR;
   const views = [{ atMs: NOW - 50 * MIN, reach: 1_000_000 }, { atMs: NOW - 5 * MIN, reach: 1_090_000 }];
   assert.equal(freshForYou(views, posted, NOW, DEFAULT_POLICY, DEFAULT_POLICY.rising.shortVideoReachScale), false);
 });
 
+
+test('★ a short video stays on For You for two days, still growing or not; a text post still leaves at six hours (the owner, 2026-12-06)', () => {
+  const scale = DEFAULT_POLICY.rising.shortVideoReachScale;
+  assert.ok(scale !== 1, 'the short-video source is the one with its bars scaled');
+  const flat = [{ atMs: NOW - 2 * HOUR, reach: 300_000 }, { atMs: NOW - MIN, reach: 300_000 }];
+  assert.equal(freshForYou(flat, NOW - 41 * HOUR, NOW, DEFAULT_POLICY, scale), true, '41 hours old: inside its two days');
+  assert.equal(freshForYou(flat, NOW - 49 * HOUR, NOW, DEFAULT_POLICY, scale), false, 'over two days and flat: off');
+  assert.equal(freshForYou(flat, NOW - 7 * HOUR, NOW, DEFAULT_POLICY, 1), false, 'a text post seven hours old and flat: off, as before');
+});

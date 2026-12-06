@@ -13,8 +13,9 @@
  *
  * ★ BOUNDED. `maxStreams` at once (more are told `busy`), `seconds` per stream, ffmpeg killed the
  * moment the socket closes, and only a file on `VIDEO_HOSTS`: the address comes from our own stored
- * media, and this never fetches anything else. A post with no playable file (a TikTok video, a
- * still) is told `no_video`, and the badge keeps the still it already shows.
+ * media, and this never fetches anything else. A post with no playable file of its own (a still,
+ * or a TikTok video: our copy of its file, post-video.ts, is on none of those hosts and is not read
+ * here) is told `no_video`, and the badge keeps the still it already shows.
  *
  * ★ THE SOCKET IS WRITTEN BY HAND (RFC 6455, server side, text and binary frames under 64 KB, no
  * extensions): this service has no framework and one route that needs it.
@@ -40,7 +41,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex, Readable } from 'node:stream';
 
-import { CARD_VIDEO_SQL } from './card-video.ts';
+import { CARD_VIDEO_OWN_SQL } from './card-video.ts';
 import type { Logger } from './log.ts';
 import type { Db } from './queries.ts';
 import { sheetMedia } from './sheet-media.ts';
@@ -207,7 +208,7 @@ export function createBadgeVideo(deps: BadgeVideoDeps) {
   let open = 0;
 
   async function videoOf(postId: string): Promise<string | null> {
-    const rows = await deps.db.query(CARD_VIDEO_SQL, [[postId]]);
+    const rows = await deps.db.query(CARD_VIDEO_OWN_SQL, [[postId]]);
     const media = rows[0] === undefined ? null : sheetMedia(rows[0]['media']);
     const url = media?.playUrl ?? null;
     return url !== null && playableOnBadge(url) ? url : null;

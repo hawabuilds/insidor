@@ -237,12 +237,14 @@ const MIRROR_KEEP_ASKED_MS = 3_600_000;
  * the updated_at index (0210), and every other post is read from the table when asked about, exactly
  * as a pruned one is. A post the first read did not hold that gets a new candidate later is read
  * whole when it does (the catch-up marks a row whose post has rows older than the floor), so no
- * answer is ever a part of a post's candidates.
+ * answer is ever a part of a post's candidates. Measured live 6 Dec 00:15 UTC: 13,935 rows of 901
+ * posts in 171 ms. Written as `= any(array(...))` so the posts are fetched by the key; as `in
+ * (select ...)` the planner scanned the whole table for the same rows (5.2 s).
  */
 const MIRROR_COLD_READ = `select item_id, address, path, evidence, launched_at, found_at, extract(epoch from updated_at)::float8 * 1000 as u
            from internal.one_coin_candidate
-          where item_id in (select item_id from internal.one_coin_candidate
-                             where updated_at >= (select max(updated_at) from internal.one_coin_candidate) - make_interval(secs => $1::float8 / 1000))`;
+          where item_id = any (array(select distinct item_id from internal.one_coin_candidate
+                                      where updated_at >= (select max(updated_at) from internal.one_coin_candidate) - make_interval(secs => $1::float8 / 1000)))`;
 
 type CandidateDbRow = { item_id: string; address: string; path: 'launch' | 'existing'; evidence: Record<string, unknown>; launched_at: string | null; found_at: string };
 /** The mirror's state: the held posts' candidates by post then coin, each post's newest `updated_at`, and the newest read (epoch ms). */

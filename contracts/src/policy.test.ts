@@ -109,3 +109,19 @@ test('★ the next post space carries a bar for every post-space bar, each namin
   assert.ok(b('narrative.nameMeaning') >= b('narrative.origin.linkMeaning') && b('narrative.origin.linkMeaning') >= b('narrative.origin.looseWordsMeaning'));
   assert.ok(b('narrative.origin.looseWordsMeaning') >= b('narrative.origin.rootMeaning'));
 });
+
+test('★ the video copier fits its lane and its memory: a whole try inside the pass, a cap a file of the longest length can meet', () => {
+  const v = DEFAULT_POLICY.postVideos;
+  /* A file is started only while a whole try still fits, so a try as long as the pass would let one round start and never a second. */
+  assert.ok(v.tryTimeoutMs < v.budgetMs);
+  assert.ok(v.perPass >= v.concurrency && v.concurrency >= 1 && v.perDay >= v.perPass);
+  /* A file is held about three times while it is stored: two at the cap must stay well under a quarter of a gigabyte. */
+  assert.ok(3 * v.concurrency * v.maxBytes <= 256 * 1024 * 1024);
+  /* The longest video copied, at the megabit a second the files run at, is under the byte cap: the length cap is the first line, not the second. */
+  assert.ok((v.maxDurationMs / 1000) * 125_000 <= v.maxBytes);
+  /* A by-id link lasts six hours: a margin near that would call every such link dead. */
+  assert.ok(v.expiryMarginMs > 0 && v.expiryMarginMs < 3_600_000);
+  assert.ok(v.retryAfterMs >= 3_600_000);
+  /* The quick retries must all fit inside the shortest link's life (six hours), or the last ones would only find it dead. */
+  assert.ok(v.sameLinkTries >= 2 && v.retrySoonAfterMs * v.sameLinkTries < v.retryAfterMs);
+});

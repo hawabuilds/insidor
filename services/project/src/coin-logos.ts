@@ -111,6 +111,8 @@ export const SHOWN_PARTS: readonly { readonly name: string; readonly people: boo
   {
     name: 'coin_post_link',
     people: false,
+    /* A scan of the links, kept on purpose (measured 6 Dec): the feeds hold ~19,000 posts, and looking
+       each up by the link's (source, source_item_id) index touched 86,000 pages against the scan's 22,000. */
     sql: `select l.address from internal.coin_post_link l
            where l.source || ':' || l.source_item_id in (select item_id from public.rising_row union select item_id from public.feed_post where withdrawn_at is null)`,
   },
@@ -120,9 +122,46 @@ export const SHOWN_PARTS: readonly { readonly name: string; readonly people: boo
   { name: 'history_coin', people: false, sql: `select address from public.history_coin` },
   { name: 'created_coin', people: false, sql: `select address from public.created_coin` },
   { name: 'watch_coin', people: true, sql: `select mint from people.watch_coin` },
-  { name: 'watched_post_link', people: true, sql: `select l.address from internal.coin_post_link l join people.post_watch w on w.item_id = l.source || ':' || l.source_item_id` },
-  { name: 'alert', people: true, sql: `select jsonb_path_query(facts, 'lax $.**.address') #>> '{}' from people.alert` },
+  {
+    name: 'watched_post_link',
+    people: true,
+    /* From the few watched posts into the link's (source, source_item_id) index: same rows as the join
+       on `source || ':' || source_item_id`, which scanned all ~760,000 links (6 Dec: 24 ms against 192 ms hot). */
+    sql: `select l.address from people.post_watch w
+           join internal.coin_post_link l on l.source = split_part(w.item_id, ':', 1) and l.source_item_id = substr(w.item_id, strpos(w.item_id, ':') + 1)`,
+  },
+  /* Every coin an alert names, kept by `refreshAlertCoins` (0211): see there. */
+  { name: 'alert', people: true, sql: `select address from internal.alert_coin` },
 ];
+
+/**
+ * ★ THE ALERTS' COINS ARE KEPT, NOT WALKED EVERY PASS (0211, 2026-12-06). The shown set took every
+ * coin any alert names by walking the JSON of every alert ever sent: 1.48M rows, 937 MB, 120,000
+ * pages read and 12.5 s, every two minutes — on 6 Dec about 8 MB/s of a database reading at its
+ * ~60 MB/s ceiling, the largest single reader. An alert's coins never change once it is written
+ * (only its delivery is updated, notify deliver.ts), so they are copied once into
+ * internal.alert_coin, and each pass reads only the alerts stamped since the newest kept, less
+ * ALERT_OVERLAP, by the alert-time index. The first pass after 0211 reads every alert, once.
+ *
+ * What breaks if changed carelessly: the overlap. An alert's `at` is its writer's clock; an alert
+ * written a moment after a pass can carry an instant just behind the newest kept, and without the
+ * hour of overlap its coins would never be taken. And every reader of the shown set (this pass, the
+ * removal tool's keep list) must refresh first, or a new alert's coin looks unshown.
+ */
+const ALERT_OVERLAP = `interval '1 hour'`;
+export const REFRESH_ALERT_COINS_SQL = `
+insert into internal.alert_coin (address, seen_at)
+select x.address, max(x.at)
+  from (select jsonb_path_query(a.facts, 'lax $.**.address') #>> '{}' as address, a.at
+          from people.alert a
+         where a.at >= coalesce((select max(seen_at) from internal.alert_coin) - ${ALERT_OVERLAP}, '-infinity'::timestamptz)) x
+ where x.address is not null
+ group by x.address
+on conflict (address) do update set seen_at = greatest(internal.alert_coin.seen_at, excluded.seen_at)`;
+
+export async function refreshAlertCoins(db: Db): Promise<void> {
+  await db.query(REFRESH_ALERT_COINS_SQL, []);
+}
 
 /** Whether this role may read the watchlist's tables; false, not an error, where they do not exist. */
 export const PEOPLE_READABLE_SQL = `
@@ -364,6 +403,7 @@ export async function mirrorPass(deps: MirrorDeps): Promise<PassResult> {
   const sized = (await deps.db.query(SIZED_MIGRATED_SQL, [])).length > 0;
   const withPeople = await peopleReadable(deps.db);
   if (!withPeople) deps.log('coin logos: the watchlist tables are not readable by this role; its coins are not mirrored', {});
+  if (withPeople) await refreshAlertCoins(deps.db);
   const { shown: due } = await dueCoins(deps.db, deps.nowMs, withPeople, sized);
   if (due.length === 0) return empty;
 

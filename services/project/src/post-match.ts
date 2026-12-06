@@ -76,8 +76,9 @@ const HASH_VERSION = 'dct64-1';
  * file per database; tests and tools hold the hours in memory, so no run sees another's logos.
  */
 let logoHoldFile: string | null = null;
-export function holdLogoHoursIn(databaseUrl: string): void {
+export function holdLogoHoursIn(databaseUrl: string): string {
   logoHoldFile = join(tmpdir(), `insidor-logo-hours-${createHash('sha256').update(databaseUrl).digest('hex').slice(0, 16)}.json`);
+  return logoHoldFile;
 }
 
 /** The match's bars from the policy, with the re-tune's weights and likely bar when it has refitted. */

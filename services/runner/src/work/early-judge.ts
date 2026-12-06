@@ -219,8 +219,8 @@ function earlyPicks(deps: EarlyDeps): () => Promise<EarlyResult> {
       if ((item.counters.approval?.value ?? 0) < e.minApprovals) continue;
       const scale = String(item.source) === SHORT_VIDEO_SOURCE ? deps.policy.rising.shortVideoReachScale : 1;
       const read = readings.get(String(item.itemId)) ?? [];
-      /* Over the bar: score-posts' post, not this pass's. */
-      if (clearsReachBar('fyp', read, item.postedAt, deps.policy, scale)) continue;
+      /* Over the bar: score-posts' post, not this pass's — For You's own short-video bar, as score-posts holds it. */
+      if (clearsReachBar('fyp', read, item.postedAt, deps.policy, String(item.source) === SHORT_VIDEO_SOURCE ? deps.policy.rising.shortVideoFypScale : 1)) continue;
       const speed = earlySpeed(read, item.postedAt, e.minReach * scale, e.maxAgeMs);
       if (speed === null || speed < e.minReachPerMinute * scale) continue;
       picked.push({ item, speed: speed / scale });
