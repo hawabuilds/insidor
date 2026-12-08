@@ -1,0 +1,39 @@
+# Dependencies
+node_modules
+
+# Production build
+dist
+dist-ssr
+
+# Local environment & secret files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+*keypair*.json
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Editor & IDE artifacts
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.vercel

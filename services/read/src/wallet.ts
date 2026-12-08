@@ -32,6 +32,8 @@
  * ★ A NARRATIVE ONLY ON A CONFIDENT MATCH. A coin shows the narrative whose page names it as its
  * one coin (`kind: 'one'`); "several", "unsure" and "none" show nothing.
  *
+ * GET /wallet/:address/trades lists the wallet's trades made through Insidor (trade-history.ts).
+ *
  * GET /wallet/:address/catches serves a profile's stats strip from the same kept read (catches.ts
  * holds the rules): the held coins that were on For You before they were minted, the best multiple
  * from entry to peak among them, and the share that are up from their entry.
@@ -55,6 +57,7 @@ import { caughtEarly, catchStats, entryAndPeak, firstBuys, SIGHTINGS_SQL, sighti
 import { createHoldingPrices } from './holding-prices.ts';
 import type { Logger } from './log.ts';
 import type { Db, Row } from './queries.ts';
+import { beforeOf, TRADES_PAGE, TRADES_SQL, tradesPage } from './trade-history.ts';
 
 /* A coin's one confident narrative: its page names exactly this coin. */
 export const CONFIDENT_NARRATIVE_SQL = `
@@ -333,6 +336,18 @@ export function createWallet(deps: WalletDeps) {
 
   return {
     /** GET /wallet/:address/history?range= — the balance chart's points, oldest first. */
+    /**
+     * GET /wallet/:address/trades — the wallet's trade history from our own record, a page at a time
+     * (trade-history.ts holds the rules). Counted against the client's pace like every wallet read.
+     */
+    async trades(address: string, rawBefore: string | null, client: string) {
+      if (!ADDRESS.test(address)) return json(400, { error: 'bad request' });
+      const now = deps.now();
+      if (!allow(client, now)) return json(429, { error: 'slow down' });
+      const rows = await deps.db.query(TRADES_SQL, [address, new Date(beforeOf(rawBefore, now)), TRADES_PAGE + 1]);
+      return json(200, { kind: 'read', ...tradesPage(rows) });
+    },
+
     async history(address: string, rawRange: string | null, client: string) {
       if (!ADDRESS.test(address)) return json(400, { error: 'bad request' });
       const now = deps.now();

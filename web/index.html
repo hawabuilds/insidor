@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- No zoom (the owner, 2026-12-08: "the mobile web version should behave like an app"): no pinch,
+         no double-tap, and no automatic zoom when a text box under 16px takes focus. iPhone Safari
+         ignores user-scalable for pinching, so src/main.tsx also stops its pinch gesture. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <!-- Add to Home Screen: the manifest makes an installed Insidor open full screen as an app, at
+         /app; the apple-* tags are what iOS reads instead of parts of it. Icons are the phone app's. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=keyhole" />
+    <meta name="apple-mobile-web-app-title" content="Insidor" />
+    <!-- same-origin: X's video host refuses a video whose request names another site (403); the
+         phone app sets the same policy for the same reason (mobile post-sheet/PostMedia.tsx). Our own
+         /api calls keep their referrer; nothing sent to another site names this one. -->
+    <meta name="referrer" content="same-origin" />
+    <meta name="description" content="Discover viral X and TikTok posts early, identify the matched Solana coin, and trade fast." />
+    <link rel="preload" href="/fonts/Suisse_Intl-Light.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/Suisse_Intl-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/Suisse_Intl-Medium.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/Suisse_Intl-SemiBold.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/assets/hero-door.jpg" as="image" />
+    <link rel="icon" type="image/svg+xml" href="/assets/logo-mark.svg" />
+    <title>Insidor</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

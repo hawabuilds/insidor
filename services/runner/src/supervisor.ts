@@ -19,6 +19,16 @@
  *   - THE SLEEP FLOOR. Railway bills by usage, so a cadence that computes to
  *     zero is a runaway invoice, not a busy loop. `Math.max` is not decoration.
  *
+ *   - A PASS HAS A TIME LIMIT (`passLimitMs`). On 7 Dec 2026 the one-coin pass waited
+ *     on a database call that never came back (a connection the pooler had dropped,
+ *     which no statement timeout covers) and the loop matched nothing for 25 hours
+ *     while every other loop ran. The platform restarts a container only while a
+ *     deploy is being checked, so the health endpoint's staleness never acted. Now a
+ *     pass that runs over its limit is closed as an error, its signal is aborted so
+ *     work that listens stops, and the next pass starts. The stuck call is left to
+ *     fail on its own; the limit is generous so that a slow but healthy pass is
+ *     never overlapped by the next.
+ *
  *   - BACKOFF ON CONSECUTIVE FAILURES, which slows a stage that is failing
  *     against a database that is struggling — but every attempt still writes
  *     its run row, so backoff can never turn a broken stage into a quiet one.
@@ -51,6 +61,39 @@ export interface SupervisorDeps {
   readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Injected so the jitter is deterministic under test. */
   readonly random: () => number;
+  /** Overrides `passLimitMs` (tests). */
+  readonly passLimitMs?: number;
+}
+
+/** The least time any pass is allowed before it is treated as stuck. A one-coin pass takes 7-9 minutes. */
+const MIN_PASS_LIMIT_MS = 30 * 60_000;
+/** How many of its own cadences a pass may take, when that is longer than the floor. */
+const PASS_LIMIT_CADENCES = 10;
+
+/** How long one pass of a loop may run before it is closed as stuck. */
+export function passLimitMs(everyMs: number): number {
+  return Math.max(MIN_PASS_LIMIT_MS, everyMs * PASS_LIMIT_CADENCES);
+}
+
+/** The pass, or an error once `limitMs` has gone by; the pass's own signal is aborted then. */
+async function withinLimit<T>(run: (signal: AbortSignal) => Promise<T>, parent: AbortSignal, limitMs: number): Promise<T> {
+  const ac = new AbortController();
+  const onParent = () => ac.abort(parent.reason);
+  parent.addEventListener('abort', onParent, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const overrun = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`pass ran over ${Math.round(limitMs / 60_000)} min and was left behind`);
+      ac.abort(err);
+      reject(err);
+    }, limitMs);
+  });
+  try {
+    return await Promise.race([run(ac.signal), overrun]);
+  } finally {
+    clearTimeout(timer);
+    parent.removeEventListener('abort', onParent);
+  }
 }
 
 /** Full-jitter exponential backoff over the loop's own cadence. */
@@ -86,7 +129,7 @@ export async function supervise(loop: Loop, deps: SupervisorDeps): Promise<void>
       runId = await deps.stageRuns.open(loop.stage, deps.host, started);
       deps.health.runStarted(loop.stage, started);
 
-      counts = await loop.run({ signal: deps.signal, now: deps.now });
+      counts = await withinLimit((signal) => loop.run({ signal, now: deps.now }), deps.signal, deps.passLimitMs ?? passLimitMs(loop.everyMs));
 
       // 'empty' is a run that produced nothing, which is a normal state for a
       // quiet stage. `items_in` on the same row says whether anything arrived.

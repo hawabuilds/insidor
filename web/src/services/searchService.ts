@@ -1,0 +1,91 @@
+import { ACCOUNTS, LIVE_WINDOW_MIN, NARRATIVES, POSTS, TOKENS, getFound, narrativeById, postById, tokenById } from '@/data/live'
+import type { Account, Narrative, Post, Token } from '@/types/domain'
+
+export type SearchScope = 'all' | 'coins' | 'posts' | 'narratives' | 'people'
+export type SearchResults = { coins: Token[]; posts: Post[]; narratives: Narrative[]; people: Account[]; exactCa: boolean }
+
+const EMPTY_RESULTS: SearchResults = { coins: [], posts: [], narratives: [], people: [], exactCa: false }
+
+export const RECENT_SEARCHES: string[] = []
+
+let sessionRecents: string[] = [...RECENT_SEARCHES]
+
+export const searchService = {
+  getRecents(): string[] {
+    return sessionRecents
+  },
+
+  removeRecent(term: string): string[] {
+    sessionRecents = sessionRecents.filter((r) => r !== term)
+    return sessionRecents
+  },
+
+  clearRecents(): string[] {
+    sessionRecents = []
+    return sessionRecents
+  },
+
+  browse(raw: string, scope: SearchScope = 'all'): SearchResults {
+    if (raw.trim()) return this.search(raw, scope)
+    if (scope === 'all') return EMPTY_RESULTS
+
+    const rank = (t: Token) => (t.postId ? 2 : t.narrativeId ? 1 : 0)
+    return {
+      coins:
+        scope === 'coins'
+          ? [...TOKENS].sort((a, b) => rank(b) - rank(a) || (b.mcap ?? -1) - (a.mcap ?? -1)).slice(0, 4)
+          : [],
+      posts:
+        scope === 'posts'
+          ? POSTS.filter((p) => p.postedMin <= LIVE_WINDOW_MIN * 14)
+              .sort((a, b) => b.views - a.views)
+              .slice(0, 4)
+          : [],
+      narratives:
+        scope === 'narratives'
+          ? [...NARRATIVES].sort((a, b) => b.postIds.length - a.postIds.length).slice(0, 4)
+          : [],
+      people:
+        scope === 'people'
+          ? [...ACCOUNTS].sort((a, b) => (b.followers ?? -1) - (a.followers ?? -1)).slice(0, 4)
+          : [],
+      exactCa: false,
+    }
+  },
+
+  search(raw: string, scope: SearchScope = 'all'): SearchResults {
+    const q = raw.trim().replace(/^[$@]/, '').toLowerCase()
+    if (!q) return EMPTY_RESULTS
+
+    const exactCaMatches = TOKENS.filter((t) => q.length >= 6 && t.ca.toLowerCase().startsWith(q))
+    if (exactCaMatches.length) return { ...EMPTY_RESULTS, coins: exactCaMatches, exactCa: true }
+
+    const rank = (t: Token) => (t.postId ? 2 : t.narrativeId ? 1 : 0)
+    const coins = TOKENS.filter((t) => t.ticker.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)).sort(
+      (a, b) => rank(b) - rank(a) || Number(b.ticker.toLowerCase() === q) - Number(a.ticker.toLowerCase() === q) || (b.mcap ?? -1) - (a.mcap ?? -1),
+    )
+    const people = ACCOUNTS.filter((a) => a.handle.includes(q) || a.name.toLowerCase().includes(q))
+    const posts = POSTS.filter((p) => p.postedMin <= LIVE_WINDOW_MIN * 14 && (p.text.toLowerCase().includes(q) || people.some((a) => a.id === p.accountId)))
+    const narratives = NARRATIVES.filter((n) => n.title.toLowerCase().includes(q) || n.summary.toLowerCase().includes(q))
+
+    /* What the read service finds for the term joins what is already loaded; it lands a tick or two after typing. */
+    const more = getFound(raw.trim().replace(/^[$@]/, ''))
+    const join = <T extends { id: string }>(mine: T[], ids: string[] | undefined, byId: Map<string, T>): T[] => {
+      const seen = new Set(mine.map((x) => x.id))
+      const extra = (ids ?? []).map((id) => byId.get(id)).filter((x): x is T => Boolean(x) && !seen.has(x!.id))
+      return [...mine, ...extra]
+    }
+    const allCoins = join(coins, more?.coins, tokenById)
+    const allPosts = join(posts, more?.posts, postById)
+    const allNarratives = join(narratives, more?.narratives, narrativeById)
+
+    const limit = (n: number) => (scope === 'all' ? n : 20)
+    return {
+      coins: scope === 'all' || scope === 'coins' ? allCoins.slice(0, limit(5)) : [],
+      posts: scope === 'all' || scope === 'posts' ? allPosts.slice(0, limit(4)) : [],
+      narratives: scope === 'all' || scope === 'narratives' ? allNarratives.slice(0, limit(3)) : [],
+      people: scope === 'all' || scope === 'people' ? people.slice(0, limit(3)) : [],
+      exactCa: false,
+    }
+  },
+}

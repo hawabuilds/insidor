@@ -51,6 +51,15 @@
  * coin_shown, so the token chart marks them too ($Maxxing: 14:13, not its 14:26 alert) and this rule
  * now finds nothing left to move; it stays as the guard for any alert-only row from before the cut.
  *
+ * ★ OUR HOUR'S HIGH IS ONLY AS HIGH AS ITS MINUTES BACK (LONE_PRINT_OVER_BODY; the owner, 2026-12-08: "the
+ * leaderboard for the jesus coin is not accurate"). $Jesus showed $160K → $7.0M, 44x. Its real top was
+ * $1.37M on its main pool (4 Dec 17:00 UTC); the $7.0M was one trade our feed misread at 10:09, in a
+ * minute that traded $11.7K and opened and closed near $650K. No pool of the coin printed it. The hour
+ * passed SPIKE_SHARE because the whole hour traded $390K. So while our minute candles still hold an
+ * hour (a week, chainwatch MINUTE_RETENTION_MS), the hour's high is the highest of its minutes, each
+ * minute's high counting only when the money in it could have made it; after that week the checked
+ * peak is kept (`settledAfter`). An hour of a pool's own history (hist) is the vendor's and not touched.
+ *
  * ★ A PEAK NEEDS MONEY BEHIND IT (MIN_TRADED_SHARE). A thin pool can print any price; a row whose
  * trading since it was notified is too small for its peak is `thin_trading` — a dash and "Little
  * money traded" on the phone — rather than a 4,000x the owner already called a scam.
@@ -99,6 +108,16 @@ const MIN_TRADED_SHARE = 0.15;
  * ($Kim, $paws, $FTR) and drops $DICTATOR's $329M print on $16K.
  */
 const SPIKE_SHARE = 0.05;
+/**
+ * A minute whose high is more than this many times its low, on less than SPIKE_SHARE of that high's
+ * market cap traded in the minute, holds a misread trade, not a price: the minute counts at the lower
+ * of its open and close. A real move that size in one minute needs far more money than that (a pool
+ * doubles only on a buy near half its depth). The misread can be the minute's first or last trade
+ * ($SANTAHAT, 8 Dec 11:00: opened $195K, closed on a $610K print, $274 traded), so the open and close
+ * are not trusted either; the lower of them can only understate, and the minutes around it carry the
+ * coin's real level.
+ */
+const LONE_PRINT_OVER_BODY = 2;
 /** A told cap above this many times its hour's high is not a price the coin traded at. */
 const TOLD_CAP_OVER_HIGH = 2;
 /** When 0145 began writing card moments (internal.schema_migration): before it, an alert is a stand-in. */
@@ -179,13 +198,15 @@ select m.address,
 
 /**
  * One coin's prices since its call: $1 address, $2 the call's moment (ms), $3 the priced quote tokens,
- * $4 SPIKE_SHARE, $5 START_READING_MIN. Split at the call's own hour, because an hour's high can come
- * before the call inside it ($Kim: run to $65K and dumped at 14:46, our alert at 14:47):
+ * $4 SPIKE_SHARE, $5 START_READING_MIN, $6 LONE_PRINT_OVER_BODY. Split at the call's own hour, because an
+ * hour's high can come before the call inside it ($Kim: run to $65K and dumped at 14:46, our alert at 14:47):
  *
  *   *_after   the hours after the call's hour, each guarded (an hour's high only when the hour traded
  *             SPIKE_SHARE of it, else its close), with the dollars traded in them
  *   *_hour_*  the call's own hour: its high (for the told cap's check), its close (a price after the
  *             call) and its dollars
+ *   own_*     our hours, each high no higher than its minutes back while we hold them; own_bare_peak
+ *             the hours whose minutes are gone, which a settled peak stands in for
  *   minute_*  the call's hour on the minute (0174): the close of the call's minute or the next (the
  *             start, as the chart has it — never a later one: $FTR was called on its curve at $12.5K
  *             and its pool's minutes begin eight minutes on, at $44K), the guarded peak of every minute
@@ -216,8 +237,21 @@ hist as (
   select k.bucket, k.h, k.c, k.volume_usd from public.coin_hour_history k, s
    where k.address = $1 and k.bucket >= s.hr
 ),
+g as (select $4::double precision * sup.supply as share from sup),
+own_min as (
+  select date_trunc('hour', k.bucket) as hr,
+         max(case when k.h <= $6::double precision * k.l or k.volume_usd >= g.share * k.h then k.h
+                  else least(k.o, k.c) end) as h
+    from public.coin_candle k, s, g
+   where k.address = $1 and k.minutes = 1 and k.bucket >= s.hr
+     and coalesce((select ok from ch), false)
+   group by 1
+),
 own as (
-  select k.bucket, k.h, k.c, k.volume_usd from public.coin_candle k, s
+  select k.bucket, coalesce(m.h, k.h) as h, k.c, k.volume_usd, m.h is not null as vetted
+    from public.coin_candle k
+    join s on true
+    left join own_min m on m.hr = k.bucket
    where k.address = $1 and k.minutes = 60 and k.bucket >= s.hr
      and coalesce((select ok from ch), false)
 ),
@@ -231,8 +265,7 @@ mins as (
   select k.bucket, k.h, k.c, k.volume_usd from public.coin_candle k, s
    where k.address = $1 and k.minutes = 1 and k.bucket >= s.mn and k.bucket < s.hr + interval '1 hour'
      and coalesce((select ok from ch), false) and not exists (select 1 from pool_min)
-),
-g as (select $4::double precision * sup.supply as share from sup)
+)
 select
   sup.supply,
   (select max(case when k.volume_usd >= g.share * k.h then k.h else k.c end) from hist k, g, s where k.bucket > s.hr) as hist_after_peak,
@@ -241,7 +274,8 @@ select
   (select k.c from hist k, s where k.bucket = s.hr) as hist_hour_close,
   (select k.volume_usd from hist k, s where k.bucket = s.hr) as hist_hour_traded,
   coalesce((select ok from ch), false) as charted,
-  (select max(case when k.volume_usd >= g.share * k.h then k.h else k.c end) from own k, g, s where k.bucket > s.hr) as own_after_peak,
+  (select max(case when k.volume_usd >= g.share * k.h then k.h else k.c end) from own k, g, s where k.bucket > s.hr and k.vetted) as own_after_peak,
+  (select max(case when k.volume_usd >= g.share * k.h then k.h else k.c end) from own k, g, s where k.bucket > s.hr and not k.vetted) as own_bare_peak,
   (select sum(k.volume_usd) from own k, s where k.bucket > s.hr) as own_after_traded,
   (select k.h from own k, s where k.bucket = s.hr) as own_hour_high,
   (select k.c from own k, s where k.bucket = s.hr) as own_hour_close,
@@ -338,7 +372,7 @@ export function callsFrom(rows: readonly Row[]): readonly Call[] {
  * Prices are per coin and need the supply SQL returned (the coin's own, else the launchpad's); without
  * one a candle price is not a market cap and the call is `not_recorded`.
  */
-export function measure(call: Call, row: Row | undefined): CallRow {
+export function measure(call: Call, row: Row | undefined, settledPeak?: number): CallRow {
   const supplyRead = num(row?.['supply']);
   const supply = supplyRead !== null && supplyRead > 0 ? supplyRead : call.address.endsWith(LAUNCHPAD_SUFFIX) ? LAUNCHPAD_SUPPLY : null;
   const cap = (price: number | null) => (price !== null && price > 0 && supply !== null ? price * supply : null);
@@ -346,7 +380,9 @@ export function measure(call: Call, row: Row | undefined): CallRow {
   const most = (...vs: (number | null)[]) => vs.reduce<number | null>((m, v) => (v === null ? m : m === null ? v : Math.max(m, v)), null);
   const charted = row?.['charted'] === true;
   const ours = <T,>(v: T | null): T | null => (charted ? v : null);
-  const afterPeak = most(cap(num(row?.['hist_after_peak'])), ours(cap(num(row?.['own_after_peak']))));
+  /* Our hours whose minutes are gone stand in only when no earlier read checked them (SETTLED). */
+  const bare = settledPeak !== undefined ? settledPeak : ours(cap(num(row?.['own_bare_peak'])));
+  const afterPeak = most(cap(num(row?.['hist_after_peak'])), ours(cap(num(row?.['own_after_peak']))), bare);
   /* The call's own hour, as the chart has it: the high a told cap may not be far above, and the close (a price after the call). */
   const hourHigh = most(cap(num(row?.['hist_hour_high'])), ours(cap(num(row?.['own_hour_high']))));
   const hourClose = cap(num(row?.['hist_hour_close'])) ?? ours(cap(num(row?.['own_hour_close'])));
@@ -420,7 +456,12 @@ export function due(call: Call, readAt: number | undefined, nowMs: number): bool
 export const KEPT_BOARD_SQL = `select rows from public.calls_board_kept`;
 export const SAVE_BOARD_SQL = `select public.save_calls_board($1::jsonb)`;
 
-type Kept = { readonly row: CallRow; readonly at: number; readonly notifiedAt: number };
+/**
+ * `settledPeak`: the peak of a read whose every hour of ours after the call still had its minutes (or
+ * built on such a read), in dollars. Absent: no read has checked them all, as for calls from before
+ * 8 December, whose early minutes were already gone.
+ */
+type Kept = { readonly row: CallRow; readonly at: number; readonly notifiedAt: number; readonly settledPeak?: number };
 
 /** The saved board's entries a process can start from; anything malformed is left out, not guessed. */
 export function keptFrom(saved: unknown): readonly Kept[] {
@@ -432,8 +473,23 @@ export function keptFrom(saved: unknown): readonly Kept[] {
     const r = row as Record<string, unknown>;
     const measured = (m: unknown) => typeof m === 'object' && m !== null && 'v' in m;
     if (typeof r['address'] !== 'string' || typeof r['notifiedAt'] !== 'number' || typeof r['mintedAt'] !== 'number' || !measured(r['startUsd']) || !measured(r['peakUsd']) || !measured(r['multiple'])) return [];
-    return [{ row: row as CallRow, at, notifiedAt }];
+    const settled = (e as Record<string, unknown>)['settledPeak'];
+    return [{ row: row as CallRow, at, notifiedAt, ...(typeof settled === 'number' && Number.isFinite(settled) && settled > 0 ? { settledPeak: settled } : {}) }];
   });
+}
+
+/**
+ * ★ A PEAK CHECKED BY ITS MINUTES STAYS CHECKED (SETTLED). Our minute candles leave the database after a
+ * week, and an hour without them is back to its raw high — $Jesus's would be 44x again on 11 December.
+ * So a read whose hours of ours all had their minutes keeps its peak, and a later read takes that peak
+ * in place of the hours that have lost theirs; the hours since still count as they come. A call no
+ * read ever checked in full keeps its raw hours, as before.
+ */
+export function settledAfter(prices: Row | undefined, row: CallRow, settled: number | undefined): number | undefined {
+  const peak = row.peakUsd.v;
+  if (peak === null) return settled;
+  const bare = num(prices?.['own_bare_peak']);
+  return bare === null || settled !== undefined ? peak : settled;
 }
 
 export interface CallsDeps {
@@ -466,8 +522,11 @@ export function createCalls(deps: CallsDeps) {
       /* A notified moment that moved (an earlier notification landed) is a different call: read again. */
       if (had !== undefined && had.notifiedAt === call.notifiedAt && !due(call, had.at, now())) continue;
       try {
-        const rows = await deps.db.query(CALL_PRICES_SQL, [call.address, call.notifiedAt, PRICED_QUOTES, SPIKE_SHARE, START_READING_MIN]);
-        kept.set(call.address, { row: measure(call, rows[0]), at: now(), notifiedAt: call.notifiedAt });
+        const rows = await deps.db.query(CALL_PRICES_SQL, [call.address, call.notifiedAt, PRICED_QUOTES, SPIKE_SHARE, START_READING_MIN, LONE_PRINT_OVER_BODY]);
+        const settled = had !== undefined && had.notifiedAt === call.notifiedAt ? had.settledPeak : undefined;
+        const row = measure(call, rows[0], settled);
+        const next = settledAfter(rows[0], row, settled);
+        kept.set(call.address, { row, at: now(), notifiedAt: call.notifiedAt, ...(next !== undefined ? { settledPeak: next } : {}) });
         read += 1;
       } catch (e) {
         failed += 1;

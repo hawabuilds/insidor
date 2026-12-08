@@ -1,0 +1,45 @@
+{
+  "name": "insidor",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test:responsive": "node scripts/responsive-regression.mjs",
+    "format": "oxfmt"
+  },
+  "dependencies": {
+    "@hugeicons/core-free-icons": "^4.4.0",
+    "@hugeicons/react": "^1.1.10",
+    "@privy-io/react-auth": "3.42.0",
+    "@radix-ui/react-accordion": "^1.3.2",
+    "@solana-program/memo": "0.10.0",
+    "@solana-program/system": "0.10.0",
+    "@solana-program/token": "0.9.0",
+    "@solana/kit": "5.5.1",
+    "figma-squircle": "^1.1.0",
+    "gsap": "^3.15.1",
+    "liveline": "^0.0.7",
+    "loading-dev": "^0.3.8",
+    "lucide-react": "^1.79.0",
+    "motion": "^15.0.1",
+    "posthog-js": "1.447.15",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "oxfmt": "^0.76.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.0",
+    "vite": "^8.1.7"
+  }
+}

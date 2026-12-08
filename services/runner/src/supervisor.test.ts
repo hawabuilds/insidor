@@ -13,7 +13,7 @@ import { createHealthRegistry } from './health.ts';
 import { createLogger } from './log.ts';
 import type { Loop, LoopCounts } from './loop.ts';
 import type { StageRunResult } from './run-record.ts';
-import { backoffMs, supervise, type SupervisorDeps } from './supervisor.ts';
+import { backoffMs, passLimitMs, supervise, type SupervisorDeps } from './supervisor.ts';
 
 interface Recorded {
   readonly opens: { stage: string; startedAt: number }[];
@@ -163,4 +163,37 @@ test('backoff grows with consecutive failures and is capped', () => {
   assert.equal(backoffMs(60_000, 2), 240_000);
   assert.equal(backoffMs(60_000, 99), 300_000, 'capped: past this the watchdog escalates');
   assert.equal(backoffMs(20_000, 1), 40_000);
+});
+
+test('★ a pass that never comes back is closed as an error and the next pass runs', async () => {
+  let passes = 0;
+  const loop: Loop = {
+    stage: 'onecoin' as Loop['stage'],
+    everyMs: 5_000,
+    offsetMs: 0,
+    run: async () => {
+      passes += 1;
+      if (passes === 1) return new Promise<never>(() => undefined);
+      return { in: 1, out: 1, failed: 0, firstError: null };
+    },
+  };
+  const closes: { outcome: string; err: string | null }[] = [];
+  const ac = new AbortController();
+  let sleeps = 0;
+  await supervise(loop, {
+    host: 'h', log: silent, signal: ac.signal, now: () => 1, random: () => 0, passLimitMs: 20,
+    health: createHealthRegistry('h', 0),
+    heartbeat: { ping: async () => undefined },
+    stageRuns: { open: async () => `r${passes}`, close: async (_id, r) => void closes.push({ outcome: r.outcome, err: r.err }) },
+    sleep: async () => { sleeps += 1; if (sleeps > 2) ac.abort(); },
+  });
+  assert.equal(passes, 2, 'the loop went on after the stuck pass');
+  assert.equal(closes[0]?.outcome, 'error');
+  assert.match(closes[0]?.err ?? '', /ran over/);
+  assert.equal(closes[1]?.outcome, 'ok');
+});
+
+test('the pass limit is never under half an hour, and ten cadences for slow loops', () => {
+  assert.equal(passLimitMs(5_000), 30 * 60_000);
+  assert.equal(passLimitMs(3_600_000), 36_000_000);
 });

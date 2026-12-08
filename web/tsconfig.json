@@ -1,0 +1,55 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ],
+      "@insidor/wallet-embedded/*": [
+        "../wallet-embedded/src/*"
+      ],
+      "@insidor/qr": [
+        "../mobile/src/features/portfolio/qr.ts"
+      ],
+      "@insidor/contracts/*": [
+        "../contracts/src/*"
+      ],
+      "@privy-io/react-auth": [
+        "./node_modules/@privy-io/react-auth/dist/dts/index.d.mts"
+      ],
+      "@privy-io/react-auth/solana": [
+        "./node_modules/@privy-io/react-auth/dist/dts/solana.d.mts"
+      ],
+      "react": [
+        "./node_modules/@types/react"
+      ],
+      "react/jsx-runtime": [
+        "./node_modules/@types/react/jsx-runtime"
+      ]
+    },
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "types": [
+      "node"
+    ],
+    "strict": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": [
+    "src",
+    "vite.config.ts"
+  ]
+}

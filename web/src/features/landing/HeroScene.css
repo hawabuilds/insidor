@@ -1,0 +1,155 @@
+/*
+ * The landing hero's picture: a still render of the purple door, brought to
+ * life with layers drawn on top of it. It lives apart from LandingPage because
+ * every position here is tied to where the keyhole sits in that one image
+ * (86.2% across, 44.5% down); swap the image and these numbers must move with it.
+ * The door itself never moves: only smoke, light and dust do.
+ */
+.hs {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  container-type: size;
+  --hs-ang: 270deg;
+}
+/* Wide screens: a 16:9 canvas that always covers the section, pinned right so the keyhole is never cropped. */
+.hs-box {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: max(100cqw, 177.78cqh);
+  aspect-ratio: 16 / 9;
+}
+.hs-canvas {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+}
+/* Phones: the scene fills the top of the screen and the canvas is zoomed so the keyhole sits upper right. */
+.hs--phone .hs-box {
+  left: 0;
+  right: auto;
+  top: -6cqw;
+  transform: none;
+  width: 100cqw;
+  height: 160cqw;
+  aspect-ratio: auto;
+  overflow: hidden;
+}
+.hs--phone .hs-canvas {
+  inset: auto;
+  top: 0;
+  height: 100%;
+  width: 284.4%;
+  left: -173.2%;
+}
+.hs-canvas img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+}
+/* The churning smoke is a warped copy of the picture, drawn at half size (a quarter of the work) and
+   masked to the smoke only, so the warp never reaches the door's edge. */
+.hs-smoke {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 50%;
+  height: 50%;
+  transform: scale(2);
+  transform-origin: 0 0;
+  filter: url(#hsWarp);
+  -webkit-mask: radial-gradient(29% 58% at 43% 48%, #000 35%, transparent 100%);
+  mask: radial-gradient(29% 58% at 43% 48%, #000 35%, transparent 100%);
+}
+.hs--paused .hs-smoke {
+  display: none;
+}
+.hs-glow {
+  position: absolute;
+  left: 86.2%;
+  top: 44.5%;
+  width: 22cqw;
+  height: 22cqw;
+  margin: -11cqw;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(205, 170, 255, 0.34), rgba(150, 90, 255, 0.12) 45%, transparent 70%);
+  mix-blend-mode: screen;
+  animation: hs-pulse 5s ease-in-out infinite;
+}
+@keyframes hs-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+.hs-ray {
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(from calc(var(--hs-ang) - 13deg) at 86.2% 44.5%, transparent 0deg, rgba(222, 200, 255, 0.72) 13deg, transparent 26deg);
+  -webkit-mask: radial-gradient(78cqw 78cqw at 86.2% 44.5%, #000 5%, transparent 72%);
+  mask: radial-gradient(78cqw 78cqw at 86.2% 44.5%, #000 5%, transparent 72%);
+  mix-blend-mode: screen;
+  filter: blur(0.9cqw);
+}
+.hs-mote {
+  position: absolute;
+  width: 0.2cqw;
+  height: 0.2cqw;
+  border-radius: 50%;
+  background: #e9dcff;
+  opacity: 0;
+  animation: hs-mote linear infinite;
+}
+@keyframes hs-mote {
+  0% { opacity: 0; transform: translate(0, 0); }
+  15% { opacity: 0.7; }
+  85% { opacity: 0.4; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)); }
+}
+/* The page is pure black, so the picture has to fade into it on every side it meets. */
+.hs-fade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to bottom, #000 0%, transparent 14%, transparent 64%, #000 100%),
+    linear-gradient(to right, #000 0%, rgba(0, 0, 0, 0.4) 18%, transparent 40%),
+    radial-gradient(40% 34% at 50% 50%, rgba(0, 0, 0, 0.5), transparent);
+}
+.hs--phone .hs-fade {
+  background:
+    linear-gradient(to bottom, #000 4%, transparent 20%, transparent 52%, rgba(0, 0, 0, 0.6) 76%, #000 97%),
+    linear-gradient(to right, #000 0%, transparent 24%);
+}
+
+/* Hero text lit by the beam: white where the light falls, pale lavender elsewhere. */
+.hero-lit {
+  background: radial-gradient(var(--lit-r, 340px) var(--lit-r, 340px) at var(--lx, 50%) var(--ly, 50%), #fff 0%, #fff 30%, #d9d1f3 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.hero-wordmark {
+  background: linear-gradient(90deg, #b79bff, #fff);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.hero-pill {
+  transition: transform 0.35s cubic-bezier(0.34, 1.8, 0.5, 1), box-shadow 0.3s, background-color 0.15s;
+}
+.hero-pill:hover {
+  transform: scale(1.07);
+  box-shadow: 0 0 34px rgba(183, 155, 255, 0.55);
+}
+.hero-pill:active {
+  transform: scale(0.96);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hs-smoke { display: none; }
+  .hs-glow, .hs-mote { animation: none; }
+  .hero-pill { transition: none; }
+}

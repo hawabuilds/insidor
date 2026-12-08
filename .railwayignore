@@ -6,3 +6,5 @@ node_modules/
 */node_modules/
 var/
 dist/
+# The web UI build (web/) is deployed to Vercel on its own; no Railway service needs it.
+web/

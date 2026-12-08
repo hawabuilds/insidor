@@ -1,0 +1,267 @@
+import { useEffect, useState } from 'react'
+import { ArrowLeft, Star } from 'lucide-react'
+import { useLiveMcap, useStore } from '@/app/providers/StoreProvider'
+import { useNav } from '@/app/router'
+import { Change, CoinImage } from '@/components/shared/Avatar'
+import { Button, IconButton } from '@/components/ui/Button'
+import { AssetIcon } from '@/components/ui/Icon'
+import { hasOpenLayer } from '@/components/ui/Overlay'
+import { Pills } from '@/components/ui/Pills'
+import { Comments } from '@/features/posts/Comments'
+import { TradePanel } from '@/features/trading/TradePanel'
+import { usePushTransition } from '@/hooks/useEdgeSwipeBack'
+import { useElementSize } from '@/hooks/useElementSize'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { compact, price, sol, usd } from '@/lib/format'
+import { ensureCoin } from '@/data/live'
+import { coinService } from '@/services/coinService'
+import { tradingService } from '@/services/tradingService'
+import {
+  ChartPanel,
+  HoldersTable,
+  PriceHeadline,
+  SafetyList,
+  ThesesList,
+  TokenIdentity,
+  TokenSource,
+  TokenStats,
+  TradesTable,
+} from './TokenSections'
+
+type Tab = 'trades' | 'holders' | 'safety' | 'theses' | 'comments'
+
+function HeadStat({ label, value, className = '' }: { label: string; value: React.ReactNode; className?: string }) {
+  return (
+    <div className={`text-right ${className}`}>
+      <div className="text-12 text-fg-5">{label}</div>
+      <div className="mt-1 text-14 whitespace-nowrap text-fg tabular-nums">{value}</div>
+    </div>
+  )
+}
+
+export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
+  const token = coinService.getById(tokenId)!
+  const nav = useNav()
+  const mcap = useLiveMcap(token)
+  const { isWatched, toggleWatch } = useStore()
+  const [tab, setTab] = useState<Exclude<Tab, 'safety'>>('trades')
+  const [chartRef, chartSize] = useElementSize<HTMLDivElement>()
+  const watched = isWatched('coins', token.id)
+
+  /* The coin's own page reads (about, holders, theses); asked again while the page stays open. */
+  useEffect(() => {
+    void ensureCoin(token.id)
+    const again = window.setInterval(() => void ensureCoin(token.id), 15_000)
+    return () => window.clearInterval(again)
+  }, [token.id])
+
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || hasOpenLayer()) return
+      nav.close('token')
+    }
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  }, [nav])
+
+  return (
+    <div className="absolute inset-0 z-20 flex animate-view-in flex-col gap-4 bg-canvas">
+      <header className="flex items-center gap-3.5">
+        <IconButton
+          label="Back"
+          size={36}
+          className="shrink-0 bg-raised text-fg-2 hover:bg-raised-hover hover:text-fg"
+          onClick={() => nav.close('token')}
+        >
+          <ArrowLeft className="size-4" strokeWidth={1.6} />
+        </IconButton>
+        <div className="min-w-0 flex-1">
+          <TokenIdentity token={token} size={40} hideWatch />
+        </div>
+        <div className="flex shrink-0 items-center gap-6">
+          <HeadStat label="Market cap" value={usd(mcap, 2)} className="min-w-[82px]" />
+          <HeadStat label="Price" value={price(token.price)} className="min-w-[96px]" />
+          <HeadStat label="24h" value={<Change value={token.change24h} className="text-14" />} className="min-w-[54px]" />
+          <IconButton label={watched ? 'Remove from Watchlist' : 'Save to Watchlist'} size={36} onClick={() => toggleWatch('coins', token.id)}>
+            <Star className={`size-4 ${watched ? 'animate-pop-tap fill-accent text-accent' : ''}`} strokeWidth={1.5} />
+          </IconButton>
+        </div>
+      </header>
+
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_380px] gap-4">
+        <section className="scrollbar-thin min-h-0 overflow-y-auto rounded-panel border border-line bg-canvas">
+          <div ref={chartRef} className="h-[min(500px,54vh)] p-4">
+            <ChartPanel token={token} height={Math.max(200, (chartSize.height || 440) - 76)} />
+          </div>
+          <div className="sticky top-0 z-10 border-y border-line bg-canvas px-4 py-3">
+            <Pills
+              items={[
+                { value: 'trades', label: 'Trades' },
+                { value: 'holders', label: 'Holders', count: token.holders ?? undefined },
+                { value: 'theses', label: 'Theses', count: token.theses.length },
+                { value: 'comments', label: 'Comments' },
+              ]}
+              value={tab}
+              onChange={setTab}
+            />
+          </div>
+          <div key={tab} className="animate-view-in pt-3 pb-6">
+            {tab === 'trades' && <TradesTable token={token} />}
+            {tab === 'holders' && <HoldersTable token={token} />}
+            {tab === 'theses' && <ThesesList token={token} />}
+            {tab === 'comments' && (
+              /* What members say about this coin (features/posts/Comments.tsx); only its holders can like. */
+              <div className="px-4 pt-1">
+                <Comments key={token.ca} subject={`coin:${token.ca}`} about={`$${token.ticker}`} />
+              </div>
+            )}
+          </div>
+        </section>
+
+        <aside className="scrollbar-thin min-h-0 overflow-y-auto rounded-panel border border-line bg-canvas">
+          <section className="p-4">
+            <TradePanel token={token} surface="canvas" />
+          </section>
+          <section className="border-t border-line p-4">
+            <h3 className="mb-3 text-14 text-fg">Source</h3>
+            <TokenSource token={token} />
+          </section>
+          <section className="border-t border-line p-4">
+            <h3 className="mb-4 text-14 text-fg">Market</h3>
+            <TokenStats token={token} cols={2} />
+          </section>
+          <section className="border-t border-line pt-4">
+            <h3 className="mb-3 px-4 text-14 text-fg">Safety</h3>
+            <SafetyList token={token} />
+          </section>
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+export function TokenDetailMobile({ tokenId }: { tokenId: string }) {
+  const token = coinService.getById(tokenId)!
+  const nav = useNav()
+  const mcap = useLiveMcap(token)
+  const isTablet = useMediaQuery('(min-width: 768px)')
+  const { ensureWallet, isWatched, toggleWatch } = useStore()
+  const [tab, setTab] = useState<Tab>('trades')
+  const [scrolled, setScrolled] = useState(false)
+  const watched = isWatched('coins', token.id)
+  const push = usePushTransition(() => nav.close('token'))
+
+  useEffect(() => {
+    void ensureCoin(token.id)
+    const again = window.setInterval(() => void ensureCoin(token.id), 15_000)
+    return () => window.clearInterval(again)
+  }, [token.id])
+
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !hasOpenLayer()) push.dismiss()
+    }
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  }, [push.dismiss])
+
+  return (
+    <div className="fixed inset-0 z-30 overflow-hidden">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 bg-black/55"
+        style={push.scrimStyle}
+      />
+      <div
+        {...push.handlers}
+        style={push.panelStyle}
+        className="relative flex h-full w-full flex-col bg-canvas shadow-[-16px_0_40px_rgba(0,0,0,0.65)]"
+      >
+      <header className="glass-bar flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] px-3 pt-[max(6px,env(safe-area-inset-top))] pb-1.5 md:px-4">
+        <IconButton label="Back" size={44} className="-ml-1.5 shrink-0 text-fg" onClick={push.dismiss}>
+          <ArrowLeft className="size-5" strokeWidth={1.75} />
+        </IconButton>
+        <div
+          className={`flex min-w-0 flex-1 items-center justify-center gap-2 transition-opacity duration-200 ${
+            scrolled ? 'opacity-100' : 'pointer-events-none opacity-0'
+          }`}
+        >
+          <CoinImage token={token} size={20} round />
+          <span className="ios-headline truncate text-fg">${token.ticker}</span>
+          <span className="ios-footnote shrink-0 font-normal whitespace-nowrap text-fg-2 tabular-nums">{usd(mcap, 2)}</span>
+        </div>
+        <IconButton
+          label={watched ? 'Remove from Watchlist' : 'Save to Watchlist'}
+          size={44}
+          className="-mr-1.5 shrink-0 text-fg"
+          onClick={() => toggleWatch('coins', token.id)}
+        >
+          <Star className={`size-5 ${watched ? 'animate-pop-tap fill-accent text-accent' : 'text-fg'}`} strokeWidth={1.75} />
+        </IconButton>
+      </header>
+      <div
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 110)}
+        className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      >
+        <div className="md:mx-auto md:w-full md:max-w-[720px]">
+          <div className="flex flex-col gap-5 px-4 pt-4 md:px-6">
+            <TokenIdentity token={token} hideWatch />
+            <PriceHeadline token={token} />
+            <ChartPanel token={token} height={isTablet ? 290 : 236} />
+          </div>
+          <div className="mt-6 border-t border-line p-4 md:px-6">
+            <TokenStats token={token} />
+          </div>
+          <div className="border-t border-line p-4 md:px-6">
+            <h3 className="ios-headline mb-3 text-fg">Source</h3>
+            <TokenSource token={token} />
+          </div>
+          <div className="glass-bar scrollbar-none sticky top-0 z-10 overflow-x-auto border-y border-white/[0.08] px-4 py-2.5 md:px-6">
+            <Pills
+              items={[
+                { value: 'trades', label: 'Trades' },
+                { value: 'holders', label: 'Holders' },
+                { value: 'safety', label: 'Safety' },
+                { value: 'theses', label: 'Theses', count: token.theses.length || undefined },
+                { value: 'comments', label: 'Comments' },
+              ]}
+              value={tab}
+              onChange={setTab}
+            />
+          </div>
+          <div className="pt-3 pb-6 md:px-2">
+            {tab === 'trades' && <TradesTable token={token} dense={!isTablet} />}
+            {tab === 'holders' && <HoldersTable token={token} />}
+            {tab === 'safety' && <SafetyList token={token} />}
+            {tab === 'theses' && <ThesesList token={token} />}
+            {tab === 'comments' && (
+              /* What members say about this coin (features/posts/Comments.tsx); only its holders can like. */
+              <div className="px-4 pt-1">
+                <Comments key={token.ca} subject={`coin:${token.ca}`} about={`$${token.ticker}`} />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="glass-bar shrink-0 border-t border-white/[0.08] px-4 pt-3 pb-[max(14px,env(safe-area-inset-bottom))]">
+        <div className="md:mx-auto md:w-full md:max-w-[720px]">
+          <div className="flex gap-2.5">
+            <Button size="lg" variant="secondary" className="flex-1" onClick={() => ensureWallet() && nav.openTrade(token.id, 'sell')}>
+              Sell
+            </Button>
+            <Button
+              size="lg"
+              variant="primary"
+              className="flex-[2]"
+              icon={<AssetIcon name="walletBuy" size={16} />}
+              onClick={() => ensureWallet() && nav.openTrade(token.id, 'buy')}
+            >
+              Buy ${token.ticker}
+            </Button>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+  )
+}

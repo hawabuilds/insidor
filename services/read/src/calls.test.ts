@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { SILENT } from './log.ts';
-import { CALLS_SQL, CALL_PRICES_SQL, KEPT_BOARD_SQL, SAVE_BOARD_SQL, board, callsFrom, createCalls, due, keptFrom, measure, type Call, type CallRow } from './calls.ts';
+import { CALLS_SQL, CALL_PRICES_SQL, KEPT_BOARD_SQL, SAVE_BOARD_SQL, board, callsFrom, createCalls, due, keptFrom, measure, settledAfter, type Call, type CallRow } from './calls.ts';
 import type { Row } from './queries.ts';
 import { SCAM_AMONG_SQL } from './scam-coins.ts';
 import { handle } from './routes.ts';
@@ -102,7 +102,64 @@ test('the peak is never under the start: the start was a price the coin traded a
 
 test('the spike guard is in the price query: an hour or a minute counts at its high only when it traded enough of it', () => {
   assert.match(CALL_PRICES_SQL, /\$4::double precision \* sup\.supply as share/);
-  assert.equal(CALL_PRICES_SQL.match(/when k\.volume_usd >= g\.share \* k\.h then k\.h else k\.c end/g)?.length, 3);
+  assert.equal(CALL_PRICES_SQL.match(/when k\.volume_usd >= g\.share \* k\.h then k\.h else k\.c end/g)?.length, 4);
+});
+
+/** $Jesus (4 Dec): told at 06:17 at $160K on the chart; a misread trade drew a $7.0M high at 10:09; its real top was ~$1.49M. */
+const jesus = (over: Row = {}): Row => ({ supply: 1e9, charted: true, minute_bars: 43, minute_start: 0.00015984, minute_peak: 0.000356, minute_traded: 1_000_000, own_after_peak: 0.0014874, own_bare_peak: null, own_after_traded: 9_000_000, ...over });
+
+test("★ our hour's high is only as high as its minutes back: a lone misread trade is not a peak ($Jesus)", () => {
+  assert.match(CALL_PRICES_SQL, /when k\.h <= \$6::double precision \* k\.l or k\.volume_usd >= g\.share \* k\.h then k\.h\s+else least\(k\.o, k\.c\) end/);
+  assert.match(CALL_PRICES_SQL, /coalesce\(m\.h, k\.h\) as h/, 'an hour without its minutes keeps its own high');
+  const r = measure(call({ notifiedCapUsd: 103_943 }), jesus());
+  assert.deepEqual(r.startUsd, { v: 159_840 });
+  assert.equal(Math.round(r.peakUsd.v ?? 0), 1_487_400);
+  assert.equal(Math.round((r.multiple.v ?? 0) * 10) / 10, 9.3);
+});
+
+test('★ a peak checked by its minutes stays checked once the minutes are gone (settled)', () => {
+  /* A week on, the 10:00 hour has lost its minutes and is back to its raw $7.0M high. */
+  const later = jesus({ own_after_peak: 0.0004, own_bare_peak: 0.0070298 });
+  assert.equal(Math.round(measure(call(), later).peakUsd.v ?? 0), 7_029_800, 'never checked: the raw hour stands, as before');
+  assert.equal(Math.round(measure(call(), later, 1_487_400).peakUsd.v ?? 0), 1_487_400);
+  const higher = jesus({ own_after_peak: 0.003, own_bare_peak: 0.0070298 });
+  assert.equal(Math.round(measure(call(), higher, 1_487_400).peakUsd.v ?? 0), 3_000_000, 'a later run on hours we still hold counts');
+
+  const checked = measure(call(), jesus());
+  assert.equal(settledAfter(jesus(), checked, undefined), checked.peakUsd.v, 'every hour had its minutes: settled');
+  assert.equal(settledAfter(later, measure(call(), later), undefined), undefined, 'a raw hour in it: not settled');
+  assert.equal(settledAfter(later, measure(call(), later, 1_487_400), 1_487_400), 1_487_400, 'built on a settled read: still settled');
+  const thin = { ...checked, peakUsd: { v: null, why: 'thin_trading' }, multiple: { v: null, why: 'thin_trading' } } as const;
+  assert.equal(settledAfter(jesus(), thin, 1_487_400), 1_487_400, 'a read with no peak keeps the last settled one');
+});
+
+test('★ the settled peak is kept on the saved board and used when the minutes are gone', async () => {
+  let t = NOW;
+  let prices: Row = jesus();
+  const listed = () => [{ address: 'Coin1pump', notified: NOW - DAY, notified_cap: 103_943, minted: NOW - DAY - MIN, ticker: 'J', image_url: null }];
+  let saved: unknown = null;
+  const db = {
+    async query(sql: string, params?: readonly unknown[]): Promise<readonly Row[]> {
+      if (sql === KEPT_BOARD_SQL) return saved === null ? [] : [{ rows: saved }];
+      if (sql === SAVE_BOARD_SQL) {
+        saved = JSON.parse(String(params?.[0]));
+        return [];
+      }
+      return sql === CALLS_SQL ? listed() : [prices];
+    },
+  };
+  await createCalls({ db, log: SILENT, now: () => t, origins: ['live_stream'] }).passNow();
+  assert.equal(Math.round(keptFrom(saved)[0]?.settledPeak ?? 0), 1_487_400);
+  /* A restart a week later, the hour's minutes gone. */
+  t = NOW + 7 * DAY;
+  prices = jesus({ own_after_peak: 0.0004, own_bare_peak: 0.0070298 });
+  const calls = createCalls({ db, log: SILENT, now: () => t, origins: ['live_stream'] });
+  calls.read('all');
+  await new Promise((r) => setTimeout(r, 0));
+  await calls.passNow();
+  const b = calls.read('all');
+  assert.equal(b.state, 'ready');
+  if (b.state === 'ready') assert.equal(Math.round(b.rows[0]?.peakUsd.v ?? 0), 1_487_400);
 });
 
 test("★ the call's own hour counts only from the call on: its high can come before the call ($Kim, 0174)", () => {
