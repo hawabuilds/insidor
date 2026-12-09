@@ -38,6 +38,7 @@ import { createPostSheet } from './post-sheet.ts';
 import { createPrepared, type PreparedAnswers } from './prepared.ts';
 import { handle } from './routes.ts';
 import { createNarrativeLists } from './narrative-sorts.ts';
+import { createDesktopColumns } from './desktop-columns.ts';
 import { createSorts } from './post-sorts.ts';
 import { createBadgePics } from './badge.ts';
 import { createBadgeVideo } from './badge-video.ts';
@@ -404,6 +405,16 @@ async function main(): Promise<void> {
     }
     return new Map(addresses.flatMap((a) => { const cap = keptProfiles.get(a)?.profile?.marketCapUsd; return typeof cap === 'number' ? [[a, cap] as const] : []; }));
   };
+  /* Each asked coin's cap now (coin-caps.ts): the same kept profiles as the coin page and the badge, with
+     the moment each was read, so the screen can tell a kept minute from a stale hour. */
+  const coinCaps = async (addresses: readonly string[]): Promise<ReadonlyMap<string, { readonly usd: number; readonly atMs: number }>> => {
+    await badgeCaps(addresses);
+    return new Map(addresses.flatMap((a) => {
+      const k = keptProfiles.get(a);
+      const cap = k?.profile?.marketCapUsd;
+      return k !== undefined && typeof cap === 'number' ? [[a, { usd: cap, atMs: k.at }] as const] : [];
+    }));
+  };
   /* The Info tab's holders (coin-holders.ts): three chain calls a coin, kept a minute there. */
   const rpcForHolders = cfg.rpcUrl;
   /* ★ Each coin's first-minute buys (early-buys.ts): chainwatch's book for the last hour, the launch archive since 8 Nov. */
@@ -415,7 +426,7 @@ async function main(): Promise<void> {
     price: async (mint: string) => (await lookupQuotes.quotes([mint])).get(mint)?.priceUsd ?? null,
     ...(cfg.liveUpstreamUrl === null ? {} : { volume: chainwatchVolume(cfg.liveUpstreamUrl) }),
   };
-  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, holders: holderList, postSheet, sorts: createSorts(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps };
+  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, holders: holderList, postSheet, sorts: createSorts(), desktopColumns: createDesktopColumns(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps, coinCaps };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */

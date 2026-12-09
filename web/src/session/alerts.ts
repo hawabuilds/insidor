@@ -265,8 +265,8 @@ export type AlertSettings = {
   muted: boolean
   /** Each of the service's switches by its own name; a name it did not send is absent, never assumed. */
   on: Record<string, boolean>
-  /** Whether the service sends phone pushes at all, and how many of this member's devices it holds. */
-  push: { available: boolean; devices: number | null }
+  /** Whether the service sends pushes at all, how many of this member's devices it holds, and its public key for subscribing (src/session/push.ts). */
+  push: { available: boolean; devices: number | null; publicKey: string | null }
   /** The prefs object exactly as read, sent back whole on a save. */
   raw: Record<string, unknown>
 }
@@ -278,7 +278,7 @@ function settingsOf(v: unknown): AlertSettings {
   const on: Record<string, boolean> = {}
   for (const [k, x] of Object.entries(obj(raw.on))) if (typeof x === 'boolean') on[k] = x
   const push = obj(o.push)
-  return { muted: raw.muted === true, on, push: { available: push.on === true && push.configured === true, devices: count(push.devices) }, raw }
+  return { muted: raw.muted === true, on, push: { available: push.on === true && push.configured === true, devices: count(push.devices), publicKey: typeof push.publicKey === 'string' && push.publicKey !== '' ? push.publicKey : null }, raw }
 }
 
 export const fetchAlertSettings = async () => settingsOf(await call('notify', 'GET', '/prefs'))

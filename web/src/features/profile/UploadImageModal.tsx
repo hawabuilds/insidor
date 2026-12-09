@@ -3,6 +3,7 @@ import { Plus } from 'lucide-react'
 import { AssetIcon } from '@/components/ui/Icon'
 import { Dialog } from '@/components/ui/Overlay'
 import { Squircle } from '@/components/ui/Squircle'
+import { ImageCrop, type ImageCropHandle } from './ImageCrop'
 
 export type UploadImageMode = 'avatar' | 'banner'
 
@@ -18,13 +19,13 @@ function formatBytes(bytes: number) {
 export function UploadImageModal({
   open,
   mode,
-  currentSrc,
   onClose,
   onSave,
 }: {
   open: boolean
   mode: UploadImageMode
-  currentSrc: string
+  /** What is shown now; kept for callers, a new pick is always a change once framed. */
+  currentSrc?: string
   onClose: () => void
   onSave: (src: string) => void
 }) {
@@ -32,6 +33,7 @@ export function UploadImageModal({
   const [dragging, setDragging] = useState(false)
   const [uploadedFile, setUploadedFile] = useState<{ name: string; size: number; src: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const cropRef = useRef<ImageCropHandle>(null)
 
   const isAvatar = mode === 'avatar'
 
@@ -62,17 +64,25 @@ export function UploadImageModal({
     reader.readAsDataURL(file)
   }
 
-  const hasChanges = !!uploadedFile && uploadedFile.src !== currentSrc
+  const hasChanges = !!uploadedFile
 
   return (
     <Dialog open={open} onClose={onClose} width={500}>
       <div className="px-6 pt-6 pb-6">
         <div className="min-w-0">
           <h2 className="text-18 font-normal leading-6 text-fg lg:font-medium">
-            {isAvatar ? 'Upload your profile image' : 'Upload your banner image'}
+            {uploadedFile
+              ? isAvatar
+                ? 'Position your profile image'
+                : 'Position your banner'
+              : isAvatar
+                ? 'Upload your profile image'
+                : 'Upload your banner image'}
           </h2>
           <p className="mt-1.5 text-12 leading-4 text-fg-3">
-            {isAvatar
+            {uploadedFile
+              ? 'What is inside the frame is what people will see.'
+              : isAvatar
               ? 'Choose an image that will appear everywhere in Insidor.'
               : 'Choose a wide image to personalize the top of your profile.'}
           </p>
@@ -90,87 +100,78 @@ export function UploadImageModal({
             }}
           />
 
-          <Squircle
-            cornerRadius={24}
-            desktopCornerRadius={16}
-            cornerSmoothing={0.6}
-            stroke={dragging ? 'var(--color-accent)' : 'var(--color-line-strong)'}
-            strokePosition="inside"
-            className="overflow-hidden"
-          >
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={() => inputRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  inputRef.current?.click()
-                }
-              }}
-              onDragOver={(e) => {
-                e.preventDefault()
-                if (!dragging) setDragging(true)
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault()
-                if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false)
-              }}
-              onDrop={(e) => {
-                e.preventDefault()
-                setDragging(false)
-                processFile(e.dataTransfer.files?.[0])
-              }}
-              className={`relative flex min-h-40 cursor-pointer flex-col items-center justify-center px-5 py-7 text-center transition-[border-color,background-color] duration-150 ${
-                dragging
-                  ? 'bg-accent-soft'
-                  : uploadedFile
-                    ? 'bg-canvas'
-                    : 'bg-canvas hover:bg-surface-hover'
-              }`}
-            >
-              {uploadedFile ? (
-                <div className="flex w-full flex-col items-center gap-3">
-                  <div
-                    className={`overflow-hidden bg-raised ring-1 ring-inset ring-line-strong ${
-                      isAvatar ? 'size-16 rounded-full' : 'h-20 w-full max-w-72 rounded-card'
-                    }`}
-                  >
-                    <img src={uploadedFile.src} alt="" className="size-full object-cover" />
-                  </div>
-                  <div className="flex items-center gap-2 text-12 leading-4">
-                    <span className="max-w-48 truncate font-normal text-fg lg:font-medium">{uploadedFile.name}</span>
-                    <span className="text-fg-3">{formatBytes(uploadedFile.size)}</span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        setUploadedFile(null)
-                      }}
-                      className="ml-1 inline-flex items-center rounded-pill bg-raised px-2 py-0.5 text-10 text-fg-2 transition-colors hover:bg-raised-hover hover:text-fg"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="relative flex size-10 items-center justify-center rounded-full bg-raised">
-                    <AssetIcon name="galleryExport" size={20} />
-                    {dragging && (
-                      <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full bg-up text-on-inverse">
-                        <Plus className="size-2.5" strokeWidth={2.5} />
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-3 text-14 font-normal leading-4 text-fg lg:font-medium">
-                    {dragging ? 'Drop your image here' : 'Click or drag and drop to upload your file'}
-                  </div>
-                  <div className="mt-1.5 text-12 leading-4 text-fg-3">PNG, JPG, WEBP, GIF (Max 5 MB)</div>
-                </>
-              )}
+          {uploadedFile ? (
+            <div className="flex flex-col gap-4">
+              <ImageCrop ref={cropRef} src={uploadedFile.src} shape={isAvatar ? 'avatar' : 'banner'} />
+              <div className="flex items-center gap-2 text-12 leading-4">
+                <span className="min-w-0 truncate font-normal text-fg lg:font-medium">{uploadedFile.name}</span>
+                <span className="shrink-0 text-fg-3">{formatBytes(uploadedFile.size)}</span>
+                <button
+                  type="button"
+                  onClick={() => inputRef.current?.click()}
+                  className="ml-auto inline-flex shrink-0 items-center rounded-pill bg-raised px-3 py-1 text-12 text-fg-2 transition-colors hover:bg-raised-hover hover:text-fg"
+                >
+                  Choose another
+                </button>
+              </div>
             </div>
-          </Squircle>
+          ) : (
+            <Squircle
+              cornerRadius={24}
+              desktopCornerRadius={16}
+              cornerSmoothing={0.6}
+              stroke={dragging ? 'var(--color-accent)' : 'var(--color-line-strong)'}
+              strokePosition="inside"
+              className="overflow-hidden"
+            >
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => inputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    inputRef.current?.click()
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  if (!dragging) setDragging(true)
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault()
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false)
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDragging(false)
+                  processFile(e.dataTransfer.files?.[0])
+                }}
+                className={`relative flex min-h-40 cursor-pointer flex-col items-center justify-center px-5 py-7 text-center transition-[border-color,background-color] duration-150 ${
+                  dragging
+                    ? 'bg-accent-soft'
+                    : 'bg-canvas hover:bg-surface-hover'
+                }`}
+              >
+                {
+                  <>
+                    <div className="relative flex size-10 items-center justify-center rounded-full bg-raised">
+                      <AssetIcon name="galleryExport" size={20} />
+                      {dragging && (
+                        <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full bg-up text-on-inverse">
+                          <Plus className="size-2.5" strokeWidth={2.5} />
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-3 text-14 font-normal leading-4 text-fg lg:font-medium">
+                      {dragging ? 'Drop your image here' : 'Click or drag and drop to upload your file'}
+                    </div>
+                    <div className="mt-1.5 text-12 leading-4 text-fg-3">PNG, JPG, WEBP, GIF (Max 5 MB)</div>
+                  </>
+                }
+              </div>
+            </Squircle>
+          )}
 
           {error && <p className="mt-2 text-12 leading-4 text-down">{error}</p>}
         </div>
@@ -188,7 +189,7 @@ export function UploadImageModal({
             disabled={!hasChanges}
             onClick={() => {
               if (!uploadedFile) return
-              onSave(uploadedFile.src)
+              onSave(cropRef.current?.cropped() ?? uploadedFile.src)
               onClose()
             }}
             className={`flex min-h-11 items-center justify-center rounded-pill text-14 leading-4 font-normal transition-[background-color,color,transform] duration-150 lg:h-10 lg:min-h-0 ${

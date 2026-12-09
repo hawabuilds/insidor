@@ -28,7 +28,7 @@ import { Pills } from '@/components/ui/Pills'
 import { EmptyState, LiveNum } from '@/components/ui/Primitives'
 import { Spinner } from '@/components/ui/Spinner'
 import { Squircle } from '@/components/ui/Squircle'
-import { inUsd, live } from '@/data/live'
+import { inUsd, live, wantCaps } from '@/data/live'
 import { outcomeLine, sendSolFromDialog } from '@/features/trading/orders'
 import { SolGlyph } from '@/features/trading/TradePanel'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -97,6 +97,13 @@ export function WalletView() {
   const frame =
     'scrollbar-thin flex h-full min-h-0 w-full flex-col overflow-y-auto overscroll-contain bg-canvas lg:overflow-hidden lg:rounded-panel lg:border lg:border-line'
 
+  /* Each holding's cap read live while this screen is open: no feed keeps a held coin fresh (store.ts `wantCaps`). */
+  const heldIds = positions.map((p) => p.tokenId).join(',')
+  useEffect(() => {
+    wantCaps('wallet', heldIds === '' ? [] : heldIds.split(','))
+    return () => wantCaps('wallet', [])
+  }, [heldIds])
+
   const rows = useMemo(() => {
     return positions
       .map((p) => {
@@ -113,6 +120,17 @@ export function WalletView() {
       .sort((a, b) => (holdingSort === 'value' ? b.v - a.v : (b.pnl ?? Number.NEGATIVE_INFINITY) - (a.pnl ?? Number.NEGATIVE_INFINITY)))
   }, [positions, tick, holdingSort])
 
+
+  /* Coming back with the session: a moment of loading, not a "Connect a wallet" page. */
+  if (signedIn && wallet.restoring) {
+    return (
+      <div className={frame}>
+        <div className="flex flex-1 items-center justify-center py-24" aria-busy="true" aria-label="Loading wallet">
+          <Spinner size={20} className="text-fg-3" />
+        </div>
+      </div>
+    )
+  }
 
   if (!signedIn || !wallet.connected) {
     return (

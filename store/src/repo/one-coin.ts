@@ -138,6 +138,10 @@ const PROMO_OF = (alias: string): string => `
      where md.asset_key = ${alias}.asset_key
      limit 1) pr on true`;
 
+/** A name as public.coin_name's name index is asked: trimmed and lower-cased (`coinsNamed`). */
+const lowerNames = (names: readonly string[]): string[] => [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))];
+/** A name or word as the ticker index is asked: letters and digits only, upper-cased (`coinsNamed`). */
+const compactNames = (names: readonly string[]): string[] => [...new Set(names.map((n) => n.replace(/[^\p{L}\p{N}]+/gu, '').toUpperCase()).filter((n) => n !== ''))];
 const ms = (v: unknown): number | null => (v === null || v === undefined ? null : new Date(v as string).getTime());
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const hex = (v: unknown): string | null => (v === null || v === undefined ? null : fromBits(v as string));
@@ -1029,61 +1033,126 @@ export class PgOneCoinRepo {
   }
 
   /**
-   * Coins named exactly one of these names (lower-cased name, upper-cased ticker, by public.coin_name's
-   * indexes), first seen on pump.fun's bonding curve (venue_id = 'solana:pumpfun'), with their newest
-   * market cap: the second path's pool. Core decides which, if any. Coins first seen on PumpSwap or
-   * another venue are excluded: they were not launched through the bonding curve and may be scam pools.
+   * For each ask, the coins named exactly one of its names (lower-cased name, upper-cased ticker, by
+   * public.coin_name's indexes), first seen on pump.fun's bonding curve (venue_id = 'solana:pumpfun'),
+   * with their newest market cap, the `limit` biggest: the second path's pool. Core decides which, if
+   * any. Coins first seen on PumpSwap or another venue are excluded: they were not launched through
+   * the bonding curve and may be scam pools. One answer per ask, in the asks' order (`namedCoins`).
    */
-  async coinsNamed(names: readonly string[], limit: number): Promise<readonly ExistingCoinRow[]> {
-    const lower = [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))];
-    const compact = [...new Set(names.map((n) => n.replace(/[^\p{L}\p{N}]+/gu, '').toUpperCase()).filter((n) => n !== ''))];
-    if (lower.length === 0 && compact.length === 0) return [];
-    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; liq: number | null; at: string | null; promo: string | null }>(
-      `select x.address, x.name, x.ticker, x.launched_at, x.cap, x.liq, x.at, pr.promo
-         from (select n.address, n.name, n.ticker, n.launched_at, r.cap, r.liq, r.at, a.asset_key
-                 from public.coin_name n
-                 join public.asset a on a.address = n.address
-                 left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
-                                     where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
-                where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
-                  and a.venue_id = '${LAUNCHPAD_VENUE}'
-                order by r.cap desc nulls last
-                limit $3) x
-         ${PROMO_OF('x')}
-        order by x.cap desc nulls last`,
-      [lower, compact, limit],
-    );
-    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at), promo: r.promo }));
+  async coinsNamed(asks: readonly (readonly string[])[], limit: number): Promise<readonly (readonly ExistingCoinRow[])[]> {
+    return this.#namedCoins(asks.map((names) => ({ lower: lowerNames(names), upper: compactNames(names), window: null })), limit);
   }
 
   /**
-   * Coins launched in [`fromMs`, `toMs`) named exactly one of these names, or whose ticker is one of
-   * these words (a post's own words: core decides whether the name goes with it), first seen on
-   * pump.fun's bonding curve (venue_id = 'solana:pumpfun'), each with its newest market reading and
-   * that reading's pool liquidity: the second path's lookback pool. Coins first seen on PumpSwap or
-   * another venue are excluded for the same reason as `coinsNamed`.
+   * For each ask, the coins launched in [`fromMs`, `toMs`) named exactly one of its names, or whose
+   * ticker is one of its words (a post's own words: core decides whether the name goes with it), first
+   * seen on pump.fun's bonding curve (venue_id = 'solana:pumpfun'), each with its newest market reading
+   * and that reading's pool liquidity, the `limit` biggest: the second path's lookback pool. Coins
+   * first seen on PumpSwap or another venue are excluded for the same reason as `coinsNamed`.
    */
-  async coinsLaunchedBetween(names: readonly string[], words: readonly string[], fromMs: number, toMs: number, limit: number): Promise<readonly PriorCoinRow[]> {
-    const lower = [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n !== ''))];
-    const upper = [...new Set([...names, ...words].map((n) => n.replace(/[^\p{L}\p{N}]+/gu, '').toUpperCase()).filter((n) => n !== ''))];
-    if (lower.length === 0 && upper.length === 0) return [];
-    const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; liq: number | null; at: string | null; promo: string | null }>(
-      `select x.address, x.name, x.ticker, x.launched_at, x.cap, x.liq, x.at, pr.promo
-         from (select n.address, n.name, n.ticker, n.launched_at, r.cap, r.liq, r.at, a.asset_key
-                 from public.coin_name n
-                 join public.asset a on a.address = n.address
-                 left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
-                                     where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
-                where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
-                  and a.venue_id = '${LAUNCHPAD_VENUE}'
-                  and n.launched_at >= $3 and n.launched_at < $4
-                order by r.cap desc nulls last
-                limit $5) x
-         ${PROMO_OF('x')}
-        order by x.cap desc nulls last`,
-      [lower, upper, new Date(fromMs).toISOString(), new Date(toMs).toISOString(), limit],
+  async coinsLaunchedBetween(asks: readonly { readonly names: readonly string[]; readonly words: readonly string[]; readonly fromMs: number; readonly toMs: number }[], limit: number): Promise<readonly (readonly PriorCoinRow[])[]> {
+    return this.#namedCoins(asks.map((a) => ({ lower: lowerNames(a.names), upper: compactNames([...a.names, ...a.words]), window: { fromMs: a.fromMs, toMs: a.toMs } })), limit);
+  }
+
+  /**
+   * ★ MANY ASKS IN ONE STATEMENT, EACH COIN READ ONCE (2026-12-09, the database at 93% CPU). Asked one
+   * post at a time, the same coins were read over and over: a post's words are looked up as tickers,
+   * and HTTPS, CO and THE are in nearly every post, each naming hundreds of coins whose rows are walked
+   * and whose newest readings are read to rank them — then again for the next post. After a runner
+   * restart every post of the six-hour window is new to the process, and the 200 a pass takes ran one
+   * after another for over 30 minutes (9 Dec 00:20, "pass ran over 30 min and was left behind"), the
+   * pass's launch matches unwritten behind them. Now the union of the asks' names is read once (`c`:
+   * the same coin_name/asset/reading join, over the union of their windows), and each ask's own coins
+   * are cut from it in the same statement by the same comparisons — Postgres's lower() and upper() on
+   * the coin's side, the ask's own window, ranked by cap with nulls last, its own `limit`. Only the
+   * coins kept have their promotion read, each once, in a second statement (in one, the planner read it
+   * again for every kept row). Same rows per ask as one statement per ask, checked on the live window;
+   * a tie on cap at an ask's cut is broken by address, where one statement per ask broke it as it went.
+   * The caller decides how many asks go together: the runner batches its lookback and stated-name
+   * reads, and asks the all-time names one post at a time (work/one-coin.ts `EXISTING_BATCH`).
+   *
+   * What breaks if changed carelessly: ranking `c` before the cut per ask. The limit is each ask's,
+   * so a coin outside the union's top `limit` can still be in one ask's.
+   */
+  async #namedCoins(asks: readonly { readonly lower: readonly string[]; readonly upper: readonly string[]; readonly window: { readonly fromMs: number; readonly toMs: number } | null }[], limit: number): Promise<readonly (readonly PriorCoinRow[])[]> {
+    const out: PriorCoinRow[][] = asks.map(() => []);
+    const live = asks.flatMap((a, i) => (a.lower.length === 0 && a.upper.length === 0 ? [] : [{ ...a, i }]));
+    if (live.length === 0) return out;
+    const windowed = live.some((a) => a.window !== null);
+    if (windowed && live.some((a) => a.window === null)) throw new Error('namedCoins: every ask windowed or none');
+    /* One ask: the one-ask statement, as before — the shared form costs it a materialised set and a second statement for nothing. */
+    const only = live.length === 1 ? live[0] : undefined;
+    if (only !== undefined) {
+      const w = only.window;
+      const rows = await this.#db.query<{ address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; liq: number | null; at: string | null; promo: string | null }>(
+        `select x.address, x.name, x.ticker, x.launched_at, x.cap, x.liq, x.at, pr.promo
+           from (select n.address, n.name, n.ticker, n.launched_at, r.cap, r.liq, r.at, a.asset_key
+                   from public.coin_name n
+                   join public.asset a on a.address = n.address
+                   left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
+                                       where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
+                  where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
+                    and a.venue_id = '${LAUNCHPAD_VENUE}'
+                    ${w === null ? '' : 'and n.launched_at >= $4 and n.launched_at < $5'}
+                  order by r.cap desc nulls last
+                  limit $3) x
+           ${PROMO_OF('x')}
+          order by x.cap desc nulls last`,
+        [only.lower, only.upper, limit, ...(w === null ? [] : [new Date(w.fromMs).toISOString(), new Date(w.toMs).toISOString()])],
+      );
+      out[only.i] = rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at), promo: r.promo }));
+      return out;
+    }
+    const keys = live.flatMap((a) => [...a.lower.map((key) => ({ i: a.i, kind: 'n', key })), ...a.upper.map((key) => ({ i: a.i, kind: 't', key }))]);
+    const iso = (t: number) => new Date(t).toISOString();
+    const from = windowed ? Math.min(...live.map((a) => a.window!.fromMs)) : 0;
+    const to = windowed ? Math.max(...live.map((a) => a.window!.toMs)) : 0;
+    const rows = await this.#db.query<{ i: number; address: string; name: string | null; ticker: string | null; launched_at: string | null; cap: number | null; liq: number | null; at: string | null; asset_key: string }>(
+      `with c as materialized (
+         select n.address, n.name, n.ticker, n.launched_at, lower(n.name) as lname, upper(n.ticker) as uticker, r.cap, r.liq, r.at, a.asset_key
+           from public.coin_name n
+           join public.asset a on a.address = n.address
+           left join lateral (select market_cap_usd as cap, liquidity_usd as liq, taken_at as at from public.market_reading m
+                               where m.asset_key = a.asset_key and m.market_cap_usd is not null order by taken_at desc limit 1) r on true
+          where (lower(n.name) = any($1::text[]) or upper(n.ticker) = any($2::text[]))
+            and a.venue_id = '${LAUNCHPAD_VENUE}'
+            ${windowed ? 'and n.launched_at >= $9 and n.launched_at < $10' : ''}
+       ), k as (select * from unnest($3::int[], $4::text[], $5::text[]) as k(i, kind, key)),
+       tied as (
+         select k.i, c.asset_key from k join c on k.kind = 'n' and c.lname = k.key
+         union
+         select k.i, c.asset_key from k join c on k.kind = 't' and c.uticker = k.key
+       )
+       select x.i, x.address, x.name, x.ticker, x.launched_at, x.cap, x.liq, x.at, x.asset_key
+         from (select t.i, c.*, row_number() over (partition by t.i order by c.cap desc nulls last, c.address) as rn
+                 from tied t
+                 join c on c.asset_key = t.asset_key
+                 ${windowed ? 'join unnest($6::int[], $7::timestamptz[], $8::timestamptz[]) as w(i, f, t) on w.i = t.i and c.launched_at >= w.f and c.launched_at < w.t' : ''}
+              ) x
+        where x.rn <= $${windowed ? 11 : 6}
+        order by x.i, x.rn`,
+      [
+        [...new Set(live.flatMap((a) => a.lower))],
+        [...new Set(live.flatMap((a) => a.upper))],
+        keys.map((k) => k.i),
+        keys.map((k) => k.kind),
+        keys.map((k) => k.key),
+        ...(windowed
+          ? [live.map((a) => a.i), live.map((a) => iso(a.window!.fromMs)), live.map((a) => iso(a.window!.toMs)), iso(from), iso(to)]
+          : []),
+        limit,
+      ],
     );
-    return rows.map((r) => ({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at), promo: r.promo }));
+    /* The kept coins' promotions, each coin once: a second statement, so the planner never re-reads one per row of the first. */
+    const keptKeys = [...new Set(rows.map((r) => r.asset_key))];
+    const promos = keptKeys.length === 0
+      ? new Map<string, string | null>()
+      : new Map((await this.#db.query<{ asset_key: string; promo: string | null }>(
+          `select d.asset_key, pr.promo from unnest($1::text[]) as d(asset_key) ${PROMO_OF('d')}`,
+          [keptKeys],
+        )).map((r) => [r.asset_key, r.promo] as const));
+    for (const r of rows) out[r.i]?.push({ address: r.address, name: r.name, ticker: r.ticker, launchedAtMs: ms(r.launched_at), capUsd: num(r.cap), liquidityUsd: num(r.liq), readAtMs: ms(r.at), promo: promos.get(r.asset_key) ?? null });
+    return out;
   }
 
   /**

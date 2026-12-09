@@ -21,7 +21,7 @@
       "destination": "https://pub-4a48d947a0584b948f54f35aea911c13.r2.dev/:folder/:path*"
     },
     {
-      "source": "/((?!assets/|media/|fonts/|api/|pics/).*)",
+      "source": "/((?!assets/|media/|fonts/|icons/|ranks/|api/|pics/|sw\\.js|manifest\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ],

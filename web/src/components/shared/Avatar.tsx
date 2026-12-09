@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { BlurImage } from '@/components/ui/BlurImage'
 import { AssetIcon } from '@/components/ui/Icon'
 import { pictureFallback } from '@/data/live'
+import { coinLogoSources } from '@/lib/coinLogo'
 import { pct } from '@/lib/format'
 import type { Account, Media, Token } from '@/types/domain'
 
@@ -58,9 +59,10 @@ export function CoinImage({
   round?: boolean
   transitionName?: string
 }) {
+  /* The same chain of pictures as the phone (lib/coinLogo.ts): our copy, the launchpad's, then the coin's own on several gateways. */
   const [tries, setTries] = useState(0)
-  const second = token.logo ? pictureFallback.get(token.logo) : undefined
-  const src = tries === 0 ? token.logo : tries === 1 ? second : undefined
+  useEffect(() => setTries(0), [token.id])
+  const src = coinLogoSources(token.id, token.logo, token.logoAlt)[tries]
   const setFailed = (_: boolean) => setTries((t) => t + 1)
   const r = round ? 9999 : size <= 20 ? 4 : size <= 40 ? 6 : 8
   const vtStyle = transitionName ? ({ viewTransitionName: transitionName } as React.CSSProperties) : undefined

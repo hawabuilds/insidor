@@ -436,26 +436,37 @@ async function storyFirstShown(db: Db, itemIds: readonly string[], log?: LaunchP
  * narrative none of whose posts was ever on For You (the judge called its posts not coinable), and
  * nobody was told. A narrative the Narratives tab shows counts from when we found its first post;
  * that post's For You card, when it has one, gives the push its words and picture.
+ *
+ * ★ READ FROM THE COINED NARRATIVES, NOT FROM EVERY MEMBER (2026-12-09, the database at 93% CPU). It
+ * asked which narratives had a post in the last two days by looking up every member's post
+ * (~28k item lookups, ~165k buffers, 1.6-2.6 s a call on average and up to 15 s, three calls a
+ * minute), then built a first post for each of ~250 narratives, and kept the ~11 the board shows with a
+ * coin. Now the ~130 coined, observed narratives come first (story_view is ~1.3k rows), the window
+ * test runs on their members only and stops at the first hit, and the author and For You card are
+ * read for the one first post of each, not for every member. ~20k buffers, ~0.1 s; the rows were
+ * compared with the old statement's on the live database and matched. `materialized` keeps Postgres
+ * from folding the window test back into a per-member semi-join (it did: 5.5 s).
  */
 const NARRATIVES_SQL = `
-  with recent as (
-    select distinct m.narrative_id from internal.narrative_member m
-      join public.item i on i.item_id = m.item_id
-     where i.first_seen_at > now() - make_interval(secs => $1::float8 / 1000)
+  with coined as materialized (
+    select v.story_id, v.payload -> 'coins' as coins from public.story_view v
+     where v.payload #>> '{provenance,kind}' = 'observed' and v.payload #>> '{coins,kind}' in ('one', 'several')
+  ), recent as materialized (
+    select c.story_id, c.coins from coined c
+     where exists (select 1 from internal.narrative_member m join public.item i on i.item_id = m.item_id
+                    where m.narrative_id = c.story_id and i.first_seen_at > now() - make_interval(secs => $1::float8 / 1000))
   ), first_post as (
-    select distinct on (m.narrative_id) m.narrative_id, i.item_id, i.first_seen_at,
-           coalesce(f.payload ->> 'excerpt', left(i.body, 280)) as excerpt, coalesce(f.payload ->> 'authorLabel', '@' || a.handle) as author, f.payload ->> 'thumbUrl' as image
-      from recent n join internal.narrative_member m on m.narrative_id = n.narrative_id
+    select distinct on (m.narrative_id) m.narrative_id, i.item_id, i.first_seen_at, i.body, i.author_key
+      from recent n join internal.narrative_member m on m.narrative_id = n.story_id
       join public.item i on i.item_id = m.item_id
-      left join public.author a on a.author_key = i.author_key
-      left join public.feed_post f on f.feed_id = 'fyp' and f.item_id = m.item_id and f.withdrawn_at is null
      where ${notAdult('m.item_id')}
      order by m.narrative_id, i.first_seen_at
   )
-  select v.story_id as "storyId", v.payload -> 'coins' as coins, fp.item_id as "itemId", (extract(epoch from fp.first_seen_at) * 1000)::float8 as "onForYouMs",
-         fp.excerpt, fp.author, fp.image
-    from first_post fp join public.story_view v on v.story_id = fp.narrative_id
-   where v.payload #>> '{provenance,kind}' = 'observed' and v.payload #>> '{coins,kind}' in ('one', 'several')`;
+  select n.story_id as "storyId", n.coins, fp.item_id as "itemId", (extract(epoch from fp.first_seen_at) * 1000)::float8 as "onForYouMs",
+         coalesce(f.payload ->> 'excerpt', left(fp.body, 280)) as excerpt, coalesce(f.payload ->> 'authorLabel', '@' || a.handle) as author, f.payload ->> 'thumbUrl' as image
+    from first_post fp join recent n on n.story_id = fp.narrative_id
+    left join public.author a on a.author_key = fp.author_key
+    left join public.feed_post f on f.feed_id = 'fyp' and f.item_id = fp.item_id and f.withdrawn_at is null`;
 
 /**
  * The posts of these For You let in by the coin-first route alone (0116), each with its first coin.

@@ -58,7 +58,7 @@ test('★ Notifications page twenty at a time, with no row twice and no empty la
     sizes.push(r.body.alerts.length);
     cursor = r.body.cursor;
   } while (cursor !== null);
-  assert.deepEqual(sizes, [20, 20, 10], '★ the old Feed rows are in Notifications too, as in-app rows; the bell leaves them out');
+  assert.deepEqual(sizes, [20, 20, 5], '★ the rows of posts joining For You are not listed (2026-12-09); the bell leaves them out');
 });
 
 test('the Feed pages its own side, by tab: Rising takes rising posts inside its window, Watching the starred narratives', async () => {
@@ -78,7 +78,7 @@ test('the Feed pages its own side, by tab: Rising takes rising posts inside its 
   assert.deepEqual(await kinds('?list=feed&tab=watching'), ['rising_post', 'narrative_promoted', 'coin_matched']);
   const all = await get('');
   assert.equal(all.body.cursor, null, 'the old list has no pages');
-  assert.equal(all.body.alerts.length, 6);
+  assert.equal(all.body.alerts.length, 4, 'the old Feed tab keeps its rising rows; the whole list leaves them out (2026-12-09)');
   assert.equal(all.body.bell, 1);
   assert.equal((await get('?list=feed&tab=nope')).status, 400);
   assert.equal((await get('?list=notifications&cursor=junk')).status, 400);
@@ -93,14 +93,14 @@ test('★ every row carries its face: the person, the poster and the coin, saved
   await db.query(`insert into public.item (item_id, source, source_item_id, author_key, first_seen_at, raw_ref, origin) values ('x:post', 'x', 'post', 'x:1', now(), 'r', 'observed')`);
   const mint = 'FerryHorn1111111111111111111111111111111pump';
   await add('follow', 1, '/#/u/jonas', 'jonas');
-  await add('rising_post', 2, '/#/', 'x:post');
+  await add('fyp_proven', 2, '/#/', 'x:post');
   await add('coin_matched', 3, '/#/story/st', `st|${mint}`);
   await add('graduated', 4, `/#/token/${encodeURIComponent(`solana:${mint}`)}`, mint);
   await db.query(`insert into people.alert (user_id, kind, subject, rung, title, body, href, facts, delivery) values ($1, 'reply', '77', 0, 'x replied', 'b', '/#/', $2, 'push')`, [ME.userId, JSON.stringify({ picture: 'https://pictures.example/saved.jpg', userId: 'did:privy:j' })]);
   const faces = new Map((await get('')).body.alerts.map((a) => [a.kind, a as unknown as { picture: string | null; pictureFile: string | null; coin: string | null }]));
   assert.equal(faces.get('follow')?.picture, pic, "a follow from before pictures were saved gets the follower's picture");
-  assert.equal(faces.get('rising_post')?.picture, 'https://pictures.example/poster.jpg', "and a rising post its poster's");
-  assert.equal(faces.get('rising_post')?.pictureFile, 'a'.repeat(32), "with our stored copy of it, tried first");
+  assert.equal(faces.get('fyp_proven')?.picture, 'https://pictures.example/poster.jpg', "and a post's row its poster's");
+  assert.equal(faces.get('fyp_proven')?.pictureFile, 'a'.repeat(32), "with our stored copy of it, tried first");
   assert.equal(faces.get('follow')?.pictureFile, null, 'a person has no stored copy');
   assert.equal(faces.get('reply')?.picture, 'https://pictures.example/saved.jpg', 'a saved picture is used as saved');
   assert.equal(faces.get('coin_matched')?.coin, mint);
@@ -132,13 +132,25 @@ test('one row per comment found useful, the newest count, in the list and on the
   assert.equal(r.body.bell, 2);
 });
 
-test('★ a New on FYP post is an in-app row in Notifications; only one that reached the phone is on the bell', async () => {
+test('★ a post joining For You is not a row in Notifications nor on the bell, even one pushed before 2026-12-09', async () => {
   const { get, add } = await setup();
   await add('rising_post', 1, '/#/post/x%3A1', 'x:1', 'push');
   await add('rising_post', 2, '/#/post/x%3A2', 'x:2', 'hourly-limit');
+  await add('graduated', 3);
   const r = await get('?list=notifications');
-  assert.deepEqual(r.body.alerts.map((a) => (a as unknown as { kind: string; pushed: boolean }).pushed), [true, false]);
-  assert.equal(r.body.bell, 1);
+  assert.deepEqual(r.body.alerts.map((a) => a.kind), ['graduated']);
+  assert.equal(r.body.bell, 1, 'the bell counts only what is listed');
+});
+
+test('★ a coin row under the $5K floor is not listed, one at or over it is (policy.v305)', async () => {
+  const { db, get } = await setup();
+  const row = (subject: string, mcUsd: number | null, minute: number) =>
+    db.query(`insert into people.alert (user_id, kind, subject, rung, title, body, href, facts, delivery, at) values ($1, 'fyp_coin', $2, 0, 't', 'b', '/#/', $3, 'list-only', $4)`, [ME.userId, subject, JSON.stringify(mcUsd === null ? {} : { mcUsd }), new Date(BASE - minute * 60_000).toISOString()]);
+  await row('low', 1_719.06, 1);
+  await row('none', null, 2);
+  await row('high', 5_311, 3);
+  const r = await get('?list=notifications');
+  assert.deepEqual(r.body.alerts.map((a) => a.at), [BASE - 3 * 60_000], 'only the $5.3K row: the $1.7K one and the one with no cap are not listed');
 });
 
 test('★ a saved post (2026-10-24): the first coin tied after the save to start running is pushed, the pick once if another, never a third', async () => {

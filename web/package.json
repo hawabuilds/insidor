@@ -26,6 +26,7 @@
     "loading-dev": "^0.3.8",
     "lucide-react": "^1.79.0",
     "motion": "^15.0.1",
+    "mp4-muxer": "5.2.2",
     "posthog-js": "1.447.15",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

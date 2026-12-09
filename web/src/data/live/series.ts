@@ -12,12 +12,70 @@
 import type { CandlePoint, LivelinePoint, ReferenceLine } from 'liveline'
 import { formatTime } from '@/lib/format'
 import type { Narrative, Post, Token, ViewsPoint } from '@/types/domain'
-import { getMarket, type MarketTf } from './store'
+import { getMarket, supplyOf, type Fill, type MarketTf } from './store'
 
 export type ViewsRange = '1h' | '6h' | 'all'
 export type Timeframe = MarketTf
 
 export const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1D']
+
+/*
+ * ★ THE CHART'S VIEWS ARE THE PHONE APP'S (the owner, 2026-12-09: "the intervals may need to be
+ * changed"; mobile features/token/chart-view.ts): 1s, 1m, 5m, 1h, 1D and All, opening on All — the
+ * coin's whole life zoomed out (the owner, 2026-11-24: "full zoomed out chart should load as the first
+ * pop up"). 1s is built from the trades the page holds (the market serves 1m at its finest); All reads
+ * the candle size that fits the life in about a hundred candles, one size coarser while a read comes
+ * back full. '1s' and 'all' are never sent to the read service.
+ */
+export type ChartView = '1s' | '1m' | '5m' | '1h' | '1D' | 'all'
+export const CHART_VIEWS: ChartView[] = ['1s', '1m', '5m', '1h', '1D', 'all']
+export const viewLabel = (v: ChartView) => (v === 'all' ? 'All' : v)
+
+const HOUR_MIN = 60
+/** The candle size that fits a coin's life (minutes) in about a hundred candles (mobile `allTimeframe`). */
+export function allTimeframe(ageMin: number | null): Timeframe {
+  if (ageMin === null || !Number.isFinite(ageMin) || ageMin < 0) return '1h'
+  if (ageMin <= 2 * HOUR_MIN) return '1m'
+  if (ageMin <= 10 * HOUR_MIN) return '5m'
+  if (ageMin <= 30 * HOUR_MIN) return '15m'
+  if (ageMin <= 5 * 24 * HOUR_MIN) return '1h'
+  if (ageMin <= 20 * 24 * HOUR_MIN) return '4h'
+  return '1D'
+}
+/* 15m and 4h are built from the 5m and 1h reads, so they hold no more time and are stepped over. */
+const COARSER: Record<Timeframe, Timeframe> = { '1m': '5m', '5m': '1h', '15m': '1h', '1h': '1D', '4h': '1D', '1D': '1D' }
+/** The most candles one read returns; a read this full has older history it could not hold. */
+export const FULL_READ = 1_000
+
+/** What the read service is asked for a view; `step` sizes All up from what the age gave. */
+export function fetchTimeframe(view: ChartView, ageMin: number | null, step = 0): Timeframe {
+  if (view === '1s') return '1m'
+  if (view === 'all') {
+    let tf = allTimeframe(ageMin)
+    for (let i = 0; i < step; i++) tf = COARSER[tf]
+    return tf
+  }
+  return view
+}
+
+/** A bad print: a price more than this many times off its neighbour (mobile chart-data.ts). */
+const OUTLIER = 100
+/** One-second candles from fills alone, oldest first; a print 100x off its neighbour is left out. */
+export function secondCandles(fills: readonly Fill[]): { t: number; o: number; h: number; l: number; c: number }[] {
+  const out: { t: number; o: number; h: number; l: number; c: number }[] = []
+  for (const f of fills) {
+    if (!(f.p > 0) || !Number.isFinite(f.p)) continue
+    const t = Math.floor(f.t / 1000) * 1000
+    const last = out[out.length - 1]
+    if (last !== undefined && (f.p / last.c > OUTLIER || last.c / f.p > OUTLIER)) continue
+    if (last !== undefined && last.t === t) out[out.length - 1] = { ...last, h: Math.max(last.h, f.p), l: Math.min(last.l, f.p), c: f.p }
+    else if (last === undefined || t > last.t) {
+      const o = last?.c ?? f.p
+      out.push({ t, o, h: Math.max(o, f.p), l: Math.min(o, f.p), c: f.p })
+    }
+  }
+  return out
+}
 
 export const TF_SECS: Record<Timeframe, number> = {
   '1m': 60,
@@ -98,24 +156,38 @@ export type CandleStream = {
 }
 
 /**
- * A coin's traded candles for a timeframe. Null while they are being read or when there are
- * none; `why` then says which, in words a person can read.
+ * A coin's candles for a chart view, in market cap when the coin's supply is known (a launchpad coin's
+ * billion, else its cap over its price), else in price. Null while they are being read or when there
+ * are none; `why` then says which, in words a person can read. `readCandles` is how many the read
+ * itself returned, for All's step.
  */
-export function tokenCandles(token: Token, tf: Timeframe, nowSec: number, maxCount = 96): { stream: CandleStream | null; why: string | null } {
+export function tokenCandles(
+  token: Token,
+  view: ChartView,
+  nowSec: number,
+  step = 0,
+  maxCount = 96,
+): { stream: CandleStream | null; why: string | null; readCandles: number | null } {
+  const tf = fetchTimeframe(view, token.ageMin, step)
   const market = getMarket(token.id, tf)
-  if (!market) return { stream: null, why: 'Reading the chart…' }
-  const raw = market.candles.slice(-maxCount)
-  if (raw.length < 2) return { stream: null, why: market.why ? 'No chart for this coin yet' : 'Not enough trades to draw a chart yet' }
-  const last = raw[raw.length - 1].c
-  const k = token.mcap !== null && last > 0 ? token.mcap / last : 1
-  const candleWidth = TF_SECS[tf]
-  const all: CandlePoint[] = raw.map((c) => ({ time: c.t / 1000, open: c.o * k, high: c.h * k, low: c.l * k, close: c.c * k }))
+  if (!market) return { stream: null, why: 'Reading the chart…', readCandles: null }
+  const source = view === '1s' ? secondCandles(market.fills) : view === 'all' ? market.candles : market.candles.slice(-maxCount)
+  if (source.length < 2) {
+    const why = view === '1s' ? 'Not enough recent trades for 1s candles' : market.why ? 'No chart for this coin yet' : 'Not enough trades to draw a chart yet'
+    return { stream: null, why, readCandles: market.readCandles }
+  }
+  const supply = supplyOf(token.id)
+  const k = supply ?? 1
+  const candleWidth = view === '1s' ? 1 : TF_SECS[tf]
+  const all: CandlePoint[] = source.map((c) => ({ time: c.t / 1000, open: c.o * k, high: c.h * k, low: c.l * k, close: c.c * k }))
   const lineData: LivelinePoint[] = all.map((c) => ({ time: c.time + candleWidth, value: c.close }))
   lineData.unshift({ time: all[0].time, value: all[0].open })
   lineData[lineData.length - 1].time = Math.max(all[all.length - 1].time + 1, nowSec)
-  const windowSecs = Math.max(20 * candleWidth, nowSec - all[0].time + candleWidth)
+  const minBars = view === '1s' ? 120 : 20
+  const windowSecs = Math.max(minBars * candleWidth, nowSec - all[0].time + candleWidth)
   return {
-    stream: { candles: all.slice(0, -1), liveCandle: all[all.length - 1], lineData, candleWidth, windowSecs, unit: token.mcap !== null ? 'mcap' : 'price' },
+    stream: { candles: all.slice(0, -1), liveCandle: all[all.length - 1], lineData, candleWidth, windowSecs, unit: supply !== null ? 'mcap' : 'price' },
     why: null,
+    readCandles: market.readCandles,
   }
 }

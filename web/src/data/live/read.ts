@@ -38,4 +38,4 @@ export function read(path: string): Promise<any> {
 }
 
 /** Our stored copy of a picture, served same-origin (the /pics rewrite). */
-export const pic = (folder: 'author-pics' | 'post-pics' | 'member-pics' | 'coin-logos', file: string) => `/pics/${folder}/${file}`
+export const pic = (folder: 'author-pics' | 'post-pics' | 'coin-logos', file: string) => `/pics/${folder}/${file}`

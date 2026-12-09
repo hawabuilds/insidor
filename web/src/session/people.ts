@@ -50,7 +50,7 @@ export type Person = {
   name: string | null
   /** Their sign-in's picture (https). */
   pictureUrl: string | null
-  /** Their own uploaded picture, a file in member-pics, tried before `pictureUrl`. */
+  /** Their own uploaded picture, a file in author-pics (where the social service stores it), tried before `pictureUrl`. */
   pictureFile: string | null
   rank: RankId | null
 }

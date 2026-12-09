@@ -22,6 +22,9 @@ import { WatchlistView } from '@/features/watchlist/WatchlistView'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
 import { Navbar } from './Navbar'
+import { HideBar } from '@/features/owner/OwnerPost'
+import { PushAsk } from '@/features/notifications/PushAsk'
+import { NarrativeHideBar } from '@/features/owner/OwnerNarrative'
 
 export function DesktopShell() {
   const nav = useRouter()
@@ -39,7 +42,10 @@ export function DesktopShell() {
   return (
     <NavContext.Provider value={nav}>
       <div className="flex h-dvh flex-col">
-      <div className="mx-auto flex min-h-0 w-full max-w-[1443px] flex-1 flex-col gap-6 px-6 pt-6 pb-4 xl:gap-8 xl:px-8 xl:pt-8">
+      {/* A ~64px top bar and a thin gutter, as the trading terminals people compare us with have (the
+          owner, 2026-12-09). The 1443px cap stays (the owner, same day): on a wide screen the app sits
+          centred rather than stretching edge to edge. */}
+      <div className="mx-auto flex min-h-0 w-full max-w-[1443px] flex-1 flex-col gap-3 px-4 pt-3 pb-4 xl:px-6">
         <Navbar />
         <main className="relative min-h-0 flex-1">
           <div className={r.page === 'posts' ? `h-full${postsReenter ? ' animate-view-in' : ''}` : 'hidden'}>
@@ -81,6 +87,15 @@ export function DesktopShell() {
             </div>
           )}
           {r.tokenId && <TokenDetailDesktop key={r.tokenId} tokenId={r.tokenId} />}
+          {/* The owner's bars after a hide (features/owner), floating bottom right. Each draws nothing until used. */}
+          <div className="pointer-events-none absolute right-0 bottom-0 z-30 flex w-[420px] flex-col [&>*]:pointer-events-auto">
+            <HideBar />
+            <NarrativeHideBar />
+          </div>
+          {/* Turn on notifications, once, for a signed-in member (features/notifications/PushAsk.tsx), bottom left. */}
+          <div className="absolute bottom-4 left-4 z-30 w-[400px]">
+            <PushAsk />
+          </div>
         </main>
       </div>
       </div>

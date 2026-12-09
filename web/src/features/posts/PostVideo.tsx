@@ -17,7 +17,27 @@
  * What breaks if changed carelessly: dropping `muted` or `playsInline` makes every video refuse
  * to start on iPhone, silently, and the feed looks as if it has no videos at all.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Volume2, VolumeX } from 'lucide-react'
+
+/*
+ * ★ SOUND IS ONE CHOICE FOR THE WHOLE FEED, AS ON X (the owner, 2026-12-08: "autoplay sound with volume
+ * button like x"). Every video starts muted, because browsers refuse to start one with sound until the
+ * person has tapped. Tapping the speaker on any video turns sound on for that one and every one after
+ * it in this visit; tapping again mutes them all. Only the video on screen plays, so only one is heard.
+ * Kept for the visit only, never saved: a page that opens with sound on is one the browser blocks.
+ */
+let soundOn = false
+const soundListeners = new Set<() => void>()
+const setSound = (on: boolean) => {
+  soundOn = on
+  for (const l of soundListeners) l()
+}
+const useSound = () =>
+  useSyncExternalStore(
+    (l) => (soundListeners.add(l), () => void soundListeners.delete(l)),
+    () => soundOn,
+  )
 
 /** How much of the video must be on screen before it plays. */
 const SEEN = 0.6
@@ -35,6 +55,7 @@ export function PostVideo({ src, controls, onShowing }: { src: string; controls?
   const [broken, setBroken] = useState(false)
   const told = useRef(onShowing)
   told.current = onShowing
+  const sound = useSound()
 
   useEffect(() => told.current(showing && !broken), [showing, broken])
 
@@ -63,7 +84,7 @@ export function PostVideo({ src, controls, onShowing }: { src: string; controls?
     const el = ref.current
     if (!el || !near || broken) return
     if (seen) {
-      el.muted = true
+      el.muted = !soundOn
       /* Refused (a browser that blocks even muted autoplay, e.g. Low Power Mode): the picture stays. */
       void el.play().catch(() => {})
     } else {
@@ -73,8 +94,17 @@ export function PostVideo({ src, controls, onShowing }: { src: string; controls?
 
   useEffect(() => () => ref.current?.pause(), [])
 
+  /* The feed's sound choice reaches this video at once; a browser that refuses sound keeps it muted. */
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.muted = !sound
+    if (sound && seen && el.paused) void el.play().catch(() => setSound(false))
+  }, [sound, seen])
+
   if (broken) return null
   return (
+    <>
     <video
       ref={ref}
       src={near ? src : undefined}
@@ -89,5 +119,25 @@ export function PostVideo({ src, controls, onShowing }: { src: string; controls?
       onError={() => setBroken(true)}
       className={`absolute inset-0 size-full bg-black object-contain transition-opacity duration-200 ${showing ? 'opacity-100' : 'opacity-0'} ${controls ? '' : 'pointer-events-none'}`}
     />
+    {showing && !controls && (
+      <button
+        type="button"
+        aria-label={sound ? 'Mute' : 'Turn sound on'}
+        aria-pressed={sound}
+        onClick={(e) => {
+          /* The card opens the post on a tap; the speaker is its own tap. */
+          e.preventDefault()
+          e.stopPropagation()
+          setSound(!sound)
+        }}
+        className="absolute right-1 bottom-1 z-10 inline-flex size-8 items-center justify-center rounded-full transition-transform active:scale-[0.92]"
+      >
+        {/* The drawn circle is the size of the play mark (24px); the tap area around it stays 32px. */}
+        <span className="inline-flex size-6 items-center justify-center rounded-full bg-black/70 text-fg backdrop-blur-md ring-1 ring-inset ring-white/15">
+          {sound ? <Volume2 className="size-3" strokeWidth={2} /> : <VolumeX className="size-3" strokeWidth={2} />}
+        </span>
+      </button>
+    )}
+    </>
   )
 }

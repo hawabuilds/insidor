@@ -8,20 +8,54 @@ const EMPTY_RESULTS: SearchResults = { coins: [], posts: [], narratives: [], peo
 
 export const RECENT_SEARCHES: string[] = []
 
-let sessionRecents: string[] = [...RECENT_SEARCHES]
+/*
+ * RECENT SEARCHES are what the person looked for and opened (the owner, 2026-12-09: "when i search it
+ * should show me my previous search history"), newest first, kept in this browser so they survive a
+ * reload. Ten at most. Nothing is sent anywhere.
+ */
+const RECENTS_KEY = 'insidor.search.recents'
+const RECENTS_MAX = 10
+const loadRecents = (): string[] => {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(RECENTS_KEY) ?? '[]')
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, RECENTS_MAX) : []
+  } catch {
+    return []
+  }
+}
+const saveRecents = (list: string[]) => {
+  try {
+    window.localStorage.setItem(RECENTS_KEY, JSON.stringify(list))
+  } catch {
+    /* Private mode: kept for this visit only. */
+  }
+}
+
+let sessionRecents: string[] = typeof window === 'undefined' ? [...RECENT_SEARCHES] : loadRecents()
 
 export const searchService = {
   getRecents(): string[] {
     return sessionRecents
   },
 
+  /** The words searched for, once a result was opened; the newest first, never twice. */
+  addRecent(term: string): string[] {
+    const t = term.trim()
+    if (t === '') return sessionRecents
+    sessionRecents = [t, ...sessionRecents.filter((r) => r.toLowerCase() !== t.toLowerCase())].slice(0, RECENTS_MAX)
+    saveRecents(sessionRecents)
+    return sessionRecents
+  },
+
   removeRecent(term: string): string[] {
     sessionRecents = sessionRecents.filter((r) => r !== term)
+    saveRecents(sessionRecents)
     return sessionRecents
   },
 
   clearRecents(): string[] {
     sessionRecents = []
+    saveRecents(sessionRecents)
     return sessionRecents
   },
 

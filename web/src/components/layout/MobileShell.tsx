@@ -35,7 +35,10 @@ import { postService } from '@/services/postService'
 import { searchService, type SearchScope } from '@/services/searchService'
 import { useInbox } from '@/session/alerts'
 import { InstallPrompt } from './InstallPrompt'
+import { PushAsk } from '@/features/notifications/PushAsk'
 import { PAGE_LABELS, PRIMARY_NAV_ITEMS } from './navItems'
+import { HideBar } from '@/features/owner/OwnerPost'
+import { NarrativeHideBar } from '@/features/owner/OwnerNarrative'
 
 export function MobileShell() {
   const nav = useRouter()
@@ -57,6 +60,11 @@ export function MobileShell() {
    * is opened from (the owner: the watchlist lives in the profile, not the bottom bar).
    */
   const home = !r.search && r.page === 'posts'
+  /* While the app is up the page itself never scrolls (globals.css `app-shell`): the iPhone home-screen fix. */
+  useEffect(() => {
+    document.documentElement.classList.add('app-shell')
+    return () => document.documentElement.classList.remove('app-shell')
+  }, [])
   /*
    * A title only where it says something the screen does not (the owner, 2026-12-08): Search and
    * Profile have none, their box and their name under the banner say what the page is.
@@ -65,7 +73,10 @@ export function MobileShell() {
 
   return (
     <NavContext.Provider value={nav}>
-      <div className="flex h-dvh flex-col bg-canvas">
+      {/* Pinned to the screen's four edges, not sized by 100dvh: an iPhone home-screen app reports a
+          dynamic viewport shorter than the screen, which left the tab bar floating above an empty band
+          at the bottom (the owner, 2026-12-09). The bar's own padding keeps it clear of the home indicator. */}
+      <div className="fixed inset-0 flex flex-col bg-canvas">
         {isTablet ? (
           <div className="w-full shrink-0 px-6 pt-5 pb-3">
             <Navbar />
@@ -98,10 +109,10 @@ export function MobileShell() {
                   <Button variant="inverse" size="sm" className="sm:text-14 sm:leading-5" onClick={() => store.setAuthPrompt('signin')}>
                     Log in
                   </Button>
-                ) : store.wallet.connected ? (
+                ) : store.wallet.connected || store.wallet.restoring ? (
                   <button
                     type="button"
-                    aria-label={`Wallet, ${sol(store.balance, 1)} SOL`}
+                    aria-label={store.wallet.restoring ? 'Wallet, loading' : `Wallet, ${sol(store.balance, 1)} SOL`}
                     onClick={() => nav.go('wallet')}
                     className="flex size-11 items-center justify-center text-fg transition-transform active:scale-[0.92]"
                   >
@@ -188,6 +199,11 @@ export function MobileShell() {
 
         {/* Offer Add to Home Screen on Home only, above the tab bar (InstallPrompt.tsx). */}
         {!isTablet && home && <InstallPrompt />}
+        {/* Turn on notifications, once, for a signed-in member (features/notifications/PushAsk.tsx). */}
+        {!isTablet && home && <PushAsk className="relative z-20 mx-3 mb-2" />}
+        {/* The owner's bars after a hide (features/owner): above the tab bar, on every page. Each draws nothing until used. */}
+        {!isTablet && <HideBar />}
+        {!isTablet && <NarrativeHideBar />}
         {!isTablet && (
           <nav
             className="glass-bar relative z-20 flex shrink-0 items-center justify-around border-t border-white/[0.08] px-2 pt-1 pb-[max(8px,env(safe-area-inset-bottom))]"
@@ -326,15 +342,12 @@ function MobileSearch({ onClose, slot }: { onClose: () => void; slot: HTMLElemen
   const [active, setActive] = useState(-1)
   const ref = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const select = useSearchSelect(onClose)
+  const select = useSearchSelect(onClose, () => q)
   const items = flattenSearchResults(searchService.browse(q, scope))
-  /* The box moves into the top bar once that place exists; it keeps the cursor when it does. */
-  useEffect(() => ref.current?.focus(), [slot])
   useEffect(() => {
-    ref.current?.focus()
+    /* The keyboard opens only when the box itself is tapped (the owner, 2026-12-09), never on opening Search. */
     const onFocus = () => {
       scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
-      ref.current?.focus()
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {

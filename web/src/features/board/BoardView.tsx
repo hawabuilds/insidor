@@ -17,7 +17,7 @@ import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
 import type { Call, Narrative, Post, Token } from '@/types/domain'
 
-type Timeframe = '6h' | '24h' | 'all'
+type Timeframe = '1d' | '1w' | '1m'
 type CatchFilter = 'all' | 'pre' | 'after'
 type SortKey = 'peak' | 'lead' | 'discovered'
 
@@ -33,10 +33,17 @@ type BoardRow = {
   leadScore: number
 }
 
-const TIMEFRAMES: { value: Timeframe; label: string; maxMin: number }[] = [
-  { value: '6h', label: '6h', maxMin: 360 },
-  { value: '24h', label: '24h', maxMin: 1440 },
-  { value: 'all', label: '7 days', maxMin: Infinity },
+/*
+ * A DAY, A WEEK, A MONTH (the owner, 2026-12-09). A call needs time to run: on the day this was changed
+ * the 6h and 24h tabs held 11 and 12 calls, none at 10x, while the week held 3 at 10x and the month 20.
+ * So the short tab is a day, the week stays the tab that opens, and the month is the whole list the
+ * app reads (data/live/store.ts `loadCalls`): `1m` filters nothing, the read service's window does.
+ * `said` finishes "Every coin Insidor notified …" so the line never claims a week over a month's list.
+ */
+const TIMEFRAMES: { value: Timeframe; label: string; maxMin: number; said: string }[] = [
+  { value: '1d', label: '1D', maxMin: 1440, said: 'in the last day' },
+  { value: '1w', label: '1W', maxMin: 7 * 1440, said: 'this week' },
+  { value: '1m', label: '1M', maxMin: Infinity, said: 'this month' },
 ]
 
 function MemeAvatar({ token, src, size = 44 }: { token: Token; src?: string; size?: number }) {
@@ -63,16 +70,16 @@ function MemeAvatar({ token, src, size = 44 }: { token: Token; src?: string; siz
 export function BoardView() {
   const nav = useNav()
   const isTabletOrUp = useMediaQuery('(min-width: 768px)')
-  const [timeframe, setTimeframe] = useState<Timeframe>('all')
+  const [timeframe, setTimeframe] = useState<Timeframe>('1w')
   const [catchFilter, setCatchFilter] = useState<CatchFilter>('all')
   const activeCatchFilter: CatchFilter = isTabletOrUp ? catchFilter : 'all'
   const [sort, setSort] = useState<SortKey>('peak')
   const [q, setQ] = useState('')
   const activeQuery = isTabletOrUp ? q : ''
 
-  const maxMin = TIMEFRAMES.find((t) => t.value === timeframe)!.maxMin
+  const { maxMin, said } = TIMEFRAMES.find((t) => t.value === timeframe)!
 
-  /* The week's calls as the read service lists them; re-read on the app's refresh, so recomputed each tick. */
+  /* The month's calls as the read service lists them; re-read on the app's refresh, so recomputed each tick. */
   const { tick } = useStore()
   const calls = coinService.getCalls()
   const allRows = useMemo<BoardRow[]>(() => {
@@ -163,7 +170,7 @@ export function BoardView() {
               <LiveDot />
             </div>
             <span className="hidden truncate text-12 leading-4 text-fg-3 md:inline">
-              Every coin Insidor notified this week, when it was spotted and how far it went
+              Every coin Insidor notified {said}, when it was spotted and how far it went
             </span>
           </div>
           <Pills
@@ -260,7 +267,7 @@ export function BoardView() {
             {/* On a phone the time filter shares this row, on the right, instead of a row of its own. */}
             {!isTabletOrUp && (
               <div className="ml-auto">
-                <Pills contained items={TIMEFRAMES.map((t) => ({ value: t.value, label: t.value === 'all' ? '7d' : t.label }))} value={timeframe} onChange={setTimeframe} />
+                <Pills contained items={TIMEFRAMES.map((t) => ({ value: t.value, label: t.label }))} value={timeframe} onChange={setTimeframe} />
               </div>
             )}
           </div>
@@ -269,7 +276,7 @@ export function BoardView() {
 
       <div className="lg:scrollbar-thin lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {rows.length === 0 ? (
-          <EmptyState icon={<AssetIcon name="coins" size={28} />} title="No calls in this window" body="Try switching to a wider timeframe or All." />
+          <EmptyState icon={<AssetIcon name="coins" size={28} />} title="No calls in this window" body="Try a wider timeframe." />
         ) : (
           <>
             <div className="sticky top-0 z-10 hidden grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_180px] items-center gap-8 bg-canvas/95 px-8 pt-2 pb-2.5 text-12 text-fg-4 backdrop-blur-sm md:grid">

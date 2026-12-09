@@ -176,7 +176,7 @@ export function fastestClimbers(paces: ReadonlyMap<string, number>, policy: Poli
  * ★ WHICH RE-READS GO FIRST (`track.rereadOrder`, policy.v183), lowest first:
  *   0  a found yes not on For You yet (`judgedYesUnshown`): only a reading can let it join;
  *   1  a post on a feed now, or one a lane found that has no answer yet — its reach decides
- *      whether it is judged at all;
+ *      whether it is judged at all — and a yes only the judge's lane found while it is young;
  *   2  a post by an account with at least `bigAccountFollowers` followers, and a "no" climbing fast
  *      (`climbingNoPace`, v188) — the money a viral moment caught fresh is worth;
  *   3  the rest: mostly narrative members read for their pages' views, and answered posts that
@@ -189,13 +189,22 @@ export function fastestClimbers(paces: ReadonlyMap<string, number>, policy: Poli
 export type RereadTier = 0 | 1 | 2 | 3;
 export const REST_TIER: RereadTier = 3;
 
-export function rereadTier(itemId: string, yesUnshown: boolean, followers: number | null, facts: TrackingFacts, policy: Policy, climbing = false): RereadTier {
+export function rereadTier(itemId: string, yesUnshown: boolean, followers: number | null, facts: TrackingFacts, policy: Policy, climbing = false, young = false): RereadTier {
   /* ★ A yes only the judge's own lane credited (0142) is read beside the climbers, not first (2026-10-28):
      about 195 such yeses in six hours went ahead of every feed post and Popular's readings went stale —
      the new marsupial's last at 998k, three hours old. The schedule still reads a climbing one often. */
   const judgedOnly = facts.judgedOnly?.has(itemId) === true;
   if (yesUnshown && !judgedOnly) return 0;
   if (facts.onFeed.has(itemId) || facts.onForYou.has(itemId)) return 1;
+  /* ★ …BUT WHILE IT IS YOUNG (`track.youngWindowMin`), BESIDE THE FOUND POSTS WAITING ON AN ANSWER (2026-12-09).
+     At tier 2 it was read only while the re-read day had money over. On 9 Dec the night's unspent share
+     ran out at about 09:30 UTC and from then each pass could pay for ~100 of ~250 due reads: the unjudged
+     search posts of tier 1 took them all (230 read in 40 minutes) and 125 young judged yeses waited, 33 of
+     37 yeses posted 30–90 minutes before still on their one first reading — none could reach For You,
+     whose growth paths need readings in a post's first half hour. In tier 1 it is still behind every post
+     on a feed (the sort in stages.ts puts those first), so 2026-10-28's stale Popular cannot come back,
+     and among the rest the faster climber is read first. Past the young window it drops back to tier 2. */
+  if (yesUnshown && young) return 1;
   if (yesUnshown) return 2;
   if (facts.catchAll.has(itemId) && answerCanShow(itemId, facts, policy) === null) return 1;
   if (climbing) return 2;

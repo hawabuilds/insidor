@@ -28,6 +28,9 @@ import { PostText } from '@/features/posts/PostText'
 import { AUTO_BUY_OPEN } from '@/lib/features'
 import type { NarrativeList } from '@/data/live'
 import { NARRATIVE_LISTS, useNarrativeList } from './useNarrativeList'
+import { useIsOwner } from '@/features/owner/ownerStore'
+import { NotANarrativeButton, useHiddenNarratives } from '@/features/owner/OwnerNarrative'
+import { VideoMark } from '@/features/posts/VideoMark'
 
 type NarrativeSort = NarrativeList
 type PostSort = 'views' | 'newest' | 'matched'
@@ -48,7 +51,10 @@ function NarrativeList({
   /* The service's own order for the chosen list (useNarrativeList.ts); the source filter only leaves rows out. */
   const [drawnAll, setDrawnAll] = useState(false)
   const list = useNarrativeList(sort, drawnAll)
+  /* A narrative the owner called Not a narrative leaves the list at once (features/owner/OwnerNarrative.tsx). */
+  const { hidden: hiddenNarratives } = useHiddenNarratives()
   const rows = list.ids
+    .filter((id) => !hiddenNarratives.has(id))
     .map((id) => narrativeService.getStats(id, tick))
     .filter((s) => (activeSource === 'all' ? true : activeSource === 'x' ? s.onX : s.onTiktok))
 
@@ -272,14 +278,7 @@ function NarrativePostCard({
               src={post.media.src}
               className="absolute inset-0 size-full object-cover group-hover:scale-[1.02]"
             />
-            {post.media.kind === 'video' && (
-              <span
-                aria-hidden
-                className="pointer-events-none absolute bottom-2 left-2 inline-flex size-7 items-center justify-center rounded-full bg-black/75 text-fg ring-1 ring-inset ring-white/10"
-              >
-                <Play className="translate-x-[1px] size-3 fill-current" strokeWidth={1.5} />
-              </span>
-            )}
+            <VideoMark video={post.video} isVideo={post.media.kind === 'video'} markClass="right-2 bottom-2 size-6" />
             <button
               type="button"
               aria-label="Inspect meme image"
@@ -305,7 +304,7 @@ function NarrativePostCard({
       </div>
 
       <div className="flex flex-col gap-3">
-        <EngagementRow post={post} onSurface={active} />
+        <EngagementRow post={post} />
         <div className="border-t border-line pt-3">
           <CoinFooter post={post} />
         </div>
@@ -370,14 +369,7 @@ function MemeCarousel({
               loading={idx < 4 ? 'eager' : 'lazy'}
               className="absolute inset-0 size-full object-cover group-hover/tile:scale-[1.04]"
             />
-            {item.media.kind === 'video' && (
-              <span
-                aria-hidden
-                className="pointer-events-none absolute bottom-2 left-2 inline-flex size-7 items-center justify-center rounded-full bg-black/75 text-fg ring-1 ring-inset ring-line"
-              >
-                <Play className="translate-x-[1px] size-3 fill-current" strokeWidth={1.5} />
-              </span>
-            )}
+            <VideoMark video={postService.getById(item.postId)?.video} isVideo={item.media.kind === 'video'} markClass="right-2 bottom-2 size-6" />
           </button>
         ))}
       </div>
@@ -506,6 +498,7 @@ function MediaLightbox({
 
 export function NarrativeDetail({ id, onBack }: { id: string; onBack?: () => void }) {
   const { tick, isWatched, toggleWatch, ruleFor, ensureWallet } = useStore()
+  const owner = useIsOwner()
   const isWideDesktop = useMediaQuery('(min-width: 1280px)')
   const nav = useNav()
   const { narrative, posts, postCount, views, matched, story, allCoins, lead, firstPost, onX, onTiktok, creatorCount } =
@@ -648,6 +641,7 @@ export function NarrativeDetail({ id, onBack }: { id: string; onBack?: () => voi
 
             {!onBack && (
               <div className="flex shrink-0 items-center gap-1.5">
+                {owner && <NotANarrativeButton storyId={id} />}
                 <button
                   type="button"
                   aria-label="Copy link"

@@ -210,6 +210,19 @@ export class PgCoinModelRepo {
    * learning.ts `coinedPosts` does, but with no text or answer condition: a picture-only post that
    * people coined is a coined post. The post time is the held post's, else the id's own (X ids
    * carry it); a coin with no launch time is not counted.
+   *
+   * ★ READ ONCE A NIGHT OVER ALL HISTORY, SO ITS SHAPE IS ITS COST (9 Dec 2026). It reads every link
+   * ever made (~815k, the self-coiner test needs all of them), at the nightly refit's 00:00 slot, on
+   * a database already near its CPU ceiling; one call took 267 s. Two shapes made that, both kept out:
+   *   - each LINK looked its post up in public.item (815k index probes, ~190 s): `posts` looks each
+   *     POST up once (~260k distinct) and the links join it by hash. item_id is item's key, so it
+   *     is the same one row or none per link.
+   *   - the self-coiner exclusion was `d.who = any(c.authors)` per post against every launcher:
+   *     a nested loop of ~70k posts by ~14k launchers that grows with the square of history.
+   *     `launched` is the same set (a post with any link by a launcher author or handle) found by
+   *     hash joins, and the post is dropped by a hash anti join.
+   * `union all` in `linked`: every count downstream is distinct, so the old `union`'s de-duplication
+   * changed nothing but cost a sort. Rewriting it back to per-row arrays brings the minutes back.
    */
   async coinedLate(q: { readonly lateMs: number; readonly deployerWindowMs: number; readonly deployerMinPosts: number }): Promise<ReadonlyMap<string, { readonly coins: number; readonly firstLateAt: Date }>> {
     const rows = await orNone(() => this.#db.query<{ item_id: string; coins: number; first_late_at: Date }>(
@@ -217,18 +230,23 @@ export class PgCoinModelRepo {
          select l.source || ':' || l.source_item_id as item_id, l.address, l.minted_at,
                 lower(substring(l.link from '/([A-Za-z0-9_]+)/status')) as handle
            from internal.coin_post_link l where l.minted_at is not null
-         union
+         union all
          select cur.item_id, cur.coin_address, coalesce(a.minted_at, n.launched_at), null
            from (${CURRENT_COIN_CALLS}) cur
            left join public.asset a on a.address = cur.coin_address
            left join public.coin_name n on n.address = cur.coin_address
           where cur.verdict = 'right' and cur.coin_address is not null
        ),
-       timed as (
-         select k.item_id, k.address, k.minted_at, k.handle, i.author_key,
+       posts as (
+         select k.item_id, i.author_key,
                 coalesce(i.posted_at, case when k.item_id like 'x:%' then to_timestamp(((split_part(k.item_id, ':', 2)::bigint >> 22) + 1288834974657) / 1000.0) end) as posted_at
-           from linked k left join public.item i on i.item_id = k.item_id
-          where k.minted_at is not null and split_part(k.item_id, ':', 2) ~ '^[0-9]{8,19}$'
+           from (select distinct item_id from linked where minted_at is not null and split_part(item_id, ':', 2) ~ '^[0-9]{8,19}$') k
+           left join public.item i on i.item_id = k.item_id
+       ),
+       timed as (
+         select k.item_id, k.address, k.minted_at, k.handle, p.author_key, p.posted_at
+           from linked k join posts p on p.item_id = k.item_id
+          where k.minted_at is not null
        ),
        quick as (
          select item_id, author_key, handle from timed
@@ -239,16 +257,20 @@ export class PgCoinModelRepo {
          union all
          select 'h', handle from quick where handle is not null and handle <> 'i' group by handle having count(distinct item_id) >= $3
        ),
+       launched as (
+         select t.item_id from timed t join launchers d on d.by = 'a' and d.who = t.author_key where t.posted_at is not null
+         union
+         select t.item_id from timed t join launchers d on d.by = 'h' and d.who = t.handle where t.posted_at is not null
+       ),
        coined as (
          select item_id,
                 count(distinct address) filter (where minted_at >= posted_at + make_interval(secs => $1::double precision / 1000))::int as coins,
-                min(minted_at) filter (where minted_at >= posted_at + make_interval(secs => $1::double precision / 1000)) as first_late_at,
-                array_remove(array_agg(distinct author_key), null) as authors, array_remove(array_agg(distinct handle), null) as handles
+                min(minted_at) filter (where minted_at >= posted_at + make_interval(secs => $1::double precision / 1000)) as first_late_at
            from timed where posted_at is not null group by item_id
        )
        select item_id, coins, first_late_at from coined c
         where c.coins >= 1
-          and not exists (select 1 from launchers d where (d.by = 'a' and d.who = any(c.authors)) or (d.by = 'h' and d.who = any(c.handles)))`,
+          and not exists (select 1 from launched x where x.item_id = c.item_id)`,
       [q.lateMs, q.deployerWindowMs, q.deployerMinPosts],
     ));
     return new Map(rows.map((r) => [r.item_id, { coins: Number(r.coins), firstLateAt: r.first_late_at }] as const));

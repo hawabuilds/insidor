@@ -79,12 +79,13 @@ interface World {
   readonly hits: Record<string, CoinSearchHit[]>;
 }
 
-function deps(w: World, queued: { userId: string; facts: Record<string, unknown>; subject: string }[]): MakerCoinDeps {
+function deps(w: World, queued: { userId: string; facts: Record<string, unknown>; subject: string }[], kept: { address: string; itemId: string }[] = []): MakerCoinDeps {
   return {
     repo: {
       addressPosts: async () => w.posts,
       coinedPosts: async (a) => w.coined[a] ?? [],
       authorTexts: async (a) => w.texts[a] ?? [],
+      recordPost: async (address, itemId) => void kept.push({ address, itemId }),
     },
     search: { search: async (term) => ({ hits: w.hits[term] ?? [], capped: false }) },
     push: { everyoneIds: async () => ['u1', 'u2'], queue: async (userId, a) => void queued.push({ userId, facts: a.facts, subject: a.subject }) },
@@ -104,8 +105,10 @@ test("★ 2 Dec: AbhinavXJ's address post pushes $Jellykit to everyone, once", a
   };
   const queued: { userId: string; facts: Record<string, unknown>; subject: string }[] = [];
   const state = makerCoinState();
-  const r = await makerCoinPass(deps(w, queued), state);
+  const kept: { address: string; itemId: string }[] = [];
+  const r = await makerCoinPass(deps(w, queued, kept), state);
   assert.deepEqual(r, { read: 1, makers: 1, pushed: 1 });
+  assert.deepEqual(kept, [{ address: JELLY, itemId: 'x:2128047275910033741' }], 'the address post is kept as the coin\'s post');
   assert.deepEqual(queued.map((q) => q.userId), ['u1', 'u2']);
   assert.equal(queued[0]!.subject, JELLY);
   assert.equal(queued[0]!.facts['makerPost'], true);
@@ -137,4 +140,16 @@ test('a coin not yet trading is looked at again next pass, while the post is in 
   assert.equal((await makerCoinPass(deps(w, queued), state)).pushed, 0);
   w.hits[JELLY] = [hit(JELLY, 'Jellykit')];
   assert.equal((await makerCoinPass(deps(w, queued), state)).pushed, 1);
+});
+
+test("★ 9 Dec $TWO: the push is not lost when keeping the post fails; nothing is kept for a push that failed", async () => {
+  const w: World = { posts: [post('x:1', 'x:a', 'maker', ABHINAV_TEXT)], coined: { 'x:a': [coined('x:viral', DAY, 576_657, [FIRST], ['JELLYKIT'])] }, texts: {}, hits: { [JELLY]: [hit(JELLY, 'Jellykit')] } };
+  const queued: { userId: string; facts: Record<string, unknown>; subject: string }[] = [];
+  const broken = { ...deps(w, queued), repo: { ...deps(w, queued).repo, recordPost: async () => { throw new Error('db down'); } } };
+  assert.equal((await makerCoinPass(broken, makerCoinState())).pushed, 1);
+  assert.equal(queued.length, 2);
+  const kept: { address: string; itemId: string }[] = [];
+  const failing = { ...deps(w, queued, kept), push: { everyoneIds: async () => ['u1'], queue: async () => { throw new Error('queue down'); } } };
+  assert.equal((await makerCoinPass(failing, makerCoinState())).pushed, 0);
+  assert.deepEqual(kept, []);
 });

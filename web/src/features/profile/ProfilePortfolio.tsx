@@ -22,14 +22,15 @@
  * "No catches yet" says this member caught nothing.
  */
 import { useEffect, useState } from 'react'
-import { ensurePost, POSTS, postById } from '@/data/live'
+import { ensureCoin, ensurePost, POSTS, postById } from '@/data/live'
 import { read as readService } from '@/data/live/read'
-import { pic } from '@/data/live/read'
 import { PostHeader, PostMedia } from '@/features/posts/PostCard'
 import { PostText } from '@/features/posts/PostText'
 import { Avatar } from '@/components/shared/Avatar'
 import { EmptyState } from '@/components/ui/Primitives'
+import { coinLogoSources } from '@/lib/coinLogo'
 import { multiple, sol } from '@/lib/format'
+import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
 import { fetchCatches, fetchPortfolio, type Holding, type ProfileCard } from '@/session/people'
 import { RankBadge, RANKS_SHOWN, ReadFailed, useLoad } from './PeopleParts'
@@ -89,10 +90,21 @@ async function sourcePosts(addresses: string[]): Promise<Map<string, string>> {
 }
 
 function CoinFace({ holding, size }: { holding: Holding; size: number }) {
-  /* The coin's own picture, then our stored copy, then its first letter. */
-  const sources = [holding.imageUrl, pic('coin-logos', holding.address)].filter((s): s is string => s !== null)
+  /* Every coin disc's chain (lib/coinLogo.ts), fed the wallet read's picture and the coin's logo as the rest of the app knows it. */
+  const known = coinService.getById(holding.address)
+  const sources = coinLogoSources(holding.address, holding.imageUrl, known?.logo, known?.logoAlt)
   const [failed, setFailed] = useState(0)
+  const [, redraw] = useState(0)
   useEffect(() => setFailed(0), [holding.address])
+  /* A coin this session has never read: read it once, so its own logo is known (then drawn). */
+  useEffect(() => {
+    if (known?.logo) return
+    let on = true
+    void ensureCoin(holding.address).then(() => on && redraw((n) => n + 1))
+    return () => {
+      on = false
+    }
+  }, [holding.address, known?.logo])
   const src = sources[failed]
   if (src === undefined) {
     return (

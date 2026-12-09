@@ -85,7 +85,7 @@ test('a rank-up is listed only; mute stops everything', async () => {
   assert.deepEqual(await run(), ['list-only', 'muted']);
 });
 
-test('★ pipeline alerts: the first look alerts on nothing; then a new rising post, a promoted narrative and its first coin go to everyone, the coin to its watchers too', async () => {
+test('★ pipeline alerts: the first look alerts on nothing; then a promoted narrative and its first coin go to everyone, the coin to its watchers too, and a post joining For You files no row (2026-12-09)', async () => {
   const { db, run } = await setup();
   await db.query(`insert into public.board_view (view_id, tick, provenance) values ('default', 1, '{}')`);
   await db.query(`insert into public.rising_view (feed_id, tick) values ('fyp', 1)`);
@@ -102,9 +102,9 @@ test('★ pipeline alerts: the first look alerts on nothing; then a new rising p
   await db.query(`insert into people.watch (user_id, story_id) values ('u2', 'st_new')`);
   await story('st_new', 'promoted', { kind: 'one', coin: { address: 'FerryHorn1111111111111111111111111111111pump', ticker: 'FERRY' } });
   await rising('x:new');
-  assert.equal(await checkPipeline(db), 2 + 2 + 2 + 1, 'rising and promoted and first coin to both people, the match to the watcher');
+  assert.equal(await checkPipeline(db), 2 + 2 + 1, 'promoted and first coin to both people, the match to the watcher; the new For You post is not a row');
   const kinds = (await db.query<{ userId: string; kind: string }>('select user_id as "userId", kind from people.alert_queue order by queue_id')).map((r) => `${r.userId}:${r.kind}`);
-  assert.deepEqual(kinds.sort(), ['u1:narrative_coin', 'u1:narrative_promoted', 'u1:rising_post', 'u2:coin_matched', 'u2:narrative_coin', 'u2:narrative_promoted', 'u2:rising_post']);
+  assert.deepEqual(kinds.sort(), ['u1:narrative_coin', 'u1:narrative_promoted', 'u2:coin_matched', 'u2:narrative_coin', 'u2:narrative_promoted']);
   assert.equal(await checkPipeline(db), 0, 'and the next pass finds nothing new');
   assert.ok((await run()).every((o) => o === 'list-only'), 'all of it is listed; none of it is pushed (the notification design, 2026-10-18)');
 });

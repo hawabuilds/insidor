@@ -7,20 +7,24 @@ import { Pills } from '@/components/ui/Pills'
 import { EmptyState, LiveDot } from '@/components/ui/Primitives'
 import { useInfiniteSlice } from '@/hooks/useInfiniteSlice'
 import { useInitialLoad } from '@/hooks/useInitialLoad'
-import { live, loadMore, moreEnded, moreLoading, type MoreKind } from '@/data/live'
+import { live, loadMore, moreEnded, moreLoading, wantDesktopColumns, type MoreKind } from '@/data/live'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { DESKTOP_STREAMS, MOBILE_STREAMS, postService, SOURCES } from '@/services/postService'
 import type { SourceFilter, StreamKind } from '@/types/domain'
 import { PostCard, PostSkeleton } from './PostCard'
+import { useIsOwner, useOwnerState, useSavedCalls, withoutHidden } from '@/features/owner/ownerStore'
 
 function StreamList({
   stream,
   source,
   scrollRef,
+  desktop = false,
 }: {
   stream: StreamKind
   source: SourceFilter
   scrollRef: React.RefObject<HTMLDivElement | null>
+  /** One of the desktop's three columns: its own reads for No coin and Just matched, and views today on Most viewed. */
+  desktop?: boolean
 }) {
   const { tick } = useStore()
   const nav = useNav()
@@ -28,19 +32,26 @@ function StreamList({
   const [revealed, setRevealed] = useState(() => tick)
   const [scrolled, setScrolled] = useState(false)
   const pending = postService.getPendingArrivals(stream, source, tick, revealed)
+  const desktopList = stream === 'unmatched' || stream === 'matched'
 
   /* Which of the service's lists this one continues from when its bottom is reached (data/live/store.ts `loadMore`). */
-  const kind: MoreKind = stream === 'trending' ? 'trending' : stream === 'mostViewed' ? 'mostViewed' : 'feed'
+  const kind: MoreKind =
+    stream === 'trending' ? 'trending' : stream === 'mostViewed' ? 'mostViewed' : stream === 'unmatched' ? 'arrivals' : stream === 'matched' ? 'matches' : 'feed'
   const moreRev = live.moreRev
 
+  /* A post the owner called Not a meme leaves the list at once, before the projector catches up (features/owner). */
+  const { hidden } = useOwnerState()
+  const owner = useIsOwner()
   const list = useMemo(
-    () => postService.getStream(stream, source, revealed, revealed),
+    () => withoutHidden(postService.getStream(stream, source, revealed, revealed), hidden, (p) => p.id),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- moreRev: a page arrived, so the same stream now holds more
-    [stream, source, revealed, moreRev],
+    [stream, source, revealed, moreRev, hidden],
   )
 
   const { visibleCount, hasMore, sentinelRef } = useInfiniteSlice(list.length, `${stream}:${source}`, 18, 18)
   const visible = list.slice(0, visibleCount)
+  /* The owner's saved coin calls on the cards in view, so each card says what was already said. */
+  useSavedCalls('coin_match', visible.map((p) => p.id), owner)
 
   /*
    * ENDLESS SCROLL. Once everything already loaded is on screen, the mark under the list asks for
@@ -100,9 +111,11 @@ function StreamList({
               <PostCard
                 key={p.id}
                 post={p}
-                isNew={!!p.arrivesAt && tick - p.arrivesAt < 3}
+                isNew={desktopList ? tick - (live.desktop.arrived.get(p.id) ?? -9) < 3 : !!p.arrivesAt && tick - p.arrivesAt < 3}
                 active={nav.route.postId === p.id}
                 showMatchedTime={stream === 'matched'}
+                match={desktop && stream === 'matched' ? postService.getMatch(p.id) : undefined}
+                viewsToday={desktop && stream === 'mostViewed' ? postService.getViewsToday(p.id) : undefined}
               />
             ))}
             {hasMore && (
@@ -142,12 +155,17 @@ function StreamColumn({ stream }: { stream: (typeof DESKTOP_STREAMS)[number] }) 
         </div>
         {isWideDesktop && <Pills items={SOURCES} value={source} onChange={setSource} />}
       </header>
-      <StreamList stream={stream.value} source={activeSource} scrollRef={ref} />
+      <StreamList stream={stream.value} source={activeSource} scrollRef={ref} desktop />
     </section>
   )
 }
 
 export function PostsDesktop() {
+  /* No coin and Just matched have their own reads, asked only while these columns are on screen (data/live/store.ts). */
+  useEffect(() => {
+    wantDesktopColumns(true)
+    return () => wantDesktopColumns(false)
+  }, [])
   return (
     <div className="grid h-full grid-cols-3 gap-4">
       {DESKTOP_STREAMS.map((s) => (

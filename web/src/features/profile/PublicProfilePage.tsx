@@ -67,7 +67,9 @@ export function PublicProfilePage({
 
   return (
     <div className="scrollbar-thin min-h-dvh w-full bg-canvas text-fg">
-      <header className="glass-bar sticky top-0 z-30 border-b border-white/[0.08]">
+      {/* Below the phone's status bar in a home-screen app, which draws the page under it (the owner, 2026-12-09:
+          a profile opened from the followers list sat "too high", its bar under the clock). Zero in a browser tab. */}
+      <header className="glass-bar sticky top-0 z-30 border-b border-white/[0.08]" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
         <div className="mx-auto flex h-14 max-w-[760px] items-center justify-between gap-3 px-4 sm:px-6">
           <a
             href="/"
@@ -207,7 +209,7 @@ function Profile({ card, reload, onNavigateApp }: { card: ProfileCard; reload: (
     <section className="flex flex-col lg:overflow-hidden lg:rounded-panel lg:border lg:border-line">
       <div className="flex flex-col gap-4 pb-5 lg:border-b lg:border-line lg:p-6">
         <Squircle cornerRadius={24} desktopCornerRadius={16} cornerSmoothing={0.6} className="relative h-28 w-full shrink-0 overflow-hidden bg-surface sm:h-36">
-          <img src={card.bannerFile !== null ? pic('member-pics', card.bannerFile) : DEFAULT_BANNER} alt="" className="size-full object-cover object-center" draggable={false} />
+          <img src={card.bannerFile !== null ? pic('author-pics', card.bannerFile) : DEFAULT_BANNER} alt="" className="size-full object-cover object-center" draggable={false} />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-canvas/55 via-transparent to-transparent" />
         </Squircle>
 

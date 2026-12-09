@@ -153,6 +153,111 @@ export async function readingsOf(db: Db, itemIds: readonly string[]): Promise<Ma
   return out;
 }
 
+/* ── the coins' facts: launch, name, ticker, peak ────────────────────────────────────────────── */
+
+interface CoinFacts {
+  readonly address: string;
+  readonly launched: Date | null;
+  readonly name: string | null;
+  readonly ticker: string | null;
+  readonly peak: number | null;
+  readonly assetKey: string | null;
+}
+
+export interface ComposeOptions {
+  /** The coins' facts held in this file between runs (`heldCoinFacts`); absent, every coin is read whole. */
+  readonly coinFacts?: string;
+}
+
+/** Each coin's launch, name, ticker and highest cap read, every coin read whole: one index walk per coin into each table. */
+async function readCoinFacts(db: Db, addresses: readonly string[]): Promise<Map<string, CoinFacts>> {
+  if (addresses.length === 0) return new Map();
+  const rows = await db.query<{ address: string; launched: Date | null; name: string | null; ticker: string | null; peak: number | null; asset_key: string | null }>(
+    `select x.address, coalesce(a.minted_at, n.launched_at) as launched, coalesce(n.name, a.name) as name, coalesce(n.ticker, a.symbol) as ticker,
+            (select max(m.market_cap_usd) from public.market_reading m where m.asset_key = a.asset_key and m.market_cap_usd is not null) as peak,
+            a.asset_key
+       from unnest($1::text[]) x(address)
+       left join public.asset a on a.chain = 'solana' and a.address = x.address
+       left join public.coin_name n on n.address = x.address`, [[...addresses]]);
+  return new Map(rows.map((r) => [r.address, { address: r.address, launched: r.launched, name: r.name, ticker: r.ticker, peak: r.peak, assetKey: r.asset_key }]));
+}
+
+/** The re-tune's ten-minute refresh keeps its coins' facts here (`heldCoinFacts`). */
+export const COIN_FACTS_CACHE = 'var/coined-video-coins.json';
+/** Every coin is read whole again this often: what a held coin's peak cannot follow (see `heldCoinFacts`) is never older. */
+const COIN_FACTS_WHOLE_EVERY_MS = 6 * 3_600_000;
+/** Readings are scanned again this far before the last scan began: one written a little after it was taken is still met. */
+const COIN_FACTS_SLACK_MS = 10 * 60_000;
+
+interface HeldCoinFacts {
+  readonly wholeAtMs: number;
+  readonly scannedFromMs: number;
+  readonly coins: readonly (readonly [string, number | null, string | null, string | null, number | null, string | null])[];
+}
+
+/**
+ * ★ THE TEN-MINUTE REFRESH READS ONLY WHAT MOVED (2026-12-09, the database at 93% CPU). Every ten
+ * minutes the refresh read every coin of the set whole — 2,379 coins, three index walks each, mostly
+ * from disk — and its one statement ran 167 s (pg_stat_statements, 9 Dec), up to two minutes in
+ * pg_stat_activity, for a set where 37 coins had a market reading that day. A coin's launch, name and
+ * ticker do not move, and its peak moves only when a reading comes in: readings are only ever
+ * inserted, and a coin with a reading is never deleted (0036). So the facts are kept in `path` between
+ * runs; each run reads whole only the coins it does not hold (and those with no coin row yet), and
+ * for the rest scans the readings taken since its last scan began, less `COIN_FACTS_SLACK_MS`, by
+ * time (the readings' BRIN, recent pages), raising each coin's peak to the highest it finds. Every
+ * `COIN_FACTS_WHOLE_EVERY_MS` everything is read whole again, as before.
+ *
+ * What it changes: a reading written more than the slack after the time it was taken, or a coin row
+ * changed since (a launch time corrected, a row deleted by the keep rule, 0036), shows at the next
+ * whole read, at most six hours later, instead of at the next refresh. The nightly re-tune and every
+ * other caller pass no file and read whole, as before.
+ *
+ * What breaks if changed carelessly: the scan's order. Asked by coin first (`asset_key = any`), the
+ * planner walks each coin's readings index again, from disk — the cost this exists to remove. The
+ * readings are materialised by time first, then cut to the set.
+ */
+export async function heldCoinFacts(db: Db, addresses: readonly string[], path: string, nowMs: number = Date.now()): Promise<Map<string, CoinFacts>> {
+  let held: HeldCoinFacts | null = null;
+  try {
+    held = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as HeldCoinFacts) : null;
+  } catch {
+    held = null;
+  }
+  const scanAt = ((await db.query<{ now: Date }>('select now() as now'))[0]?.now ?? new Date(nowMs)).getTime();
+  const write = (wholeAtMs: number, facts: ReadonlyMap<string, CoinFacts>) => {
+    const out: HeldCoinFacts = { wholeAtMs, scannedFromMs: scanAt, coins: [...facts.values()].map((c) => [c.address, c.launched?.getTime() ?? null, c.name, c.ticker, c.peak, c.assetKey] as const) };
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(out));
+  };
+  if (held === null || nowMs - held.wholeAtMs >= COIN_FACTS_WHOLE_EVERY_MS) {
+    const facts = await readCoinFacts(db, addresses);
+    write(scanAt, facts);
+    return facts;
+  }
+  const byAddress = new Map(held.coins.map(([address, launched, name, ticker, peak, assetKey]) => [address, { address, launched: launched === null ? null : new Date(launched), name, ticker, peak, assetKey }] as const));
+  const known = addresses.flatMap((a) => {
+    const c = byAddress.get(a);
+    return c === undefined || c.assetKey === null ? [] : [c];
+  });
+  const fresh = await readCoinFacts(db, addresses.filter((a) => byAddress.get(a)?.assetKey == null));
+  const moved = known.length === 0 ? [] : await db.query<{ asset_key: string; peak: number }>(
+    `with r as materialized (
+       select m.asset_key, m.market_cap_usd from public.market_reading m
+        where m.taken_at >= $1 and m.market_cap_usd is not null
+     )
+     select r.asset_key, max(r.market_cap_usd) as peak from r where r.asset_key = any($2::text[]) group by r.asset_key`,
+    [new Date(held.scannedFromMs - COIN_FACTS_SLACK_MS).toISOString(), known.map((c) => c.assetKey)]);
+  const raised = new Map(moved.map((m) => [m.asset_key, m.peak] as const));
+  const facts = new Map<string, CoinFacts>();
+  for (const c of known) {
+    const r = raised.get(c.assetKey as string);
+    facts.set(c.address, r === undefined ? c : { ...c, peak: c.peak === null ? r : Math.max(c.peak, r) });
+  }
+  for (const [a, c] of fresh) facts.set(a, c);
+  write(held.wholeAtMs, facts);
+  return facts;
+}
+
 interface Claim {
   readonly address: string;
   readonly launchedMs: number | null;
@@ -166,7 +271,7 @@ interface Claim {
  * Every coined TikTok, composed from every place one is recorded (see the header). Free: database
  * reads, the gold file and the re-fetch cache. `fetched` overrides the cache (a run's own fetches).
  */
-export async function composeSet(db: Db, p: Policy = DEFAULT_POLICY, fetched: ReadonlyMap<string, Fetched> = readFetchCache()): Promise<CoinedVideo[]> {
+export async function composeSet(db: Db, p: Policy = DEFAULT_POLICY, fetched: ReadonlyMap<string, Fetched> = readFetchCache(), opts: ComposeOptions = {}): Promise<CoinedVideo[]> {
   const claims = new Map<string, Claim[]>();
   const claim = (itemId: string, c: Claim) => claims.set(itemId, [...(claims.get(itemId) ?? []), c]);
 
@@ -199,12 +304,7 @@ export async function composeSet(db: Db, p: Policy = DEFAULT_POLICY, fetched: Re
 
   const ids = [...claims.keys()];
   const addresses = [...new Set([...claims.values()].flat().map((c) => c.address))];
-  const coins = new Map((await db.query<{ address: string; launched: Date | null; name: string | null; ticker: string | null; peak: number | null }>(
-    `select x.address, coalesce(a.minted_at, n.launched_at) as launched, coalesce(n.name, a.name) as name, coalesce(n.ticker, a.symbol) as ticker,
-            (select max(m.market_cap_usd) from public.market_reading m where m.asset_key = a.asset_key and m.market_cap_usd is not null) as peak
-       from unnest($1::text[]) x(address)
-       left join public.asset a on a.chain = 'solana' and a.address = x.address
-       left join public.coin_name n on n.address = x.address`, [addresses])).map((r) => [r.address, r]));
+  const coins = opts.coinFacts === undefined ? await readCoinFacts(db, addresses) : await heldCoinFacts(db, addresses, opts.coinFacts);
   const items = new Map((await db.query<{ item_id: string; posted_at: Date | null; body: string | null; format_ids: string[] | null; handle: string | null }>(
     `select i.item_id, i.posted_at, i.body, i.format_ids, a.handle from public.item i left join public.author a on a.author_key = i.author_key where i.item_id = any($1::text[])`, [ids])).map((r) => [r.item_id, r]));
   const kinds = new Map((await db.query<{ item_id: string; kind: string | null }>(
@@ -254,8 +354,8 @@ export async function composeSet(db: Db, p: Policy = DEFAULT_POLICY, fetched: Re
 }
 
 /** Composes the set and writes it to 0085. The rows written, the new ones, and whether the table exists. */
-export async function refreshSet(db: Db, now: Date, p: Policy = DEFAULT_POLICY): Promise<{ readonly rows: readonly CoinedVideo[]; readonly added: number; readonly stored: boolean }> {
-  const rows = await composeSet(db, p);
+export async function refreshSet(db: Db, now: Date, p: Policy = DEFAULT_POLICY, opts: ComposeOptions = {}): Promise<{ readonly rows: readonly CoinedVideo[]; readonly added: number; readonly stored: boolean }> {
+  const rows = await composeSet(db, p, readFetchCache(), opts);
   const repo = new PgCoinedVideoRepo(db);
   const stored = await repo.present();
   const added = stored ? await repo.put(rows, now) : 0;

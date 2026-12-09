@@ -12,7 +12,8 @@ import { AssetIcon } from '@/components/ui/Icon'
 import { Pills } from '@/components/ui/Pills'
 import { LiveNum, Stat } from '@/components/ui/Primitives'
 import { Squircle } from '@/components/ui/Squircle'
-import { TIMEFRAMES, ensureCoin, getCoinDetail, type Timeframe } from '@/data/live'
+import { CHART_VIEWS, ensureCoin, getCoinDetail, viewLabel, type ChartView } from '@/data/live'
+import { followCoin } from '@/data/live/live-trades'
 import { PostHeader } from '@/features/posts/PostCard'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { ago, compact, multiple, price, shortAddress, sol, usd } from '@/lib/format'
@@ -77,7 +78,16 @@ export function PriceHeadline({ token }: { token: Token }) {
 export function ChartPanel({ token, height }: { token: Token; height: number }) {
   const liveMcap = useLiveMcap(token)
   const isTabletOrUp = useMediaQuery('(min-width: 768px)')
-  const [tf, setTf] = useState<Timeframe>(token.ageMin !== null && token.ageMin < 360 ? '1m' : token.ageMin !== null && token.ageMin < 2880 ? '5m' : '1h')
+  /* All first, the coin's whole life (series.ts CHART_VIEWS); `step` sizes All up while its read comes back full. */
+  const [view, setViewState] = useState<ChartView>('all')
+  const [step, setStep] = useState(0)
+  const setView = (v: ChartView) => {
+    setViewState(v)
+    setStep(0)
+  }
+  /* Every trade of this coin as it lands, while its chart is on screen (live-trades.ts): the last candle,
+     the trades list and the cap move with each fill between the reads. */
+  useEffect(() => followCoin(token.id), [token.id])
   const [chartMode, setChartMode] = useState<'candle' | 'line'>('candle')
   const [metric, setMetric] = useState<'mcap' | 'price'>('mcap')
   const effectiveMode: 'candle' | 'line' = isTabletOrUp ? chartMode : 'candle'
@@ -90,9 +100,9 @@ export function ChartPanel({ token, height }: { token: Token; height: number }) 
         <Pills
           contained
           compact={!isTabletOrUp}
-          items={TIMEFRAMES.map((v) => ({ value: v, label: v }))}
-          value={tf}
-          onChange={setTf}
+          items={CHART_VIEWS.map((v) => ({ value: v, label: viewLabel(v) }))}
+          value={view}
+          onChange={setView}
         />
         <div className="flex shrink-0 items-center gap-2">
           {isTabletOrUp && (
@@ -121,7 +131,9 @@ export function ChartPanel({ token, height }: { token: Token; height: number }) 
       <div className="min-h-0 flex-1">
         <CandleChart
           token={token}
-          tf={tf}
+          view={view}
+          step={step}
+          onFullRead={() => setStep((n) => (n < 5 ? n + 1 : n))}
           liveMcap={liveMcap}
           mode={effectiveMode}
           metricLabel={metric === 'mcap' ? 'MCap' : 'Price'}
@@ -278,7 +290,7 @@ export function ThesesList({ token }: { token: Token }) {
                 <span>
                   {t.side === 'exit' ? 'Took profit' : 'Entry'} {usd(t.entryMcap)}
                 </span>
-                {t.side === 'long' && mcap !== null && t.entryMcap > 0 && (
+                {t.side === 'long' && mcap !== null && t.entryMcap !== null && t.entryMcap > 0 && (
                   <span className={mcap >= t.entryMcap ? 'text-up' : 'text-down'}>{multiple(mcap / t.entryMcap)}</span>
                 )}
               </span>
@@ -302,7 +314,7 @@ function OriginPostCard({ post }: { post: Post }) {
           <PostHeader post={post} />
           <p className="clamp-2 mt-2 text-12 text-fg-2">{post.text}</p>
           <div className="mt-3 flex items-center justify-between gap-2">
-            <PostViewsBadge views={views} size="sm" onSurface />
+            <PostViewsBadge views={views} />
             {post.catch && <CatchTag type={post.catch} leadMin={post.leadMin} long />}
           </div>
         </div>

@@ -72,7 +72,7 @@
 import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
 import { biggestOfName, bundledHolders, dripRun, holdersOf, neverRose, thinlyHeld, topHeavy, volumeBot, washRun, launchMatches, oneCoinBars, pickOneCoin, priorCoins, racingCoins, statedInText, statesName, type Contender, type CurveStand, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinBars, type OneCoinOutcome } from '@insidor/core';
-import type { CandidateRow, CandleCap, PgOneCoinRepo, PickWrite, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
+import type { CandidateRow, CandleCap, ExistingCoinRow, PgOneCoinRepo, PickWrite, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import { errorText, type Logger } from '../log.ts';
 import { HASH_VERSION } from './picture-hash.ts';
@@ -91,6 +91,14 @@ const NAMED_COINS_READ = 50;
  * looked up as tickers, and a common word is the ticker of dozens of coins in two days.
  */
 const PRIOR_COINS_READ = 500;
+/**
+ * How many new posts' lookback and stated-name coins are read in one statement (store
+ * `coinsLaunchedBetween`): a coin several of them name, and a word most of them carry (HTTPS, CO, THE
+ * looked up as tickers), is read once. Measured 9 Dec on the live window, cold: ten posts' lookback
+ * ran 6-14 s against about 10 s one post at a time, and fifty posts touched 44% fewer pages; ten
+ * posts' all-time names ran 8-83 s (the statement limit is 60 s), so those stay one post a statement.
+ */
+const EXISTING_BATCH = 10;
 /** A post's words looked up as tickers, at most: a long post's tail adds lookups, not subjects. */
 const WORDS_READ = 64;
 
@@ -1005,37 +1013,67 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
   /* ── existing: a new post whose coin already trades ──────────────── */
   let existing = 0;
   const fresh = posts.filter((p) => !state.existingDone.has(p.itemId)).slice(0, P.perPass.posts);
-  for (const p of fresh) {
-    state.existingDone.add(p.itemId);
-    const names = [...p.judgeNames, ...p.guessNames];
-    const coins = await repo.coinsNamed(names, NAMED_COINS_READ);
-    /* Only a coin the launch path cannot reach: launched more than the lead before the post. */
-    const older = coins.filter((c) => c.launchedAtMs !== null && c.launchedAtMs < p.postedAtMs - P.launchLeadMs);
-    const best = biggestOfName(p, older, { minVariantLength: bars.minVariantLength, readingWithinMs: P.existing.readingWithinMs, minCapUsd: P.existing.minCapUsd, minLiquidityUsd: P.minLiquidityUsd }, now);
-    const pool = await repo.coinsLaunchedBetween(names, wordsOf(p.text), p.postedAtMs - P.existing.lookbackMs, p.postedAtMs - P.launchLeadMs, PRIOR_COINS_READ);
-    const prior = priorCoins(p, pool, { minVariantLength: bars.minVariantLength, launchLeadMs: P.launchLeadMs, lookbackMs: P.existing.lookbackMs, lookbackCoins: P.existing.lookbackCoins, minLiquidityUsd: P.minLiquidityUsd });
-    const chosen = new Map<string, { launchedAtMs: number | null; capUsd: number | null; ties: MatchEvidence[] }>();
-    if (best !== null) chosen.set(best.address, { launchedAtMs: best.launchedAtMs, capUsd: best.capUsd, ties: ['existing'] });
-    for (const { coin, ties } of prior) chosen.set(coin.address, { launchedAtMs: coin.launchedAtMs, capUsd: coin.capUsd, ties: [...ties, 'existing'] });
-    /* ★ The owner's coin for the post's name (owner-name-coin.ts): before it, whatever the rule finds. */
-    const own = ownerCoinFor(names);
-    if (own !== null && !chosen.has(own)) {
-      rows.push(ownerRow(p.itemId, own, now));
-      watch.push({ address: own, untilMs: now + P.watchMs });
+  /* ★ ONE LOOKBACK STATEMENT PER `EXISTING_BATCH` POSTS, NOT TWO PER POST (store `namedCoins`, 2026-12-09). After
+     a restart every post of the window is new to the process, and the 200 a pass took were read one
+     after another, each re-reading the coins the others had just read (a post's words are looked up as
+     tickers: HTTPS, CO and THE are in nearly every one) — 9 Dec, the pass ran past 30 minutes and was
+     left behind, its launch matches unwritten all that time. Each batch's answers are each post's own
+     (same names, words, windows and limits as one post at a time), read before the batch is handled.
+     A batch statement that fails is read again one post at a time, so a batch of common names that
+     runs into the statement limit costs a retry, never the posts. */
+  const namesOf = (p: RecentPost) => [...p.judgeNames, ...p.guessNames];
+  const byBatch = async <T>(what: string, batch: readonly RecentPost[], read: (posts: readonly RecentPost[]) => Promise<readonly (readonly T[])[]>): Promise<readonly (readonly T[])[]> => {
+    if (batch.length <= 1) return read(batch);
+    try {
+      return await read(batch);
+    } catch (e) {
+      deps.log.warn('one coin: a batch of existing-coin reads failed; read one post at a time', { what, posts: batch.length, err: errorText(e) });
+      const one: (readonly T[])[] = [];
+      for (const p of batch) one.push((await read([p]))[0] ?? []);
+      return one;
     }
-    for (const [address, c] of chosen) {
-      existing += 1;
-      rows.push({ itemId: p.itemId, address, path: 'existing', evidence: { ties: c.ties, capUsd: c.capUsd, launchedAfterMs: c.launchedAtMs === null ? null : c.launchedAtMs - p.postedAtMs }, launchedAtMs: c.launchedAtMs, foundAtMs: now });
-      watch.push({ address, untilMs: now + P.watchMs });
-    }
-    /* ★ A coin carrying the post's stated name, launched after the post but before it was ours: the launch path never met them. */
-    if (statedBars !== undefined) {
-      const stated = [...names, ...statedInText(p.text)];
-      const since = await repo.coinsLaunchedBetween(stated, wordsOf(p.text), p.postedAtMs, Math.min(now, p.postedAtMs + statedBars.withinMs), PRIOR_COINS_READ);
-      for (const c of since) {
-        if (c.launchedAtMs === null || chosen.has(c.address) || !statesName(stated, c, statedBars)) continue;
-        rows.push({ itemId: p.itemId, address: c.address, path: 'launch', evidence: { ties: ['name_stated'], capUsd: c.capUsd, launchedAfterMs: c.launchedAtMs - p.postedAtMs }, launchedAtMs: c.launchedAtMs, foundAtMs: now });
-        watch.push({ address: c.address, untilMs: now + P.watchMs });
+  };
+  for (let i = 0; i < fresh.length; i += EXISTING_BATCH) {
+    const batch = fresh.slice(i, i + EXISTING_BATCH);
+    /* A post's all-time names stay one statement a post: few coins are shared between posts' names, and ten
+       posts' common names together ran past the statement limit (see `EXISTING_BATCH`). */
+    const named: (readonly ExistingCoinRow[])[] = [];
+    for (const p of batch) named.push((await repo.coinsNamed([namesOf(p)], NAMED_COINS_READ))[0] ?? []);
+    const pools = await byBatch('lookback', batch, (ps) => repo.coinsLaunchedBetween(ps.map((p) => ({ names: namesOf(p), words: wordsOf(p.text), fromMs: p.postedAtMs - P.existing.lookbackMs, toMs: p.postedAtMs - P.launchLeadMs })), PRIOR_COINS_READ));
+    const sinces = statedBars === undefined
+      ? batch.map(() => [])
+      : await byBatch('stated', batch, (ps) => repo.coinsLaunchedBetween(ps.map((p) => ({ names: [...namesOf(p), ...statedInText(p.text)], words: wordsOf(p.text), fromMs: p.postedAtMs, toMs: Math.min(now, p.postedAtMs + statedBars.withinMs) })), PRIOR_COINS_READ));
+    for (const [j, p] of batch.entries()) {
+      state.existingDone.add(p.itemId);
+      const names = namesOf(p);
+      const read = { coins: named[j] ?? [], pool: pools[j] ?? [], since: sinces[j] ?? [] };
+      /* Only a coin the launch path cannot reach: launched more than the lead before the post. */
+      const older = read.coins.filter((c) => c.launchedAtMs !== null && c.launchedAtMs < p.postedAtMs - P.launchLeadMs);
+      const best = biggestOfName(p, older, { minVariantLength: bars.minVariantLength, readingWithinMs: P.existing.readingWithinMs, minCapUsd: P.existing.minCapUsd, minLiquidityUsd: P.minLiquidityUsd }, now);
+      const pool = read.pool;
+      const prior = priorCoins(p, pool, { minVariantLength: bars.minVariantLength, launchLeadMs: P.launchLeadMs, lookbackMs: P.existing.lookbackMs, lookbackCoins: P.existing.lookbackCoins, minLiquidityUsd: P.minLiquidityUsd });
+      const chosen = new Map<string, { launchedAtMs: number | null; capUsd: number | null; ties: MatchEvidence[] }>();
+      if (best !== null) chosen.set(best.address, { launchedAtMs: best.launchedAtMs, capUsd: best.capUsd, ties: ['existing'] });
+      for (const { coin, ties } of prior) chosen.set(coin.address, { launchedAtMs: coin.launchedAtMs, capUsd: coin.capUsd, ties: [...ties, 'existing'] });
+      /* ★ The owner's coin for the post's name (owner-name-coin.ts): before it, whatever the rule finds. */
+      const own = ownerCoinFor(names);
+      if (own !== null && !chosen.has(own)) {
+        rows.push(ownerRow(p.itemId, own, now));
+        watch.push({ address: own, untilMs: now + P.watchMs });
+      }
+      for (const [address, c] of chosen) {
+        existing += 1;
+        rows.push({ itemId: p.itemId, address, path: 'existing', evidence: { ties: c.ties, capUsd: c.capUsd, launchedAfterMs: c.launchedAtMs === null ? null : c.launchedAtMs - p.postedAtMs }, launchedAtMs: c.launchedAtMs, foundAtMs: now });
+        watch.push({ address, untilMs: now + P.watchMs });
+      }
+      /* ★ A coin carrying the post's stated name, launched after the post but before it was ours: the launch path never met them. */
+      if (statedBars !== undefined) {
+        const stated = [...names, ...statedInText(p.text)];
+        for (const c of read.since) {
+          if (c.launchedAtMs === null || chosen.has(c.address) || !statesName(stated, c, statedBars)) continue;
+          rows.push({ itemId: p.itemId, address: c.address, path: 'launch', evidence: { ties: ['name_stated'], capUsd: c.capUsd, launchedAfterMs: c.launchedAtMs - p.postedAtMs }, launchedAtMs: c.launchedAtMs, foundAtMs: now });
+          watch.push({ address: c.address, untilMs: now + P.watchMs });
+        }
       }
     }
   }

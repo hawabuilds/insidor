@@ -143,12 +143,26 @@ export function runningCoins(rows: readonly Row[], nowMs: number, policy: Policy
  */
 export const NOTE_TAPE_SHOWN_SQL = `select public.note_tape_shown($1::text[], $2::float8[])`;
 
-/** The route's reader: one list kept `keepMs` for everyone who asks. */
+/**
+ * The route's reader: one list kept `keepMs` for everyone who asks.
+ *
+ * ★ ONE READ AT A TIME (2026-12-09, the database at 93% CPU). RUNNING_COINS_SQL is the heaviest
+ * read this service makes — 7.9 s of database time on average, up to a minute — and until now every
+ * request that arrived while it ran found no fresh list and started its own, so a slow read drew a
+ * crowd of identical ones behind it. Now a request that finds a read in flight waits for that one,
+ * and every waiter gets the same list. A failed read fails everyone waiting on it and keeps nothing,
+ * so the next request reads again, as before.
+ *
+ * What breaks if changed carelessly: clearing `inflight` before `kept` is set, or not clearing it
+ * on a failure — the first lets a request in between start a second read; the second answers every
+ * later request with the same old error forever.
+ */
 export function createRunningCoins(now: () => number = Date.now, policy: Policy = DEFAULT_POLICY, log?: Pick<Logger, 'info'>) {
   let kept: { readonly at: number; readonly list: RunningCoins } | null = null;
-  return async function read(db: Db): Promise<RunningCoins> {
+  let inflight: Promise<RunningCoins> | null = null;
+  const fresh = async (db: Db): Promise<RunningCoins> => {
+    /* As before: the list is gated and kept as of when its read began. */
     const nowMs = now();
-    if (kept !== null && nowMs - kept.at < policy.runningCoins.keepMs) return kept.list;
     const list = runningCoins(await db.query(RUNNING_COINS_SQL, []), nowMs, policy);
     kept = { at: nowMs, list };
     /* Never in the strip's way: a failed note is logged and the list still answers. */
@@ -158,5 +172,14 @@ export function createRunningCoins(now: () => number = Date.now, policy: Policy 
       });
     }
     return list;
+  };
+  return async function read(db: Db): Promise<RunningCoins> {
+    if (kept !== null && now() - kept.at < policy.runningCoins.keepMs) return kept.list;
+    if (inflight === null) {
+      inflight = fresh(db).finally(() => {
+        inflight = null;
+      });
+    }
+    return inflight;
   };
 }

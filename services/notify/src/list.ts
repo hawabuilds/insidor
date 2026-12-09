@@ -19,6 +19,13 @@
  * them — are in Notifications with the rest, as in-app rows that are never pushed. `list=feed` still
  * answers the old Feed's side for an app not yet updated.
  *
+ * ★ NO "NEW POST JOINED FOR YOU" ROWS IN NOTIFICATIONS (the owner, 2026-12-09). The pipeline stops
+ * writing them (pipeline.ts) and the ones already written are left in the table and not listed here;
+ * only the old app's `list=feed` Rising tab still shows them, until that app is gone.
+ *
+ * ★ NO COIN ROW UNDER THE FLOOR (policy.v305 `notify.coinRowHold.minCapUsd`, the owner, 2026-12-09). Rows
+ * written before the floor, with a cap under it or none, are left in the table and not listed.
+ *
  * ★ THE BELL COUNTS WHAT IS ABOUT YOU, OR REACHED THE PHONE. The listed-only kinds (`QUIET_KINDS`)
  * come by the hundred a day and are left out of the count unless one was pushed. It is counted over
  * every unread row, not over this page, so paging cannot change it.
@@ -28,6 +35,7 @@
  * rule (0050) must stay in the page AND the bell count, or the bell counts rows nobody can see.
  */
 
+import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import { FEED_KINDS, LIST_ONLY } from '@insidor/core';
 
 /** Listed, never pushed, and not counted on the bell unless one was pushed: the old Feed kinds and core LIST_ONLY, less a rank-up, which is about you. */
@@ -116,13 +124,15 @@ export async function readPage(db: Db, userId: string, q: ListQuery): Promise<{ 
       where a.user_id = $1
         and ${VISIBLE}
         and ($2::text <> 'feed' or a.kind = any($3::text[]))
+        and ($2::text = 'feed' or a.kind <> 'rising_post')
+        and (a.kind <> 'fyp_coin' or coalesce((a.facts->>'mcUsd')::float8, 0) >= $9)
         and ($4::text <> 'rising' or a.kind = 'rising_post')
         and ($4::text <> 'watching' or ${WATCHED})
         and ($5::bigint is null or a.at >= to_timestamp($5::bigint / 1000.0))
         and ($6::timestamptz is null or (a.at, a.alert_id) < ($6::timestamptz, $7::bigint))
       order by a.at desc, a.alert_id desc
       limit $8`,
-    [userId, q.mode, [...FEED_KINDS], q.tab, q.since, q.cursor?.at ?? null, q.cursor?.id ?? 0, q.mode === 'all' ? q.limit : q.limit + 1],
+    [userId, q.mode, [...FEED_KINDS], q.tab, q.since, q.cursor?.at ?? null, q.cursor?.id ?? 0, q.mode === 'all' ? q.limit : q.limit + 1, DEFAULT_POLICY.notify.coinRowHold.minCapUsd],
   );
   if (q.mode === 'all' || rows.length <= q.limit) return { rows, cursor: null };
   const page = rows.slice(0, q.limit);
@@ -137,6 +147,7 @@ export async function bellCount(db: Db, userId: string): Promise<number> {
       where a.user_id = $1
         and a.at > coalesce((select s.seen_at from people.alert_seen s where s.user_id = $1), '-infinity'::timestamptz)
         and (not (a.kind = any($2::text[])) or a.delivery = 'push')
+        and a.kind <> 'rising_post'
         and ${VISIBLE}`,
     [userId, QUIET_KINDS],
   );

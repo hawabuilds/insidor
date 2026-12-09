@@ -12,6 +12,7 @@ import { compact, shortAddress, sol, usd } from '@/lib/format'
 import { playSound } from '@/lib/sound'
 import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
+import { onLiveTrades } from '@/data/live/live-trades'
 import { postService, TICK_MS } from '@/services/postService'
 import { orderFromButton, sendSolFromDialog } from '@/features/trading/orders'
 import { askAutoBuy, autoBuyWords } from '@/session/autobuy'
@@ -30,6 +31,9 @@ import type {
   WatchlistKind,
 } from '@/types/domain'
 
+/** How soon after a live trade the screens redraw: trades arrive in bursts, one redraw per burst. */
+const LIVE_REDRAW_MS = 250
+
 /*
  * TRADING PREFERENCES ARE ONLY WHAT A TRADE ACTUALLY USES (the owner, 2026-12-08): the buy amount
  * and the slippage. The design's Safe / Fast / Degen presets, its priority fee and its MEV switch
@@ -46,8 +50,10 @@ const INITIAL_PROFILE: UserProfile = {
   handle: 'guest',
   bio: '',
   website: '',
-  avatar: '/assets/3d87e.png',
-  banner: '/assets/profile-banner.jpg',
+  /* No stock face or photo stands in for a member's own (the owner, 2026-12-09: it read as a sample
+     profile): an empty circle and a plain dark banner until the member's own are read. */
+  avatar: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3Crect width='1' height='1' fill='%231b1b1f'/%3E%3C/svg%3E",
+  banner: 'linear-gradient(135deg, #1a1626 0%, #0d0b16 100%)',
   joinedLabel: '',
   following: 0,
   followers: 0,
@@ -229,8 +235,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       name: me?.name ?? sess.status?.name ?? who?.name ?? 'Member',
       handle: me?.handle ?? sess.status?.handle ?? who?.handle ?? '',
       bio: me?.bio ?? '',
-      avatar: me?.pictureFile ? pic('member-pics', me.pictureFile) : (me?.pictureUrl ?? sess.status?.pictureUrl ?? who?.pictureUrl ?? INITIAL_PROFILE.avatar),
-      banner: me?.bannerFile ? pic('member-pics', me.bannerFile) : INITIAL_PROFILE.banner,
+      avatar: me?.pictureFile ? pic('author-pics', me.pictureFile) : (me?.pictureUrl ?? sess.status?.pictureUrl ?? who?.pictureUrl ?? INITIAL_PROFILE.avatar),
+      banner: me?.bannerFile ? pic('author-pics', me.bannerFile) : INITIAL_PROFILE.banner,
       followers: me?.followers ?? 0,
       following: me?.following ?? 0,
       handleChangedAt: undefined,
@@ -238,7 +244,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [signedIn, sess.me, sess.status, sess.identity, localProfile, pendingProfile])
   const wallet = useMemo<WalletState>(
-    () => ({ connected: signedIn && sess.address !== null, name: 'Insidor wallet', address: sess.address ?? '' }),
+    /* A member always has the embedded wallet, so a member without its address is one whose session
+       is still coming back (session/session.ts rule 4), not one who needs to connect. */
+    () => ({ connected: signedIn && sess.address !== null, restoring: signedIn && sess.address === null, name: 'Insidor wallet', address: sess.address ?? '' }),
     [signedIn, sess.address],
   )
   useEffect(() => watchWallet(signedIn ? sess.address : null), [signedIn, sess.address])
@@ -254,6 +262,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const notices = useNotices()
   const [prefs, setPrefsState] = useState<UserPreferences>(loadInitialPrefs)
   const [authPrompt, setAuthPrompt] = useState<AuthPromptKind>(null)
+
+  /* ★ A LIVE TRADE IS ON SCREEN AT ONCE, not at the next tick (live-trades.ts): the open chart's last
+     candle, trades and cap redraw within a quarter second of the fill reaching the tab. */
+  useEffect(() => {
+    let pending: number | null = null
+    const off = onLiveTrades(() => {
+      if (pending === null) pending = window.setTimeout(() => {
+        pending = null
+        setTick((t) => t + 1)
+      }, LIVE_REDRAW_MS)
+    })
+    return () => {
+      off()
+      if (pending !== null) window.clearTimeout(pending)
+    }
+  }, [])
 
   useEffect(() => {
     const id = window.setInterval(() => setTick((t) => t + 1), TICK_MS)
@@ -280,6 +304,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(() => {
     void session.signOut()
+    /* Signing out leaves the app for the landing page, as apps return to their welcome screen
+       (the owner, 2026-12-09), rather than leaving the sign-in card where the app was. */
+    window.history.pushState(null, '', '/')
+    window.dispatchEvent(new PopStateEvent('popstate'))
     toast.info('Signed out', { id: 'auth', duration: 2200 })
   }, [])
 

@@ -1,10 +1,17 @@
-/** The pipeline's alerts on recorded frames: only what is new to us, a narrative's first coin once, each matched coin to its watchers. */
+/**
+ * The pipeline's alerts on recorded frames: only what is new to us, a narrative's first coin once, each matched coin to its watchers.
+ *
+ * A For You post's "coin found" is still FOUND on the frame that first shows it (the events below); since policy.v304
+ * its row is WRITTEN when the coin has real buying (coin-row-hold.test.ts on recorded minutes, e2e coin-row-hold.test.ts
+ * on the real schema). What this file holds of that is the hand-over: the held row is the same row.
+ */
 
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
-import { coinEvents, fypCoinEvents, fypCoinPasses, newPromoted, newRising, risingRows, settledCoins, viewGain, type BoardStory, type RisingRow } from './pipeline.ts';
+import { coinEvents, coinRowOf, coinRowProposal, fypCoinEvents, fypCoinPasses, newPromoted, newRising, risingRows, settledCoins, tokenHref, viewGain, type BoardStory, type Proposed, type RisingRow } from './pipeline.ts';
 import type { Db } from './deliver.ts';
+import { alertText } from './text.ts';
 
 /* Recorded from /rising/fyp and /board/default frames, trimmed to the fields the alerts read. */
 const RISING = [
@@ -136,4 +143,21 @@ test('★ a coin found is listed only when the gate passes: a launchpad coin lau
   assert.equal(fypCoinPasses(e, at(HAD - 7 * 86_400_000)), false, '"$ANATOLY launched 7d before @mert\'s post"');
   assert.equal(fypCoinPasses(e, at(null)), false, '"$Warhound has the name of…": no launch time, no claim');
   assert.equal(fypCoinPasses(e, new Map()), false, 'a coin the read did not answer for');
+});
+
+test('★ a coin row held for its buying is the same row when it is written: the post, the coin\'s page, everyone not watching — only the cap is of that hour', () => {
+  const DOOM = 'ENJWvWhje5rgKTpuQQZQq1zQG8QKVmr7mWbZSH6npump';
+  const atFirstSight: Proposed = {
+    kind: 'fyp_coin',
+    subject: 'x:3',
+    facts: { symbol: 'DOOM', address: DOOM, author: '@rawsalerts', launchedAfterMs: 33 * 60_000, mcUsd: 1_569.9, image: null, logo: null },
+    href: tokenHref(DOOM),
+    audience: { notWatching: 'x:3' },
+  };
+  const row = coinRowOf(atFirstSight);
+  assert.deepEqual(coinRowProposal(row), atFirstSight, 'a coin already being bought goes out as it came');
+  /* Held 18.5 hours (coin-row-hold.ts), then written off the hold's copy with the cap of that minute. */
+  const later = coinRowProposal({ ...row, facts: { ...row.facts, mcUsd: 2_945 } });
+  assert.deepEqual([later.kind, later.subject, later.href, later.audience], [atFirstSight.kind, atFirstSight.subject, atFirstSight.href, atFirstSight.audience]);
+  assert.deepEqual(alertText('fyp_coin', later.facts), { title: 'Coin launched for this post', body: "$DOOM launched 33m after @rawsalerts' post. $2.9K MC. Tap to buy." }, 'the same words; never the $1.6K of its birth');
 });

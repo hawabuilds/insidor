@@ -217,11 +217,25 @@ select m.address,
  * are per coin and come back with the supply that makes them market caps (the coin's own, else the
  * launchpad's fixed one, in SQL so the guard can use it). A CASE skips the readings' subqueries when
  * they are not needed.
+ *
+ * ★ OUR MINUTES ARE READ FROM THE CHART'S INDEX, NOT THE TABLE (2026-12-09; this query was 9% of the
+ * database's time at 2.5 s a call). A coin's minute candles are written a minute at a time among every
+ * other coin's, so each one sits on its own table page: vetting a two-day-old call's hours fetched
+ * ~500 pages from disk, ~1.7 s, and a recent call is read again every REFRESH_MS. The chart's index
+ * (coin_id, bucket) INCLUDE (o, h, l, c) holds one coin's minutes side by side and has all the vetting
+ * needs but the dollars, which matter only for a minute whose high is over LONE_PRINT_OVER_BODY times
+ * its low: so the dollars are looked up for those few minutes alone, and the rest never touch the
+ * table (same answer: a minute counts at its high when its body is small OR its dollars are enough).
+ * The call's hour and minute are written into each candle filter as expressions of $2, not read from
+ * `s`, so they bound the index scan instead of filtering every minute since the chart began.
+ * Changing own_min to read another candle column (volume_usd, trades) puts the table read back.
  */
+const CALL_HOUR = `date_trunc('hour', to_timestamp($2::double precision / 1000))`;
+const CALL_MINUTE = `date_trunc('minute', to_timestamp($2::double precision / 1000))`;
 export const CALL_PRICES_SQL = `
 with s as (select to_timestamp($2::double precision / 1000) as at,
-                  date_trunc('hour', to_timestamp($2::double precision / 1000)) as hr,
-                  date_trunc('minute', to_timestamp($2::double precision / 1000)) as mn),
+                  ${CALL_HOUR} as hr,
+                  ${CALL_MINUTE} as mn),
 sup as (
   select coalesce(
     (select m.market_cap_usd / m.price_usd from public.coin_market_history m
@@ -238,21 +252,22 @@ hist as (
    where k.address = $1 and k.bucket >= s.hr
 ),
 g as (select $4::double precision * sup.supply as share from sup),
-own_min as (
+own_min as materialized (
   select date_trunc('hour', k.bucket) as hr,
-         max(case when k.h <= $6::double precision * k.l or k.volume_usd >= g.share * k.h then k.h
+         max(case when k.h <= $6::double precision * k.l then k.h
+                  when (select v.volume_usd from public.coin_candle v
+                         where v.address = $1 and v.minutes = 1 and v.bucket = k.bucket) >= g.share * k.h then k.h
                   else least(k.o, k.c) end) as h
-    from public.coin_candle k, s, g
-   where k.address = $1 and k.minutes = 1 and k.bucket >= s.hr
+    from public.coin_candle k, g
+   where k.address = $1 and k.minutes = 1 and k.bucket >= ${CALL_HOUR}
      and coalesce((select ok from ch), false)
    group by 1
 ),
 own as (
   select k.bucket, coalesce(m.h, k.h) as h, k.c, k.volume_usd, m.h is not null as vetted
     from public.coin_candle k
-    join s on true
     left join own_min m on m.hr = k.bucket
-   where k.address = $1 and k.minutes = 60 and k.bucket >= s.hr
+   where k.address = $1 and k.minutes = 60 and k.bucket >= ${CALL_HOUR}
      and coalesce((select ok from ch), false)
 ),
 pool_min as (
@@ -262,8 +277,8 @@ pool_min as (
 mins as (
   select * from pool_min
   union all
-  select k.bucket, k.h, k.c, k.volume_usd from public.coin_candle k, s
-   where k.address = $1 and k.minutes = 1 and k.bucket >= s.mn and k.bucket < s.hr + interval '1 hour'
+  select k.bucket, k.h, k.c, k.volume_usd from public.coin_candle k
+   where k.address = $1 and k.minutes = 1 and k.bucket >= ${CALL_MINUTE} and k.bucket < ${CALL_HOUR} + interval '1 hour'
      and coalesce((select ok from ch), false) and not exists (select 1 from pool_min)
 )
 select

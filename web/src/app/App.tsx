@@ -4,6 +4,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { DesktopShell } from '@/components/layout/DesktopShell'
 import { MobileShell } from '@/components/layout/MobileShell'
 import { Toaster } from '@/components/ui/Toaster'
+import { SellShareHost } from '@/features/flex/ShareSheet'
 import { AuthPage } from '@/features/landing/AuthPage'
 import { LandingPage } from '@/features/landing/LandingPage'
 import { PublicProfilePage } from '@/features/profile/PublicProfilePage'
@@ -99,6 +100,8 @@ export function App() {
       ) : (
         <MobileShell />
       )}
+      {/* The share card after a landed sell (features/flex). */}
+      <SellShareHost />
       <Toaster placement={isDesktop ? 'desktop' : 'mobile'} />
     </StoreProvider>
   )

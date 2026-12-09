@@ -97,11 +97,18 @@ select distinct on (n.item_id) n.item_id, n.payload, n.own, n.links_post, n.same
  * @lana_goat's "democrats wanna pause AI", a quote of @RepYassAnsari's post the coin is about — "show
  * the post it is quoting not the promotion post"): when we hold the quoted or reposted post, that is
  * the card; otherwise the linked post itself, as before.
+ * ★ WITH NO LINKED POST, THE MAKER'S ADDRESS POST (the owner, 2026-12-09: $TWO's launch linked only
+ * @imadvay's profile, and his "This Is The Coin Address Which i am claiming fees from" post, which we
+ * pushed, was missing from the page): the post the maker push sent for this coin (public.maker_coin_post,
+ * 0218). Second to the launch's own link, never over it.
  */
 export const LINKED_POST_SQL = `
 with l as (
-  select substring(coalesce(social_link, '') || ' ' || coalesce(website, '') from '/status(?:es)?/([0-9]{15,20})') as sid
-    from public.coin_link where asset_key = $1
+  select sid, 0 as pref from (
+    select substring(coalesce(social_link, '') || ' ' || coalesce(website, '') from '/status(?:es)?/([0-9]{15,20})') as sid
+      from public.coin_link where asset_key = $1) c
+  union all
+  select substring(m.item_id from 3), 1 from public.maker_coin_post m where m.asset_key = $1 and m.item_id like 'x:%'
 )
 select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at,
        /* The newer of the stored post's count and the readings loop's (0208), never an older one. */
@@ -117,6 +124,7 @@ select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at,
   left join public.author a on a.author_key = i.author_key
   left join public.post_views pv on pv.item_id = i.item_id
  where l.sid is not null and ${notAdult('i.item_id')} and ${notAdult('q.item_id')}
+ order by l.pref
  limit 1`;
 
 /** A linked post's words on its card: the post's own, without trailing short links, at most this long. */

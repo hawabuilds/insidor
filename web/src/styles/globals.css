@@ -179,8 +179,22 @@
     /* No pinch or double-tap zoom: the phone site behaves like an app (index.html says why). Scrolling is untouched. */
     touch-action: pan-x pan-y;
     -webkit-text-size-adjust: 100%;
+    /* The page never moves sideways on a phone, as an app's doesn't (the owner, 2026-12-09): nothing
+       may scroll or rubber-band the whole page left and right. Rows meant to swipe (narrative posts,
+       tabs) scroll inside their own box. */
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+  }
+  /* A vertical scroller's sideways axis is clipped, not scrollable: `overflow-y: auto` alone makes the
+     browser treat x as auto too, and a child a pixel too wide (a -mx row) then lets the whole column
+     slide sideways under a thumb. Boxes that are meant to scroll sideways say overflow-x-auto. */
+  .overflow-y-auto:not(.overflow-x-auto) {
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
   }
   body {
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
     background: var(--color-canvas);
     color: var(--color-fg);
     font-family: var(--font-sans);
@@ -666,4 +680,46 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+/*
+ * ★ THE APP REACHES THE BOTTOM OF THE GLASS ON AN IPHONE HOME-SCREEN APP (the owner, 2026-12-09: "the
+ * bottom navigation is still too high"). The old phone app's fix, carried over (mobile tokens.css,
+ * 2026-11-12): opened from the home screen, iOS can give the page a box short of the screen by the
+ * status bar's height (WebKit bug 301994), so a fixed tab bar sat that far up over a band of bare
+ * background. The page is stretched to the smaller of the whole screen and itself plus the status
+ * bar; on a phone without the bug both are the page already and nothing moves.
+ * `app-shell` is set while the app's own screens are up (MobileShell, the sign-in door): the page then
+ * never scrolls, only its column does, and the body is the box the fixed bars are placed in. The
+ * landing page scrolls as a normal page, so it never gets this.
+ */
+@media (display-mode: standalone) {
+  html {
+    height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
+  }
+  html.app-shell body {
+    transform: translateZ(0);
+  }
+}
+html.app-shell,
+html.app-shell body {
+  height: 100%;
+  overflow: hidden;
+}
+@media (display-mode: standalone) {
+  /* Repeated here on purpose: `html.app-shell` above outranks the plain `html` stretch, so without
+     this the app's own screens fell back to the short page box and the tab bar sat a status bar's
+     height up (the owner, 2026-12-09, after the first fix). It must come after the rule above. */
+  html.app-shell {
+    height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
+  }
+}
+.auth-frame {
+  min-height: 100svh;
+}
+@media (display-mode: standalone) {
+  .auth-frame {
+    /* No browser toolbar in a home-screen app, so the large viewport is the whole screen. */
+    min-height: 100lvh;
+  }
 }

@@ -7,6 +7,59 @@ import { cleanCode } from '@/session/social'
 import { SIGN_IN_CONFIGURED } from '@/session/wallet'
 import '@/styles/globals.css'
 
+/*
+ * ARRIVING FROM THE OLD APP (insidor.app before 2026-12-09). Its links are hash routes ("/#/post/x:1",
+ * "/#/token/solana:<mint>", "/#/story/<id>", "/#/alerts"), in notifications already delivered and in
+ * shared links; they become this app's paths, as public/sw.js maps them. And a home-screen app
+ * installed from the old app opens at "/", which is now the landing page: an installed app opens the
+ * app instead. Both happen before the first render, so nothing flashes.
+ */
+{
+  const { pathname, hash } = window.location
+  if (hash.startsWith('#/')) {
+    const parts = hash.slice(2).split('?')[0].split('/').filter(Boolean)
+    let id = ''
+    try {
+      id = parts[1] === undefined ? '' : decodeURIComponent(parts[1])
+    } catch {
+      id = ''
+    }
+    const ok = /^[A-Za-z0-9:_.-]+$/.test(id)
+    const to =
+      ok && parts[0] === 'post' ? `/post/${id}` : ok && parts[0] === 'token' ? `/coin/${id.replace(/^solana:/, '')}` : ok && parts[0] === 'story' ? `/narratives/${id}` : '/activity'
+    window.history.replaceState(null, '', to)
+  } else if (pathname === '/') {
+    const installed = window.matchMedia?.('(display-mode: standalone)').matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone)
+    if (installed) window.history.replaceState(null, '', '/app')
+  }
+}
+import { ensureCoin, ensureNarrative, ensurePost } from '@/data/live'
+
+/*
+ * PUSH NOTIFICATIONS' SERVICE WORKER (public/sw.js), registered in production builds only: in dev it
+ * would sit between Vite and the page. Registering asks nothing; subscribing is src/session/push.ts.
+ * A tapped notification with the app already open arrives as { type: 'insidor-open', path }: the
+ * post, coin or narrative is read first (the router only knows what is loaded), then the address
+ * moves and the router follows, exactly as Back and Forward do.
+ */
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((e: unknown) => console.warn('service worker registration failed', e))
+  })
+  navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
+    const d = event.data as { type?: unknown; path?: unknown } | null
+    if (d?.type !== 'insidor-open' || typeof d.path !== 'string' || !d.path.startsWith('/')) return
+    const path = d.path
+    const [kind, raw] = path.split('/').filter(Boolean)
+    const id = raw === undefined ? '' : decodeURIComponent(raw)
+    const loaded = kind === 'post' ? ensurePost(id) : kind === 'coin' ? ensureCoin(id) : kind === 'narratives' ? ensureNarrative(id) : Promise.resolve()
+    void loaded.catch(() => undefined).then(() => {
+      window.history.pushState(null, '', path)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+  })
+}
+
 /* iPhone Safari pinches to zoom whatever the viewport says; its own gesture events are the only
    way to stop it. Behaving like an app is the owner's call (2026-12-08); see index.html. */
 for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
@@ -81,4 +134,5 @@ const mount = () =>
       <LaterWallet />
     </React.StrictMode>,
   )
-Promise.race([hydrate(window.location.pathname), new Promise((r) => setTimeout(r, 6000))]).then(mount, mount)
+/* At most 3 s before the first screen: a slow read service fills the lists in as they arrive rather than holding a blank page (the owner, 2026-12-09: slow loads). */
+Promise.race([hydrate(window.location.pathname), new Promise((r) => setTimeout(r, 3000))]).then(mount, mount)

@@ -13,8 +13,9 @@ import {
   Wallet,
 } from 'lucide-react'
 import { CoinImage, NarrativeThumb } from '@/components/shared/Avatar'
-import { AssetIcon, Logo, PlatformIcon } from '@/components/ui/Icon'
+import { AssetIcon, PlatformIcon } from '@/components/ui/Icon'
 import { LiveDot } from '@/components/ui/Primitives'
+import { BlurImage } from '@/components/ui/BlurImage'
 import { Squircle } from '@/components/ui/Squircle'
 import { SolGlyph } from '@/features/trading/TradePanel'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -166,12 +167,48 @@ function StaticViewsCurve({
   )
 }
 
+/*
+ * THE EXAMPLE POST IS A REAL CATCH, WITH ITS REAL NUMBERS (2026-12-09). Before this the two cards
+ * showed an account that does not exist posting a game trailer's caption under "32M Views", with a
+ * $GTA6 beside it: a made-up result on the page that asks a stranger to trust what we show.
+ *
+ * Now it is @miensha00's boxing cat (x.com/miensha00/status/2119869530327732250), as our own
+ * records have it:
+ *   posted 9 Nov 19:07 UTC · on For You 10 Nov 00:51, 5h old, its first reading 423,377 views
+ *   no coin of that name had launched since the post
+ *   $BOXCAT launched 10 Nov 16:50, the post then 21h old, its last reading before that 27,518,231
+ *   the Board has the call at 43x ($7.9K to $338K)
+ * So the Spot card is the post as it stood when we found it, and the Match card the same post when
+ * its coin came; each says its own age and views. The text is the feed's English reading of a
+ * Spanish post and says so, as the feed does.
+ *
+ * What breaks if changed carelessly: swapping in a nicer number, or another post's picture under
+ * these figures, turns it back into a fiction. Change the post and every figure here changes with
+ * it, from the same records. The clip is the post's own loop (131 KB); it stays still for a reader
+ * who asked for less motion.
+ */
+const SHOWCASE_POST = {
+  name: 'mei',
+  handle: '@miensha00',
+  picture: '/assets/landing/boxcat-avatar.jpg',
+  text: "GUYS I LEARNED HOW TO MAKE STICKERS WITH GIFS THANKS TO A TIKTOK TUTORIAL I'M GOING TO BE UNBEARABLE",
+  translatedFrom: 'Spanish',
+  clip: '/assets/landing/boxcat-post.mp4',
+  still: '/assets/landing/boxcat-post.jpg',
+  spot: { age: '5h', views: '423K' },
+  match: { age: '21h', views: '27.5M' },
+  coin: { ticker: 'BOXCAT', logo: '/assets/landing/boxcat-coin.jpg' },
+} as const
+
 /**
  * One post as the feed draws it. `matched`: the post with its matched coin and a Buy button (the
  * Match step); otherwise the post before a coin exists (the Spot step). Auto-buy is held back
  * (lib/features.ts), so neither shows its button.
  */
 export function SpotPostShowcase({ matched = false }: { matched?: boolean }) {
+  const post = SHOWCASE_POST
+  const then = matched ? post.match : post.spot
+  const still = useMediaQuery('(prefers-reduced-motion: reduce)')
   return (
     <Squircle
       cornerRadius={16}
@@ -181,7 +218,7 @@ export function SpotPostShowcase({ matched = false }: { matched?: boolean }) {
       className="flex items-start gap-3 bg-black/60 p-3 lg:gap-[16px] lg:p-[16px]"
     >
       <img
-        src="/assets/landing/nora-avatar.png"
+        src={post.picture}
         alt=""
         decoding="async"
         className="size-[22px] shrink-0 rounded-full object-cover lg:size-[32px]"
@@ -191,35 +228,42 @@ export function SpotPostShowcase({ matched = false }: { matched?: boolean }) {
           <div className="flex flex-col gap-1.5 lg:gap-[8px]">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5 text-[9px] leading-[1.2] lg:gap-[8px] lg:text-[12px]">
-                <span className="truncate text-[#f1f1f1]">Nora Draws</span>
-                <span className="truncate text-[#474747]">@noradraws</span>
+                <span className="truncate text-[#f1f1f1]">{post.name}</span>
+                <span className="truncate text-[#474747]">{post.handle}</span>
                 <span className="text-[#474747]">·</span>
-                <span className="shrink-0 text-[#474747]">38m</span>
+                <span className="shrink-0 text-[#474747]">{then.age}</span>
               </div>
               <PlatformIcon platform="x" size={9} className="shrink-0 text-[#474747] lg:size-[10px]" />
             </div>
 
             <p className="text-[9px] leading-[1.25] text-[#f1f1f1] lg:max-w-[347px] lg:text-[12px] lg:leading-[1.2]">
-              Watch the Grand Theft Auto VI Launch Trailer, featuring the debut of “Flower in a Hurricane”
-              from original score composers Justice feat. Tame Impala, SZA, and King Gizzard &amp; The
-              Lizard Wizard. Grand Theft Auto VI…
+              {post.text}
             </p>
+            <span className="text-[8px] leading-[1.2] text-[#474747] lg:text-[10px]">Translated from {post.translatedFrom}</span>
           </div>
 
-          <div className="h-[112px] w-[200px] max-w-full overflow-hidden rounded-[6px] bg-[#111] lg:h-[168.75px] lg:w-[300px] lg:rounded-[8px]">
-            <img
-              src="/assets/landing/nora-post.png"
-              alt=""
-              loading="lazy"
-              decoding="async"
-              className="size-full object-cover object-top"
-            />
+          <div className="aspect-[480/476] w-[150px] max-w-full overflow-hidden rounded-[6px] bg-[#111] lg:w-[232px] lg:rounded-[8px]">
+            {still ? (
+              <img src={post.still} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
+            ) : (
+              <video
+                src={post.clip}
+                poster={post.still}
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                aria-hidden
+                className="size-full object-cover"
+              />
+            )}
           </div>
 
           <div className="flex items-center justify-between opacity-50">
             <span className="inline-flex items-center gap-1 text-[9px] leading-[1.2] text-[#f1f1f1] lg:gap-[4px] lg:text-[12px]">
               <AssetIcon name="analytics" size={12} />
-              <span>32M Views</span>
+              <span>{then.views} Views</span>
             </span>
             <div className="flex items-center gap-3 text-[#f1f1f1] lg:gap-[16px]">
               <Star className="size-3 lg:size-[14px]" strokeWidth={1.5} />
@@ -231,9 +275,9 @@ export function SpotPostShowcase({ matched = false }: { matched?: boolean }) {
         {matched ? (
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5 lg:gap-[8px]">
-              <img src="/media/coins/c_66844f807f72.jpg" alt="" decoding="async" className="size-[22px] shrink-0 rounded-[4px] object-cover lg:size-[32px] lg:rounded-[6px]" />
+              <img src={post.coin.logo} alt="" decoding="async" className="size-[22px] shrink-0 rounded-[4px] object-cover lg:size-[32px] lg:rounded-[6px]" />
               <div className="flex min-w-0 flex-col gap-0.5 text-[9px] leading-[1.2] lg:gap-[4px] lg:text-[12px]">
-                <span className="truncate text-[#f1f1f1]">$GTA6 · Matched</span>
+                <span className="truncate text-[#f1f1f1]">${post.coin.ticker} · Matched</span>
                 <span className="truncate text-[#777]">The most optimal coin for this post</span>
               </div>
             </div>
@@ -247,7 +291,7 @@ export function SpotPostShowcase({ matched = false }: { matched?: boolean }) {
               <span className="size-[22px] shrink-0 rounded-[4px] border border-dashed border-[#f1f1f1] lg:size-[32px] lg:rounded-[6px]" />
               <div className="flex min-w-0 flex-col gap-0.5 text-[9px] leading-[1.2] text-[#f1f1f1] lg:gap-[4px] lg:text-[12px]">
                 <span className="truncate">No coin yet</span>
-                <span className="truncate">No similar coins launched</span>
+                <span className="truncate">None launched since this post</span>
               </div>
             </div>
           </div>
@@ -450,20 +494,46 @@ export function HoldingsShowcase() {
   )
 }
 
+/*
+ * One post picture in the narrative example: the source's picture, then our stored copy (BlurImage),
+ * and if neither loads the tile is dropped, never left as a broken image (the owner, 2026-12-09).
+ */
+function ShowcasePicture({ src }: { src: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  return (
+    <span ref={ref} className="contents">
+      <BlurImage
+        src={src}
+        className="absolute inset-0 size-full object-cover"
+        onError={() => {
+          /* The whole tile goes, so the row closes up with no empty frame. */
+          const tile = ref.current?.parentElement
+          if (tile) tile.style.display = 'none'
+        }}
+      />
+    </span>
+  )
+}
+
 export function NarrativesShowcase() {
   const isDesktop = useMediaQuery('(min-width: 1024px)')
   const rootRef = useRef<HTMLDivElement>(null)
   const visible = useInViewOnce(rootRef, isDesktop)
 
-  /* The showcase is the product's own narratives screen, so it shows what is trending right now
-     (read before first render), never a staged example. */
+  /* The showcase is the product's own narratives screen, on its Most viewed list (the owner,
+     2026-12-09: "a better list"), read before first render, never a staged example. The list is the
+     read service's own order; with it not read yet, every narrative held, by views. */
   const allStats = useMemo(() => narrativeService.getAll().map((n) => narrativeService.getStats(n.id, 0)), [])
-  const byTrend = useMemo(
-    () => [...allStats].sort((a, b) => narrativeService.trendingPlace(a.narrative.id) - narrativeService.trendingPlace(b.narrative.id)),
-    [allStats],
-  )
+  const byTrend = useMemo(() => {
+    const order = narrativeService.getList('mostViewed')
+    if (order.length > 0) return order.map((id) => narrativeService.getStats(id, 0))
+    return [...allStats].sort((a, b) => (b.views ?? -1) - (a.views ?? -1))
+  }, [allStats])
   /* The one opened on the right: the top trending narrative that has pictures to show, with a coin if any has one. */
-  const featuredId = (byTrend.find((r) => r.gallery.length > 1 && r.topCoin) ?? byTrend.find((r) => r.gallery.length > 1) ?? byTrend[0])?.narrative.id ?? ''
+  /* The one opened on the right is one of the rows shown, so its highlight is visible: the first with pictures. */
+  const top = byTrend.slice(0, 4)
+  const withPictures = top.filter((r) => r.gallery.length >= 3).sort((a, b) => b.postCount - a.postCount)
+  const featuredId = (withPictures.find((r) => r.topCoin) ?? withPictures[0] ?? top.find((r) => r.gallery.length > 1) ?? byTrend[0])?.narrative.id ?? ''
 
   const listRows = useMemo(
     () =>
@@ -500,7 +570,8 @@ export function NarrativesShowcase() {
         >
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#1b1b1b] px-6 py-3.5">
           <div className="flex items-center gap-10">
-            <Logo height={20} />
+            {/* The app's own top left: the gradient wordmark, as the live app now shows it. */}
+            <span className="wordmark text-[22px] leading-none font-medium tracking-[-0.03em] select-none">insidor</span>
             <div className="flex items-center gap-2 text-[13px]">
               <span className="rounded-pill px-3 py-1.5 font-normal text-[#f1f1f1]/80">Posts</span>
               <span className="rounded-pill px-3 py-1.5 font-medium text-[#f1f1f1]">Narratives</span>
@@ -539,9 +610,9 @@ export function NarrativesShowcase() {
                   <LiveDot />
                 </div>
                 <div className="inline-flex items-center gap-1 text-[11px] leading-4">
-                  <span className="rounded-pill bg-[#1b1b1b] px-2.5 py-1 text-[#f1f1f1]">Trending</span>
-                  <span className="rounded-pill px-2.5 py-1 text-[#777]">Views</span>
-                  <span className="rounded-pill px-2.5 py-1 text-[#777]">Newest</span>
+                  <span className="rounded-pill px-2.5 py-1 text-[#777]">New</span>
+                  <span className="rounded-pill px-2.5 py-1 text-[#777]">Trending</span>
+                  <span className="rounded-pill bg-[#1b1b1b] px-2.5 py-1 text-[#f1f1f1]">Most viewed</span>
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -665,13 +736,7 @@ export function NarrativesShowcase() {
                         : undefined
                     }
                   >
-                    <img
-                      src={item.media.src}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      className="size-full object-cover"
-                    />
+                    <ShowcasePicture src={item.media.src} />
                     {item.media.kind === 'video' && (
                       <span className="absolute bottom-2.5 left-2.5 inline-flex size-7 items-center justify-center rounded-full bg-black/75 text-[#f1f1f1] ring-1 ring-white/15">
                         <Play className="size-3 fill-current" />
@@ -820,7 +885,7 @@ export function NarrativesShowcase() {
         className="flex h-[585px] w-full flex-col overflow-hidden bg-black [contain:layout_paint]"
       >
       <div className="flex shrink-0 items-center justify-between border-b border-[#1b1b1b] px-3 py-2.5">
-        <Logo height={15} />
+        <span className="wordmark text-[17px] leading-none font-medium tracking-[-0.03em] select-none">insidor</span>
         <div className="flex items-center gap-3 text-[#777]">
           <Wallet className="size-3.5" strokeWidth={1.6} />
           <span className="relative inline-flex">
@@ -879,13 +944,7 @@ export function NarrativesShowcase() {
                   : undefined
               }
             >
-              <img
-                src={item.media.src}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                className="size-full object-cover"
-              />
+              <ShowcasePicture src={item.media.src} />
               {item.media.kind === 'video' && (
                 <span className="absolute bottom-1.5 left-1.5 inline-flex size-5 items-center justify-center rounded-full bg-black/75 text-[#f1f1f1]">
                   <Play className="size-2 fill-current" />

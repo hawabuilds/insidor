@@ -175,3 +175,46 @@ test('a coin over the cap ceiling is not on the tape (the owner, 2026-10-26: $50
   const ok = row('ok', ceiling, 10);
   assert.deepEqual(runningCoins([big, ok], NOW).coins.map((c) => c.address), ['ok']);
 });
+
+test('★ requests that arrive while the strip is being read wait for that read, not a second one (2026-12-09)', async () => {
+  let reads = 0;
+  let notes = 0;
+  let release: (rows: readonly Row[]) => void = () => undefined;
+  const db = {
+    query(sql: string): Promise<readonly Row[]> {
+      if (sql === NOTE_TAPE_SHOWN_SQL) {
+        notes += 1;
+        return Promise.resolve([]);
+      }
+      reads += 1;
+      return new Promise((resolve) => (release = resolve));
+    },
+  };
+  const read = createRunningCoins(() => NOW);
+  const waiting = [read(db), read(db), read(db)];
+  assert.equal(reads, 1, 'three requests at once are one read');
+  release([row('a', 29_000, 10)]);
+  const lists = await Promise.all(waiting);
+  for (const l of lists) assert.deepEqual(l.coins.map((c) => c.address), ['a']);
+  assert.equal(notes, 1, 'one list, noted once');
+  await read(db);
+  assert.equal(reads, 1, 'the kept list answers after the read lands');
+});
+
+test('★ a failed read fails its waiters and keeps nothing: the next request reads again', async () => {
+  let reads = 0;
+  const db = {
+    async query(sql: string): Promise<readonly Row[]> {
+      if (sql === NOTE_TAPE_SHOWN_SQL) return [];
+      reads += 1;
+      if (reads === 1) throw new Error('canceling statement due to statement timeout');
+      return [row('a', 29_000, 10)];
+    },
+  };
+  const read = createRunningCoins(() => NOW);
+  const failed = await Promise.allSettled([read(db), read(db)]);
+  assert.deepEqual(failed.map((f) => f.status), ['rejected', 'rejected']);
+  assert.equal(reads, 1);
+  assert.deepEqual((await read(db)).coins.map((c) => c.address), ['a']);
+  assert.equal(reads, 2);
+});

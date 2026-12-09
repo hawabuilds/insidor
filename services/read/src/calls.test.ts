@@ -109,7 +109,7 @@ test('the spike guard is in the price query: an hour or a minute counts at its h
 const jesus = (over: Row = {}): Row => ({ supply: 1e9, charted: true, minute_bars: 43, minute_start: 0.00015984, minute_peak: 0.000356, minute_traded: 1_000_000, own_after_peak: 0.0014874, own_bare_peak: null, own_after_traded: 9_000_000, ...over });
 
 test("★ our hour's high is only as high as its minutes back: a lone misread trade is not a peak ($Jesus)", () => {
-  assert.match(CALL_PRICES_SQL, /when k\.h <= \$6::double precision \* k\.l or k\.volume_usd >= g\.share \* k\.h then k\.h\s+else least\(k\.o, k\.c\) end/);
+  assert.match(CALL_PRICES_SQL, /when k\.h <= \$6::double precision \* k\.l then k\.h\s+when \(select v\.volume_usd from public\.coin_candle v\s+where v\.address = \$1 and v\.minutes = 1 and v\.bucket = k\.bucket\) >= g\.share \* k\.h then k\.h\s+else least\(k\.o, k\.c\) end/);
   assert.match(CALL_PRICES_SQL, /coalesce\(m\.h, k\.h\) as h/, 'an hour without its minutes keeps its own high');
   const r = measure(call({ notifiedCapUsd: 103_943 }), jesus());
   assert.deepEqual(r.startUsd, { v: 159_840 });
@@ -170,6 +170,13 @@ test("★ the call's own hour counts only from the call on: its high can come be
   const withMinutes = measure(call({ notifiedCapUsd: 1_887 }), { ...kim, minute_bars: 13, minute_start: 0.00000333, minute_peak: 0.00000332, minute_traded: 90 });
   assert.deepEqual(withMinutes.startUsd, { v: 3_330 }, "the start is the chart's price in the call's minute, not the alert's figure");
   assert.deepEqual(withMinutes.multiple, { v: 1 });
+});
+
+test('★ the minute vetting reads only what the chart index holds: the dollars are looked up for a wide minute alone', () => {
+  const ownMin = /own_min as materialized \(([\s\S]*?)\n\),/.exec(CALL_PRICES_SQL)?.[1] ?? '';
+  assert.notEqual(ownMin, '', 'own_min is computed once, not once per hour of the join');
+  assert.doesNotMatch(ownMin.replace(/\(select v\.volume_usd[\s\S]*?\)/, ''), /volume_usd|trades|k\.buys|k\.sells/, 'any other candle column sends the scan back to the table');
+  assert.match(ownMin, /k\.bucket >= date_trunc\('hour', to_timestamp\(\$2::double precision \/ 1000\)\)/, 'the call hour bounds the index scan');
 });
 
 test("the start is the call's own minute or the next, never a later one ($FTR: its pool's minutes begin eight minutes after the call)", () => {

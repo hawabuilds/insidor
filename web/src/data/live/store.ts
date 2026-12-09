@@ -13,7 +13,13 @@
  *  - a number the service did not give stays null and prints as a dash. It is never 0 and
  *    never guessed;
  *  - objects are updated in place, so a screen holding a post keeps seeing it move;
- *  - a failed read leaves the last good answer standing and is recorded in `live.failed`.
+ *  - a failed read leaves the last good answer standing and is recorded in `live.failed`;
+ *  - ★ A MARKET CAP IS SHOWN ONLY WHILE IT IS CURRENT (the owner, 2026-12-09: "market cap should be
+ *    displayed accurately inside alerts and everywhere on the app"). Each coin's cap carries when it
+ *    arrived (`capAt`); one older than `CAP_STALE_MS` turns back into a dash (`expireCaps`), and the
+ *    server's own dash (a projection past its freshness bar) clears it rather than being ignored. A
+ *    live quote (the coin page, a post's or a narrative's sheet, /coins/caps) is not overwritten by a
+ *    projected one for `LIVE_CAP_MS` after it lands, so a page never flips back to an older number.
  *
  * What breaks if changed carelessly: replace an object instead of updating it and open
  * pages freeze on stale numbers; default a missing number to 0 and the screens start
@@ -22,6 +28,7 @@
 import { hash } from '@/lib/random'
 import type { Account, Call, Holder, MarketTrade, Narrative, Post, PostSource, Token, TradeThesis, ViewsPoint } from '@/types/domain'
 import { pic, read, ReadError } from './read'
+import { liveTradesOf, liveVersion, onLiveTrades, type LiveTick } from './live-trades'
 
 type W = any
 
@@ -88,6 +95,19 @@ export const live = {
   trending: [] as string[],
   /** Most viewed today, in the service's order. */
   mostViewed: [] as string[],
+  /** Views each Most viewed post gained today, by post id: what the list is ordered by (services/read post-sorts.ts). */
+  gainedToday: new Map<string, number>(),
+  /** The website's desktop columns that are not For You's own order (`loadDesktopColumns`). Empty on a phone. */
+  desktop: {
+    /** True while the desktop columns are on screen; only then are they read. */
+    on: false,
+    /** No coin: For You posts with no coin, newest to JOIN For You first. */
+    arrivals: [] as string[],
+    /** Just matched: newest MATCH first, each with the matched coin and its moment (ms). */
+    matches: [] as { id: string; tokenId: string; at: number }[],
+    /** The tick each post first came onto either list after the first read, for the "N new" button. */
+    arrived: new Map<string, number>(),
+  },
   /** Every post that has been on a feed list this session (narrative members are not feed posts). */
   feed: new Set<string>(),
   /** Posts asked for under the newest list as the person scrolled (`loadMore`); they stay listed however old they are. */
@@ -108,6 +128,118 @@ const num = (x: W): number | null =>
   typeof x === 'number' && Number.isFinite(x) ? x : x && typeof x.v === 'number' && Number.isFinite(x.v) ? x.v : null
 const when = (x: W): number | null => (typeof x === 'number' ? x : x && typeof x.at === 'number' ? x.at : null)
 const minutesSince = (ms: number) => Math.max(0, (Date.now() - ms) / 60_000)
+
+/* ★ The market freshness bar the read service dashes its own projected coins at (policy
+   `market.readingFreshnessMs`, 8 min): a cap this long in the tab is no longer shown as current. */
+export const CAP_STALE_MS = 8 * 60_000
+/* How long a live quote holds against a projected cap: the read service keeps a quote a minute. */
+const LIVE_CAP_MS = 60_000
+/* When each coin's cap was read (a live quote's own time) or arrived (a projection's). */
+const capAt = new Map<string, number>()
+/* Until when each coin's cap is a live quote that a projected cap may not replace. */
+const liveCapUntil = new Map<string, number>()
+/** The server's dash for a number it will not stand behind (`{ v: null, why }`), as opposed to a field it did not send. */
+const dashed = (x: W): boolean => x !== null && typeof x === 'object' && 'v' in x && x.v === null
+
+/* ★ A CAP MADE FROM A TRADE HOLDS AGAINST A QUOTE READ SOON AFTER (the phone's coin-cap.ts rule): the
+   quotes (/coins/caps, the coin page's about, a sheet) run up to a minute behind the chain, so for
+   this long after the chart's own trade set the cap, a quote may not drag it back to an older one. */
+const TRADE_CAP_HOLDS_MS = 20_000
+const tradeCapAt = new Map<string, number>()
+const tradedRecently = (id: string, now = Date.now()) => now - (tradeCapAt.get(id) ?? 0) < TRADE_CAP_HOLDS_MS
+
+/** Every launchpad coin has exactly this many tokens, on its curve and after it (mobile coin-cap.ts). */
+const LAUNCHPAD_SUPPLY = 1_000_000_000
+/** Whether "price × a billion" is this coin's cap: the launchpad's mints carry its suffix. */
+const launchpadCoin = (address: string) => /pump$/.test(address)
+
+/* ★ THE COIN'S REAL SUPPLY, ONCE A LIVE TRADE HAS SHOWN IT. The live line's cap is chainwatch's, from the
+   supply on chain: $TWO's trades read $142.8K at a price that "times a billion" makes $148.9K, because
+   tokens were burned. Without this the cap would jump 4% between each live trade and each read. */
+const supplySeen = new Map<string, number>()
+
+/** Tokens in circulation: what a live trade's cap over its price showed, else a launchpad coin's billion; null unknown. */
+const knownSupply = (address: string): number | null => supplySeen.get(address) ?? (launchpadCoin(address) ? LAUNCHPAD_SUPPLY : null)
+
+/** The coin's cap at a trade's dollar price: the trade's own cap when it carried one, else price times the known supply. */
+function capAtTrade(address: string, priceUsd: number, capUsd: number | null = null): number | null {
+  if (capUsd !== null && capUsd > 0 && Number.isFinite(capUsd)) {
+    if (priceUsd > 0) supplySeen.set(address, capUsd / priceUsd)
+    return capUsd
+  }
+  const supply = knownSupply(address)
+  return supply === null ? null : priceUsd * supply
+}
+
+/** The cap and price a trade at `atMs` says, when it is the newest this tab has (the chart page's market read, the live line). */
+function setTradeCap(t: Token, priceUsd: number, capUsd: number | null, atMs: number) {
+  if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return
+  if ((tradePriceAt.get(t.id) ?? 0) > atMs) return
+  tradePriceAt.set(t.id, atMs)
+  t.price = priceUsd
+  const cap = capAtTrade(t.id, priceUsd, capUsd)
+  if (cap === null) return
+  setLiveCap(t, cap, atMs, true)
+}
+/* The chain time of the trade each coin's price was last set from. */
+const tradePriceAt = new Map<string, number>()
+
+/** A coin's cap as a live quote read at `atMs` (coin-caps, the coin page, a sheet), or made from a trade (`traded`). */
+function setLiveCap(t: Token, usd: number | null, atMs: number, traded = false) {
+  const now = Date.now()
+  if (traded) tradeCapAt.set(t.id, now)
+  else if (tradedRecently(t.id, now)) return
+  if (usd === null) {
+    t.mcap = null
+    capAt.delete(t.id)
+    return
+  }
+  t.mcap = usd
+  capAt.set(t.id, Math.min(atMs, now))
+  liveCapUntil.set(t.id, now + LIVE_CAP_MS)
+}
+
+/** Every cap older than `CAP_STALE_MS` back to a dash. Run each refresh round. */
+export function expireCaps(now: number = Date.now()) {
+  for (const t of TOKENS) {
+    if (t.mcap === null) continue
+    const at = capAt.get(t.id)
+    if (at === undefined || now - at > CAP_STALE_MS) {
+      t.mcap = null
+      capAt.delete(t.id)
+    }
+  }
+}
+
+/* ★ COINS A SCREEN SHOWS THAT NO LIVE LIST KEEPS FRESH: the watchlist's, the wallet's, the alert rows'.
+   Each screen says which (`wantCaps`); every refresh round asks /coins/caps for those whose cap is
+   older than a live quote's keep, sixty at a time. */
+const wanted = new Map<string, readonly string[]>()
+export function wantCaps(screen: string, addresses: readonly string[]) {
+  if (addresses.length === 0) wanted.delete(screen)
+  else wanted.set(screen, addresses)
+}
+const CAPS_PER_ASK = 60
+async function loadWantedCaps() {
+  const now = Date.now()
+  const due = [...new Set([...wanted.values()].flat())].filter((a) => {
+    const at = capAt.get(a)
+    return (liveCapUntil.get(a) ?? 0) <= now && (at === undefined || now - at >= LIVE_CAP_MS)
+  })
+  for (let i = 0; i < due.length; i += CAPS_PER_ASK) {
+    const ids = due.slice(i, i + CAPS_PER_ASK)
+    const w = await read(`/coins/caps?ids=${ids.map(encodeURIComponent).join(',')}`)
+    const caps = w && typeof w.caps === 'object' && w.caps !== null ? w.caps : {}
+    for (const id of ids) {
+      const t = tokenById.get(id) ?? upsertCoin({ address: id })
+      if (!t) continue
+      const c = caps[id]
+      /* Not priced by the source: a dash, never the old number and never 0. */
+      if (c && typeof c.usd === 'number' && Number.isFinite(c.usd) && typeof c.atMs === 'number') setLiveCap(t, c.usd, c.atMs)
+      else setLiveCap(t, null, now)
+    }
+  }
+}
 const platformOf = (label: W): PostSource => (String(label).toLowerCase() === 'tiktok' ? 'tiktok' : 'x')
 
 function upsertAccount(label: string, source: PostSource, file: W, url: W, name?: W, followers?: W): Account {
@@ -133,7 +265,7 @@ function upsertAccount(label: string, source: PostSource, file: W, url: W, name?
 }
 
 /** Any of the service's coin shapes (on a post, on a narrative, running, searched, called) into one coin. */
-export function upsertCoin(w: W): Token | undefined {
+export function upsertCoin(w: W, opts: { readonly live?: boolean } = {}): Token | undefined {
   if (!w) return undefined
   const address: string | undefined = w.address ?? (typeof w.coinId === 'string' ? w.coinId.split(':')[1] : undefined)
   if (!address) return undefined
@@ -172,8 +304,20 @@ export function upsertCoin(w: W): Token | undefined {
   const put = <K extends 'mcap' | 'price' | 'change24h' | 'liquidity' | 'vol24h' | 'vol1h' | 'trades1h' | 'holders'>(k: K, v: number | null) => {
     if (v !== null) t![k] = v
   }
-  put('mcap', num(w.marketCapUsd))
-  put('price', num(w.priceUsd))
+  /* The cap: a live quote always lands; a projected one only once no live quote holds; the server's
+     own dash clears it; a read that did not send it leaves it as it was (and `expireCaps` ages it). */
+  const cap = num(w.marketCapUsd)
+  if (opts.live === true && (cap !== null || dashed(w.marketCapUsd))) setLiveCap(t, cap, Date.now())
+  else if ((liveCapUntil.get(address) ?? 0) <= Date.now()) {
+    if (cap !== null) {
+      t.mcap = cap
+      capAt.set(address, Date.now())
+    } else if (dashed(w.marketCapUsd)) {
+      t.mcap = null
+      capAt.delete(address)
+    }
+  }
+  if (!tradedRecently(address)) put('price', num(w.priceUsd))
   put('change24h', num(w.priceChange24h ?? w.changePct24h ?? w.change24hPct))
   put('liquidity', num(w.liquidityUsd))
   put('vol24h', num(w.volume24hUsd))
@@ -393,15 +537,15 @@ function retime() {
  * ★ A LIST ENDS ONLY WHEN THE SERVICE SAYS SO (`next` null, or a 404 for a feed with no scroll).
  *   A read that failed is not the end: it is tried again the next time the bottom is reached.
  */
-export type MoreKind = 'feed' | 'trending' | 'mostViewed'
+export type MoreKind = 'feed' | 'trending' | 'mostViewed' | 'arrivals' | 'matches'
 type More = { ids: string[]; cursor: string | null; started: boolean; ended: boolean; loading: boolean; lastAt: number }
 const blankMore = (): More => ({ ids: [], cursor: null, started: false, ended: false, loading: false, lastAt: 0 })
-const more: Record<MoreKind, More> = { feed: blankMore(), trending: blankMore(), mostViewed: blankMore() }
+const more: Record<MoreKind, More> = { feed: blankMore(), trending: blankMore(), mostViewed: blankMore(), arrivals: blankMore(), matches: blankMore() }
 /** The least time between two pages of one list, so a bottom that stays in view cannot ask in a burst. */
 const MORE_GAP_MS = 700
 /** How long after a failed page before it is asked for again. */
 const MORE_RETRY_MS = 8000
-const SORTED: Record<Exclude<MoreKind, 'feed'>, string> = { trending: 'by=trending&window=now', mostViewed: 'by=most_viewed&window=today' }
+const SORTED: Record<'trending' | 'mostViewed', string> = { trending: 'by=trending&window=now', mostViewed: 'by=most_viewed&window=today' }
 
 export const moreEnded = (kind: MoreKind): boolean => more[kind].ended
 export const moreLoading = (kind: MoreKind): boolean => more[kind].loading
@@ -422,6 +566,16 @@ export async function loadMore(kind: MoreKind): Promise<void> {
     const wait = MORE_GAP_MS - (Date.now() - m.lastAt)
     if (wait > 0) await new Promise((r) => setTimeout(r, wait))
     let page: W
+    if (kind === 'arrivals' || kind === 'matches') {
+      page = await read(`/rising/fyp/${kind}?before=${encodeURIComponent(m.cursor!)}`)
+      const ids = await takeDesktopPage(kind, page, false)
+      m.ids = [...new Set([...m.ids, ...ids])]
+      if (kind === 'arrivals') live.desktop.arrivals = [...new Set([...live.desktop.arrivals, ...ids])]
+      const next = page?.next
+      m.cursor = typeof next === 'string' ? next : null
+      if (m.cursor === null) m.ended = true
+      return
+    }
     if (kind === 'feed') {
       const last = live.newest[live.newest.length - 1]
       if (m.cursor === null && last === undefined) return
@@ -441,7 +595,10 @@ export async function loadMore(kind: MoreKind): Promise<void> {
     m.started = true
     if (m.cursor === null) m.ended = true
     if (kind === 'trending') live.trending = [...new Set([...live.trending, ...got])]
-    if (kind === 'mostViewed') live.mostViewed = [...new Set([...live.mostViewed, ...got])]
+    if (kind === 'mostViewed') {
+      live.mostViewed = [...new Set([...live.mostViewed, ...got])]
+      keepGained(page)
+    }
   } catch (e) {
     /* No scroll for this feed (the phone's rule): the list ends at its first page. Anything else is tried again later. */
     if (e instanceof ReadError && e.status === 404) m.ended = true
@@ -452,6 +609,79 @@ export async function loadMore(kind: MoreKind): Promise<void> {
     m.loading = false
     live.moreRev++
   }
+}
+
+/** Most viewed's views gained today, from a page of the sorted list. */
+function keepGained(page: W) {
+  const g = page?.gained
+  if (!g || typeof g !== 'object') return
+  for (const [id, v] of Object.entries(g)) if (typeof v === 'number' && Number.isFinite(v)) live.gainedToday.set(id, v)
+}
+
+/*
+ * THE WEBSITE'S DESKTOP COLUMNS No coin AND Just matched (the owner, 2026-12-09: "whichever post enters
+ * the feed appears at the top"; "just matched should be coming in as soon as we receive a notification
+ * about it or as soon as a coin is matched"). For You's own lists are ordered by when a post went up on
+ * its source, and posts join For You a median of five hours after that, so a post that had just come in
+ * sat 73rd. These two come from their own reads (services/read desktop-columns.ts): No coin by when each
+ * post joined, Just matched by the moment of its match — the first notification about it or its coin's
+ * first showing on a card. A pushed post that never joined For You has no card in the reply and its
+ * sheet is read; a pushed coin the card no longer names is read too, so the row shows the coin that
+ * was pushed.
+ *
+ * ★ READ ONLY WHILE THE DESKTOP COLUMNS ARE ON SCREEN (`wantDesktopColumns`). The phone's lists, its
+ * reads and its order are untouched (the owner, 2026-12-09: "do not make any changes to mobile").
+ */
+const desktopSeeded = { arrivals: false, matches: false }
+
+async function takeDesktopPage(kind: 'arrivals' | 'matches', page: W, first: boolean): Promise<string[]> {
+  for (const w of Array.isArray(page?.posts) ? page.posts : []) upsertPost(w)
+  const mark = (id: string) => {
+    if (first && desktopSeeded[kind] && !live.desktop.arrived.has(id) && !(kind === 'arrivals' ? live.desktop.arrivals : live.desktop.matches.map((x) => x.id)).includes(id)) live.desktop.arrived.set(id, live.tick)
+  }
+  if (kind === 'arrivals') {
+    const ids = (Array.isArray(page?.posts) ? page.posts : []).map((w: W) => w?.id).filter((id: unknown): id is string => typeof id === 'string')
+    ids.forEach(mark)
+    return ids
+  }
+  const got: { id: string; tokenId: string; at: number }[] = []
+  const reads: Promise<unknown>[] = []
+  for (const x of Array.isArray(page?.matches) ? page.matches : []) {
+    if (typeof x?.id !== 'string' || typeof x?.address !== 'string' || typeof x?.at !== 'number') continue
+    mark(x.id)
+    got.push({ id: x.id, tokenId: x.address, at: x.at })
+    if (!postById.has(x.id)) reads.push(ensurePost(x.id).catch(() => {}))
+    const t = tokenById.get(x.address)
+    if (!t || !t.ticker) reads.push(read(`/coin/solana:${encodeURIComponent(x.address)}`).then((w) => void upsertCoin(w)).catch(() => {}))
+  }
+  await Promise.all(reads)
+  const seen = new Set(got.map((x) => x.id))
+  if (first) live.desktop.matches = [...got, ...more.matches.ids.flatMap((id) => (seen.has(id) ? [] : live.desktop.matches.filter((x) => x.id === id)))]
+  else live.desktop.matches = [...live.desktop.matches.filter((x) => !seen.has(x.id)), ...got]
+  return got.map((x) => x.id)
+}
+
+async function loadDesktopColumns() {
+  const [arrivals, matches] = await Promise.all([read('/rising/fyp/arrivals'), read('/rising/fyp/matches')])
+  const firstArrivals = await takeDesktopPage('arrivals', arrivals, true)
+  live.desktop.arrivals = [...new Set([...firstArrivals, ...more.arrivals.ids])]
+  await takeDesktopPage('matches', matches, true)
+  for (const [kind, page] of [['arrivals', arrivals], ['matches', matches]] as const) {
+    const m = more[kind]
+    if (!m.started) {
+      m.cursor = typeof page?.next === 'string' ? page.next : null
+      m.started = true
+      if (m.cursor === null) m.ended = true
+    }
+    desktopSeeded[kind] = true
+  }
+  live.moreRev++
+}
+
+/** The desktop columns came on screen (true) or left it (false). Coming on reads them at once. */
+export function wantDesktopColumns(on: boolean) {
+  live.desktop.on = on
+  if (on) void loadDesktopColumns().catch(() => {})
 }
 
 async function loadPosts(fresh: boolean) {
@@ -474,6 +704,7 @@ async function loadPosts(fresh: boolean) {
   }
   live.trending = sorted('trending', now)
   live.mostViewed = sorted('mostViewed', today)
+  keepGained(today)
   for (const id of live.newest) live.feed.add(id)
   for (const id of live.trending) live.feed.add(id)
   for (const id of live.mostViewed) live.feed.add(id)
@@ -545,8 +776,11 @@ async function loadRunning() {
   live.running = (Array.isArray(r?.coins) ? r.coins : []).map((w: W) => upsertCoin(w)?.id).filter(Boolean)
 }
 
+/* The month, not the week: the Board's widest tab is a month and its day and week tabs are cut from the
+   same list (features/board/BoardView.tsx). The read service keeps each window in memory, so the wider
+   one costs it no extra database read. */
 async function loadCalls() {
-  const r = await read('/calls/week')
+  const r = await read('/calls/month')
   const rec = r?.record
   if (rec) live.callsRecord = { calls: rec.calls ?? 0, twoX: rec.twoX ?? 0, tenX: rec.tenX ?? 0, best: num(rec.best) }
   const seen = new Set<string>()
@@ -677,7 +911,9 @@ let rounds = 0
 export async function refresh() {
   if (typeof document !== 'undefined' && document.hidden) return
   rounds++
-  const jobs: Record<string, Promise<unknown>> = { posts: loadPosts(true), 'running coins': loadRunning() }
+  expireCaps()
+  const jobs: Record<string, Promise<unknown>> = { posts: loadPosts(true), 'running coins': loadRunning(), 'coin caps': loadWantedCaps() }
+  if (live.desktop.on) jobs['desktop columns'] = loadDesktopColumns()
   if (rounds % 3 === 0) {
     void loadWallet()
     jobs.narratives = loadNarratives()
@@ -714,7 +950,7 @@ export function ensurePost(id: string): Promise<void> {
       p.leadMin = Math.abs(minted - found) / 60_000
     }
     /* The coins that use this post's name, besides the one matched to it: "See N coins" (the phone's post sheet list). */
-    const listed = (Array.isArray(r.coins) ? r.coins : []).map((c: W) => upsertCoin(c)?.id).filter(Boolean) as string[]
+    const listed = (Array.isArray(r.coins) ? r.coins : []).map((c: W) => upsertCoin(c, { live: true })?.id).filter(Boolean) as string[]
     p.similar = listed.filter((id) => id !== p.tokenId)
   })
 }
@@ -729,7 +965,7 @@ export function ensureNarrative(id: string): Promise<void> {
       if (p) addMember(n, p)
     }
     for (const c of Array.isArray(r?.coins) ? r.coins : []) {
-      const coin = upsertCoin(c)
+      const coin = upsertCoin(c, { live: true })
       if (coin) addStoryCoin(n, coin)
     }
   })
@@ -747,6 +983,9 @@ export type CoinDetail = {
   supply: number | null
   links: { kind: string; url: string; label: string }[]
   notifiedMcap: number | null
+  /** When Insidor first showed this coin (public.coin_notified, ms): the moment the chart's keyhole
+      bubble marks and the Board counts a call from. Null for a coin we never showed. */
+  notifiedAt: number | null
 }
 const coinDetail = new Map<string, CoinDetail>()
 export const getCoinDetail = (id: string): CoinDetail | undefined => coinDetail.get(id)
@@ -754,15 +993,25 @@ export const getCoinDetail = (id: string): CoinDetail | undefined => coinDetail.
 export function ensureCoin(id: string): Promise<void> {
   if (!due(`coin:${id}`, 15_000)) return Promise.resolve()
   const key = `/coin/solana:${encodeURIComponent(id)}`
-  const d: CoinDetail = coinDetail.get(id) ?? { holders: null, holdersWhy: null, supply: null, links: [], notifiedMcap: null }
+  const d: CoinDetail = coinDetail.get(id) ?? { holders: null, holdersWhy: null, supply: null, links: [], notifiedMcap: null, notifiedAt: null }
   coinDetail.set(id, d)
   const base = tokenById.has(id) && tokenById.get(id)!.ticker ? Promise.resolve() : read(key).then((w) => void upsertCoin(w))
   const about = read(`${key}/about`).then((w) => {
-    const t = upsertCoin({ address: id, ...w, launchedAt: w.launchedAt })
+    const t = upsertCoin({ address: id, ...w, launchedAt: w.launchedAt }, { live: true })
     if (!t) return
     d.links = Array.isArray(w.links) ? w.links.filter((l: W) => l && typeof l.url === 'string') : []
     d.notifiedMcap = num(w.notified?.marketCapUsd)
+    d.notifiedAt = num(w.notified?.at)
     if (typeof w.storyId === 'string' && !t.narrativeId) t.narrativeId = w.storyId
+    /* ★ THE COIN'S OWN POST, WHEN NO FOR YOU CARD CLAIMED IT (the owner, 2026-12-09: $TWO was pushed on
+       @imadvay's address post and its page said "Not linked to any post"). The about read puts first the
+       post the coin's launch links, or the maker's address post we pushed it on (services/read
+       coin-about.ts LINKED_POST_SQL), marked `linksPost`; a card's own match still wins. */
+    const linked = Array.isArray(w.posts) ? w.posts.find((x: W) => x?.evidence?.linksPost === true && typeof x.postId === 'string') : undefined
+    if (linked && !t.postId) {
+      t.postId = linked.postId
+      void ensurePost(linked.postId).catch(() => {})
+    }
   })
   const holders = read(`${key}/holders`).then((w) => {
     const t = tokenById.get(id)
@@ -801,7 +1050,8 @@ function thesisOf(w: W): TradeThesis | null {
     id: String(w.id ?? w.text.slice(0, 24)),
     trader: String(w.handle ?? w.author ?? w.trader ?? 'member'),
     hue: hash(String(w.handle ?? w.id ?? w.text)) % 360,
-    entryMcap: num(w.entryMarketCapUsd ?? w.marketCapUsd) ?? 0,
+    /* Unknown is a dash, never "$0" (the store's first rule). */
+    entryMcap: num(w.entryMarketCapUsd ?? w.marketCapUsd),
     text: w.text,
     postedMin: at === null ? 0 : minutesSince(at),
     side: w.side === 'exit' ? 'exit' : 'long',
@@ -809,51 +1059,141 @@ function thesisOf(w: W): TradeThesis | null {
 }
 
 export type MarketTf = '1m' | '5m' | '15m' | '1h' | '4h' | '1D'
+/** One fill at its dollar price, for the 1s view's candles; t in ms. */
+export type Fill = { t: number; p: number }
 export type Market = {
-  /** Candles in USD per coin, oldest first; t in ms. */
+  /** Candles in USD per coin, oldest first; t in ms. The read's, with the live trades since laid over. */
   candles: { t: number; o: number; h: number; l: number; c: number }[]
+  /** Newest first, ages counted now. */
   trades: MarketTrade[]
+  /** Every fill held (the read's and the live ones), oldest first. */
+  fills: Fill[]
+  /** How many candles the read itself returned: a full read has older history (the All view steps up). */
+  readCandles: number
   /** Why there is nothing to draw, when there is nothing. */
   why: string | null
   at: number
 }
-const markets = new Map<string, Market>()
+/** One trade as the read gave it, or as the live line laid it on. */
+type HeldTrade = { tx: string | null; side: 'buy' | 'sell'; usd: number | null; tokens: number | null; priceUsd: number | null; capUsd: number | null; at: number | null; maker: string }
+type MarketRead = { candles: Market['candles']; trades: HeldTrade[]; why: string | null; at: number; short: boolean }
+const marketReads = new Map<string, MarketRead>()
+const marketBuilt = new Map<string, { read: MarketRead; live: number; built: Omit<Market, 'trades'> & { held: HeldTrade[] } }>()
 
-/** The coin's candles and last trades for a timeframe, as last read; asks again when they are 10 s old. */
+/* ★ THE PHONE'S CADENCE (mobile TokenView.tsx): an open chart reads its market every 4 s (the read
+   service keeps a read about 12 s, so faster shows nothing new), and every 1.5 s while the last read
+   came back without its candles or trades, so a refused read is tried again at once. Between reads the
+   live line (live-trades.ts) moves the last candle, the trades and the cap with every fill. */
+const MARKET_READ_MS = 4_000
+const MARKET_RETRY_MS = 1_500
+const PERIOD_MS: Record<MarketTf, number> = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1D': 86_400_000 }
+/** Trades kept from a read: the read sends up to 200, and the 1s view is built from them. */
+const READ_TRADES = 200
+
+/** The read with every live trade newer than it laid over: the last candle moves, a new one opens, the trade goes on top. */
+function withLive(id: string, tf: MarketTf, r: MarketRead): Omit<Market, 'trades'> & { held: HeldTrade[] } {
+  const newestRead = Math.max(0, ...r.trades.map((x) => x.at ?? 0))
+  const seen = new Set(r.trades.flatMap((x) => (x.tx === null ? [] : [x.tx])))
+  const fresh = liveTradesOf(id).filter((x) => x.t > newestRead && !seen.has(x.x) && x.p !== null && x.p > 0)
+  const candles = [...r.candles]
+  const period = PERIOD_MS[tf]
+  for (const x of fresh) {
+    const price = x.p as number
+    const bucket = Math.floor(x.t / period) * period
+    const last = candles[candles.length - 1]
+    if (last === undefined) candles.push({ t: bucket, o: price, h: price, l: price, c: price })
+    else if (bucket === last.t) candles[candles.length - 1] = { ...last, h: Math.max(last.h, price), l: Math.min(last.l, price), c: price }
+    else if (bucket > last.t) candles.push({ t: bucket, o: last.c, h: Math.max(last.c, price), l: Math.min(last.c, price), c: price })
+  }
+  const laid: HeldTrade[] = fresh
+    .map((x) => ({ tx: x.x, side: x.s === 's' ? ('sell' as const) : ('buy' as const), usd: (x.p as number) * x.k, tokens: x.k, priceUsd: x.p, capUsd: x.c, at: x.t, maker: x.w }))
+    .reverse()
+  const held = [...laid, ...r.trades]
+  const fills: Fill[] = held.flatMap((x) => (x.at !== null && x.priceUsd !== null && x.priceUsd > 0 ? [{ t: x.at, p: x.priceUsd }] : [])).sort((a, b) => a.t - b.t)
+  return { candles, held, fills, readCandles: r.candles.length, why: r.why, at: r.at }
+}
+
+/** The coin's candles and last trades for a timeframe, as last read with the live trades since laid over; asks again every few seconds. */
 export function getMarket(id: string, tf: MarketTf): Market | undefined {
   const key = `${id}|${tf}`
-  if (due(`market:${key}`, 10_000)) {
-    quiet(
-      read(`/coin/solana:${encodeURIComponent(id)}/market?tf=${tf}`).then((w) => {
+  const had = marketReads.get(key)
+  if (due(`market:${key}`, had === undefined || had.short ? MARKET_RETRY_MS : MARKET_READ_MS)) {
+    read(`/coin/solana:${encodeURIComponent(id)}/market?tf=${tf}`).then(
+      (w) => {
         const t = tokenById.get(id)
         const candles = (Array.isArray(w?.candles) ? w.candles : []).filter((c: W) => c && typeof c.t === 'number' && typeof c.c === 'number')
-        const last = candles.length ? candles[candles.length - 1].c : null
-        if (t && last) t.price = last
-        /* Price to market cap: the cap the service reports over the price it reports. */
-        const perCoin = t?.mcap != null && last ? t.mcap / last : null
-        const now = Date.now()
-        const trades: MarketTrade[] = (Array.isArray(w?.trades) ? w.trades : []).slice(0, 40).map((x: W, i: number) => {
-          const usd = num(x.usd)
-          const p = num(x.priceUsd)
-          return {
-            id: `${x.tx ?? i}:${i}`,
-            side: x.side === 'sell' ? 'sell' : 'buy',
-            sol: usd !== null && live.solUsd ? usd / live.solUsd : null,
-            tokens: num(x.tokenAmount),
-            mcap: p !== null && perCoin !== null ? p * perCoin : null,
-            trader: String(x.maker ?? ''),
-            secAgo: Math.max(0, Math.round((now - (when(x.at) ?? now)) / 1000)),
-          }
-        })
-        markets.set(key, { candles, trades, why: w?.kind === 'read' ? null : String(w?.why ?? w?.kind ?? 'not read yet'), at: now })
-        if (t && typeof w?.pair?.venue?.name === 'string') t.venue = w.pair.venue.name
-        const liq = num(w?.pair?.liquidityUsd)
-        if (t && liq !== null) t.liquidity = liq
-      }),
+        const trades: HeldTrade[] = (Array.isArray(w?.trades) ? w.trades : []).slice(0, READ_TRADES).map((x: W) => ({
+          tx: typeof x.tx === 'string' ? x.tx : null,
+          side: x.side === 'sell' ? 'sell' : 'buy',
+          usd: num(x.usd),
+          tokens: num(x.tokenAmount),
+          priceUsd: num(x.priceUsd),
+          capUsd: null,
+          at: when(x.at),
+          maker: String(x.maker ?? ''),
+        }))
+        const ok = w?.kind === 'read'
+        marketReads.set(key, { candles, trades, why: ok ? null : String(w?.why ?? w?.kind ?? 'not read yet'), at: Date.now(), short: !ok || !Array.isArray(w?.candles) || !Array.isArray(w?.trades) })
+        if (t) {
+          /* The newest trade's price is the coin's price now (its cap with it), else the last candle's close. */
+          const newest = trades.find((x) => x.priceUsd !== null && x.priceUsd > 0 && x.at !== null)
+          const last = candles.length ? candles[candles.length - 1] : null
+          if (newest) setTradeCap(t, newest.priceUsd as number, null, newest.at as number)
+          else if (last && last.c > 0) setTradeCap(t, last.c, null, last.t)
+          if (typeof w?.pair?.venue?.name === 'string') t.venue = w.pair.venue.name
+          const liq = num(w?.pair?.liquidityUsd)
+          if (liq !== null) t.liquidity = liq
+        }
+      },
+      () => {
+        const prev = marketReads.get(key)
+        if (prev) prev.short = true
+        else marketReads.set(key, { candles: [], trades: [], why: 'could not be read', at: Date.now(), short: true })
+      },
     )
   }
-  return markets.get(key)
+  const r = marketReads.get(key)
+  if (!r) return undefined
+  const v = liveVersion()
+  let b = marketBuilt.get(key)
+  if (!b || b.read !== r || b.live !== v) {
+    b = { read: r, live: v, built: withLive(id, tf, r) }
+    marketBuilt.set(key, b)
+  }
+  const now = Date.now()
+  const t = tokenById.get(id)
+  /* Each trade's cap at its own price: the live trade's own cap, else a launchpad coin's billion, else the
+     cap over the price now (a coin of unknown supply). */
+  const perCoin = t?.mcap != null && t.price ? t.mcap / t.price : null
+  const trades: MarketTrade[] = b.built.held.map((x, i) => ({
+    id: `${x.tx ?? i}:${i}`,
+    side: x.side,
+    sol: x.usd !== null && live.solUsd ? x.usd / live.solUsd : null,
+    tokens: x.tokens,
+    mcap: x.priceUsd === null ? null : (capAtTrade(id, x.priceUsd, x.capUsd) ?? (perCoin !== null ? x.priceUsd * perCoin : null)),
+    trader: x.maker,
+    secAgo: Math.max(0, Math.round((now - (x.at ?? now)) / 1000)),
+  }))
+  return { ...b.built, trades }
 }
+
+/** Market cap per dollar of price for `id`: the supply a live trade showed or a launchpad coin's billion, else its cap over its price; null unknown. */
+export function supplyOf(id: string): number | null {
+  const known = knownSupply(id)
+  if (known !== null) return known
+  const t = tokenById.get(id)
+  return t?.mcap != null && t.price ? t.mcap / t.price : null
+}
+
+/* Each live trade moves its coin's price and cap at once, as the phone's chart page does. */
+onLiveTrades((ticks) => {
+  const newest = new Map<string, LiveTick>()
+  for (const x of ticks) if (x.p !== null && x.p > 0 && (newest.get(x.a)?.t ?? 0) <= x.t) newest.set(x.a, x)
+  for (const [a, x] of newest) {
+    const t = tokenById.get(a)
+    if (t) setTradeCap(t, x.p as number, x.c, x.t)
+  }
+})
 
 /* ---------------------------------------------------------------- search */
 

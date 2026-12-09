@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import type { ItemId } from '@insidor/contracts/ids.ts';
 
 import type { Db } from '../client.ts';
-import { PgItemRepo } from './items.ts';
+import { catchAllUnscoredQuery, PgItemRepo } from './items.ts';
 
 test('admittedSince and byIds read a post whole only when its version changed', async () => {
   /* Checked against the live store, read only: the same 3,000 posts in the same order with the
@@ -116,4 +116,24 @@ test('trackingFacts: the post question\'s answer, the kind that holds it and the
   assert.equal(facts.judged.has('x:3'), false, 'never judged is absent, not a no');
   assert.equal(facts.ownerCall.get('x:3'), 'meme');
   assert.equal(facts.judged.has('x:4') || facts.kindOf.has('x:4') || facts.ownerCall.has('x:4'), false);
+});
+
+test('catchAllUnscoredQuery: a narrow lane over a day reads its credits; every lane, a catch-all lane and a short window walk the posts', () => {
+  /* Checked against the live store, read only (2026-12-09): the same rows as the old one-statement
+     read for every lane the scorer and early judging ask, ~30k buffers a narrow-lane read became ~7k. */
+  const now = 1_800_000_000_000;
+  const day = (now - 86_400_000) as never;
+  const twoHours = (now - 7_200_000) as never;
+  const ask = (lane: string | null, at: never, notJunkSkipped = true) => catchAllUnscoredQuery({ at, limit: 200, minReach: 2000, lane, notJunkSkipped, nowMs: now });
+  const fromCredits = (q: { sql: string }) => q.sql.includes('from internal.item_found_by f\n');
+  assert.ok(fromCredits(ask('coin_link', day)));
+  assert.ok(!fromCredits(ask('coin_link', twoHours)), 'a short window is walked');
+  assert.ok(!fromCredits(ask('all', day)), 'a catch-all lane is walked: its credits are most of the window');
+  assert.ok(!fromCredits(ask(null, day)));
+  for (const q of [ask('coin_link', day), ask('slow', twoHours), ask(null, day), ask(null, day, false), ask('watch', day, false)]) {
+    /* Every placeholder bound and no spare parameter: Postgres refuses either. */
+    const highest = Math.max(...[...q.sql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
+    assert.equal(q.params.length, highest);
+  }
+  assert.ok(ask(null, day).sql.includes('junk_skip') && !ask(null, day, false).sql.includes('junk_skip'));
 });

@@ -158,6 +158,9 @@ test('★ the tiers: a found yes, then a feed or a found post waiting on its ans
   assert.equal(rereadTier('a', false, null, facts({ catchAll: new Set(['a']) }), P), 1, 'found, no answer yet');
   /* ★ A yes only the judge's lane credited waits behind the feeds, beside the climbers. */
   assert.equal(rereadTier('a', true, null, facts({ catchAll: new Set(['a']), judgedOnly: new Set(['a']) }), P), 2);
+  assert.equal(rereadTier('a', true, null, facts({ catchAll: new Set(['a']), judgedOnly: new Set(['a']) }), P, false, true), 1, 'a young judged-only yes: beside the found posts waiting on an answer');
+  assert.equal(rereadTier('a', true, null, facts({ catchAll: new Set(['a']) }), P, false, true), 0, 'a young yes a search found: still first');
+  assert.equal(rereadTier('a', false, null, facts({ storiesOf: new Map([['a', ['s']]]) }), P, false, true), 3, 'young alone lifts nothing that is not a yes');
   assert.equal(rereadTier('a', true, null, facts({ catchAll: new Set(['a']) }), P), 0, 'found by a search: first, as before');
   assert.equal(rereadTier('a', false, big, facts({ catchAll: new Set(['a']), judged: new Map([['a', nearYes]]) }), P), 2, 'answered: not waiting any more');
   assert.equal(rereadTier('a', false, big, facts(), P), 2, 'a narrative member by a big account');

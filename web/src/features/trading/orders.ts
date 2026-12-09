@@ -20,6 +20,7 @@
 import { toast } from 'sonner'
 import { live } from '@/data/live'
 import { rereadWalletAfterMove } from '@/data/live/store'
+import { shareAfterSell } from '@/features/flex/sellShare'
 import { coinService } from '@/services/coinService'
 import { rereadTradesAfterMove } from '@/session/tradeHistory'
 import { wallet } from '@/session/wallet'
@@ -123,7 +124,10 @@ export async function orderFromButton(tokenId: string, side: 'buy' | 'sell', amo
   }
   toast.loading(`${what}: checking the trade`, { id, duration: 60_000 })
   const { outcome, quote, decimals } = await placeOrder({ mint: tokenId, size, slippagePercent, solLamports: solHeld() }, signer)
-  if (outcome.kind === 'sent') afterSent()
+  if (outcome.kind === 'sent') {
+    afterSent()
+    if (side === 'sell') shareAfterSell(tokenId, outcome.signature)
+  }
   say(id, what, outcome, quote === null ? '' : `${quoteWords(quote, ticker, decimals)}, as quoted.`)
   return outcome.kind === 'sent'
 }
@@ -135,7 +139,11 @@ export async function confirmFromPanel(tokenId: string, quote: TradeQuote, decim
   const id = `trade-${tokenId}-${quote.side}`
   const signer = currentSigner()
   const outcome = signer === null ? NO_WALLET : await confirmQuote(tokenId, quote, signer)
-  if (outcome.kind === 'sent') afterSent()
+  if (outcome.kind === 'sent') {
+    afterSent()
+    /* A landed sell opens the share card (features/flex/sellShare.ts waits for the record to confirm it). */
+    if (quote.side === 'sell') shareAfterSell(tokenId, outcome.signature)
+  }
   say(id, what, outcome, `${quoteWords(quote, ticker, decimals)}, as quoted.`)
   return outcome
 }

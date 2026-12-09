@@ -64,7 +64,7 @@ export type TradeThesis = {
   id: string
   trader: string
   hue: number
-  entryMcap: number
+  entryMcap: number | null
   text: string
   postedMin: number
   side: 'long' | 'exit'
@@ -227,6 +227,8 @@ export type UserPreferences = {
 
 export type WalletState = {
   connected: boolean
+  /** A returning member whose wallet is still coming back: show it loading, never "Connect wallet". */
+  restoring: boolean
   name: string
   address: string
 }

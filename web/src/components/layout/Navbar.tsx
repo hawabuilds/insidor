@@ -64,7 +64,10 @@ export function Navbar() {
 
   return (
     <header className="relative z-30 flex w-full shrink-0 items-center justify-between gap-4">
-      <div className="flex shrink-0 items-center gap-4 min-[900px]:gap-10 lg:gap-12 xl:gap-16">
+      {/* 28px here plus the first tab's 12px padding = ~40px from the wordmark to "Posts". The
+          terminals we compared with sit tabs ~22px from a small icon logo; our logo is a 32px word,
+          and at that distance the two ran together (the owner, 2026-12-09). */}
+      <div className="flex shrink-0 items-center gap-7">
         <button
           type="button"
           aria-label="Insidor home"
@@ -118,6 +121,12 @@ export function Navbar() {
                   <span className="text-fg-3">SOL</span>
                 </span>
               </button>
+            ) : wallet.restoring ? (
+              /* The wallet is coming back with the session: its pill, quiet, never "Connect wallet". */
+              <div aria-busy="true" aria-label="Loading wallet" className="flex h-10 shrink-0 items-center gap-2 rounded-[60px] bg-raised px-4 text-fg-4">
+                <AssetIcon name="wallet" size={20} />
+                <span aria-hidden className="h-3 w-12 animate-pulse rounded-full bg-raised-hover" />
+              </div>
             ) : (
               <Button
                 variant="primary"
@@ -239,7 +248,7 @@ function NavbarSearch({
     window.requestAnimationFrame(() => inputRef.current?.focus())
   }, [onOpen])
 
-  const select = useSearchSelect(dismiss)
+  const select = useSearchSelect(dismiss, () => q)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -283,21 +292,11 @@ function NavbarSearch({
             open ? 'scale-100 opacity-100' : 'scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100'
           }`}
         />
+        {/* The plain magnifier the old app's top bar used (the owner, 2026-12-09): round lens, handle
+            joined to it on the diagonal. Shape only; size, colour and the hover pill are unchanged. */}
         <svg viewBox="0 0 24 24" width={24} height={24} fill="none" aria-hidden className="relative block size-6">
-          <path
-            d="M11.5 21C16.7467 21 21 16.7467 21 11.5C21 6.25329 16.7467 2 11.5 2C6.25329 2 2 6.25329 2 11.5C2 16.7467 6.25329 21 11.5 21Z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M22 22L20 20"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          <circle cx="11" cy="11" r="8" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M21 21L16.65 16.65" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
 
@@ -379,7 +378,7 @@ function PrimaryNav({ onNavigate }: { onNavigate: () => void }) {
     !nav.route.tokenId && PRIMARY_NAV_ITEMS.some((it) => it.id === nav.route.page) ? nav.route.page : null
 
   return (
-    <nav aria-label="Primary" className="flex items-center gap-1 lg:gap-2 xl:gap-4">
+    <nav aria-label="Primary" className="flex items-center gap-1">
       {PRIMARY_NAV_ITEMS.map((it) => {
         const active = activePrimary === it.id
         return (
@@ -389,7 +388,12 @@ function PrimaryNav({ onNavigate }: { onNavigate: () => void }) {
             onClick={() => (onNavigate(), nav.go(it.id))}
             aria-current={active ? 'page' : undefined}
             data-active={active ? '' : undefined}
-            className="group relative inline-flex shrink-0 items-center justify-center rounded-[60px] px-2.5 py-2.5 text-14 leading-4 whitespace-nowrap select-none transition-transform duration-150 active:scale-[0.97] min-[900px]:px-3 lg:px-4 lg:py-3"
+            /* The tab names are in Inter, as in the old app's top bar (the owner, 2026-12-09); the rest
+               of the app stays Suisse Intl. Set on the button itself because globals.css gives every
+               button Suisse, and with no `system-ui` because it forces any inline style naming that
+               back to Suisse too. 15px, not the app's 14: Inter at 14 read thinner than the old bar. */
+            style={{ fontFamily: "'Inter', sans-serif" }}
+            className="group relative inline-flex shrink-0 items-center justify-center rounded-[60px] px-3 py-2.5 text-[15px] leading-4 whitespace-nowrap select-none transition-transform duration-150 active:scale-[0.97] lg:py-3"
           >
             <span className="inline-grid place-items-center">
               <span aria-hidden className="pointer-events-none invisible col-start-1 row-start-1 font-medium select-none">

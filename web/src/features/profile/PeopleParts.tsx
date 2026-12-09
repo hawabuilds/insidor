@@ -23,32 +23,58 @@ import { Squircle } from '@/components/ui/Squircle'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type { Person, RankId } from '@/session/people'
 import { RANK_NAME } from './profileMetrics'
+import { session } from '@/session/session'
 
 /* ── reading ──────────────────────────────────────────────────────── */
 
 export type Loaded<T> = { state: 'loading' } | { state: 'ready'; value: T } | { state: 'failed'; error: unknown }
 
 /** Reads when `key` changes or `reload` is called; a null key reads nothing and stays `loading`. */
+/*
+ * ★ WHAT WAS READ IS SHOWN AT ONCE NEXT TIME (the owner, 2026-12-09: "profile ... rendering each time
+ * i go to profile, this should be solid"). The last answer for each key is kept for this visit and
+ * drawn straight away when the screen comes back; it is then asked again quietly and replaced when
+ * the new answer lands. A failed re-ask keeps the kept answer on screen rather than an error.
+ */
+const keptAnswers = new Map<string, unknown>()
+const KEPT_MAX = 200
+/* Some answers are one member's own (my invites, my comments view, owner lists): a different account forgets them all. */
+let keptFor: string | null = session.get().address
+session.subscribe(() => {
+  const now = session.get().address
+  if (now !== keptFor) {
+    keptFor = now
+    keptAnswers.clear()
+  }
+})
+
 export function useLoad<T>(key: string | null, ask: () => Promise<T>): [Loaded<T>, () => void] {
-  const [held, setHeld] = useState<{ key: string | null; loaded: Loaded<T> }>({ key, loaded: { state: 'loading' } })
+  const kept = (k: string | null): Loaded<T> =>
+    k !== null && keptAnswers.has(k) ? { state: 'ready', value: keptAnswers.get(k) as T } : { state: 'loading' }
+  const [held, setHeld] = useState<{ key: string | null; loaded: Loaded<T> }>(() => ({ key, loaded: kept(key) }))
   const [turn, setTurn] = useState(0)
   const asker = useRef(ask)
   asker.current = ask
   useEffect(() => {
     if (key === null) return
     let live = true
-    /* A different thing is being asked for: what was on screen is not its answer. */
-    setHeld((h) => (h.key === key ? h : { key, loaded: { state: 'loading' } }))
+    /* A different thing is being asked for: what was on screen is not its answer (its own kept one is). */
+    setHeld((h) => (h.key === key ? h : { key, loaded: kept(key) }))
     asker.current().then(
-      (value) => live && setHeld({ key, loaded: { state: 'ready', value } }),
+      (value) => {
+        if (keptAnswers.size >= KEPT_MAX) keptAnswers.delete(keptAnswers.keys().next().value as string)
+        keptAnswers.set(key, value)
+        if (live) setHeld({ key, loaded: { state: 'ready', value } })
+      },
       (error: unknown) => live && setHeld((h) => (h.key === key && h.loaded.state === 'ready' ? h : { key, loaded: { state: 'failed', error } })),
     )
     return () => {
       live = false
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `kept` reads the module's map, not render state
   }, [key, turn])
   const reload = useCallback(() => setTurn((t) => t + 1), [])
-  return [held.key === key ? held.loaded : { state: 'loading' }, reload]
+  return [held.key === key ? held.loaded : kept(key), reload]
 }
 
 /* ── where a profile lives ────────────────────────────────────────── */
@@ -71,7 +97,7 @@ export const nameOf = (p: { handle: string | null; name: string | null }): strin
 
 /** Their uploaded picture first, then their sign-in's, then their initial: never a made-up face. */
 export function Face({ person, size = 32 }: { person: Pick<Person, 'name' | 'handle' | 'pictureUrl' | 'pictureFile'>; size?: number }) {
-  const sources = [person.pictureFile !== null ? pic('member-pics', person.pictureFile) : null, person.pictureUrl].filter((s): s is string => s !== null)
+  const sources = [person.pictureFile !== null ? pic('author-pics', person.pictureFile) : null, person.pictureUrl].filter((s): s is string => s !== null)
   const [failed, setFailed] = useState(0)
   const first = sources[0] ?? ''
   useEffect(() => setFailed(0), [first])

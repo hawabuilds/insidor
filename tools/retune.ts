@@ -185,7 +185,7 @@ import { answerSide } from '../adapters/judge/openai-compatible/src/setup.ts';
 import { refitCoinMatchForRetune, withCoinMatch } from './lib/coin-match-fit.ts';
 import { refitJunkForRetune } from './lib/junk-filter.ts';
 import { PgCoinedVideoRepo, type Db } from '../store/src/index.ts';
-import { refreshSet } from './lib/coined-videos.ts';
+import { COIN_FACTS_CACHE, refreshSet } from './lib/coined-videos.ts';
 import { recordShortVideoPart, shortVideoPart, type ShortVideoPart } from './lib/short-video-tune.ts';
 import { sideBySide, sideBySideLines } from './lib/side-by-side.ts';
 import { RULEBOOK_HEADING, countCalls, withOwnerRules, writeRulebook } from './lib/rulebook.ts';
@@ -894,7 +894,7 @@ if (command === 'status') {
        judge's precedents and the namer's examples see them within minutes, not at the next slot. */
     await withRepo(async (_r, _o, _l, db) => {
       try {
-        const got = await refreshSet(db, new Date(), P);
+        const got = await refreshSet(db, new Date(), P, { coinFacts: COIN_FACTS_CACHE });
         if (got.added > 0) log('info', 'tiktok training set: new coined videos added', { added: got.added, size: got.rows.length });
       } catch (e) {
         log('warn', 'tiktok training set refresh failed; tried again in ten minutes', { err: errText(e) });

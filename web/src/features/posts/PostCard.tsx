@@ -8,6 +8,7 @@ import { PostViewsBadge } from '@/components/shared/PostViews'
 import { BlurImage } from '@/components/ui/BlurImage'
 import { PostText } from './PostText'
 import { PostVideo } from './PostVideo'
+import { postLink } from './postLink'
 import { Button } from '@/components/ui/Button'
 import { AssetIcon, PlatformIcon } from '@/components/ui/Icon'
 import { LiveNum, SmoothCollapse } from '@/components/ui/Primitives'
@@ -18,6 +19,8 @@ import type { Post, Token } from '@/types/domain'
 import { AUTO_BUY_OPEN } from '@/lib/features'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { ensurePost } from '@/data/live'
+import { OwnerPostStrip } from '@/features/owner/OwnerPost'
+import { useIsOwner } from '@/features/owner/ownerStore'
 
 const stop = (fn: () => void) => (e: React.MouseEvent) => (e.stopPropagation(), fn())
 
@@ -30,8 +33,29 @@ export function PostHeader({ post }: { post: Post }) {
         <span className="ios-footnote truncate text-fg-4 lg:text-12 lg:leading-4 lg:text-fg-5 lg:tracking-normal">@{author.handle}</span>
         <span className="ios-footnote shrink-0 text-fg-4 lg:text-12 lg:leading-4 lg:text-fg-5 lg:tracking-normal">{ago(post.postedMin)}</span>
       </div>
-      <PlatformIcon platform={author.platform} />
+      <SourceLink post={post} handle={author.handle} platform={author.platform} />
     </div>
+  )
+}
+
+/* The little X / TikTok mark opens this exact post on its own site. It sits inside cards that open
+   our post page on click, so the click stops here; a wider tap area than the 10px mark, for phones. */
+function SourceLink({ post, handle, platform }: { post: Post; handle: string; platform: 'x' | 'tiktok' }) {
+  const href = postLink(post, handle)
+  const site = platform === 'x' ? 'X' : 'TikTok'
+  if (!href) return <PlatformIcon platform={platform} />
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Open this post on ${site}`}
+      title={`Open on ${site}`}
+      onClick={(e) => e.stopPropagation()}
+      className="-m-2 inline-flex shrink-0 items-center justify-center p-2 text-fg-5 transition-colors hover:text-fg-2"
+    >
+      <PlatformIcon platform={platform} className="text-current" />
+    </a>
   )
 }
 
@@ -51,7 +75,7 @@ const CARD = { tallest: 510, widest: 460 }
 const CARD_DESKTOP = { tallest: 420, widest: 300 }
 const LARGE = { tallest: 560, widest: 566 }
 
-export function PostMedia({ post, large, views }: { post: Post; large?: boolean; views?: number }) {
+export function PostMedia({ post, large }: { post: Post; large?: boolean }) {
   const [playing, setPlaying] = useState(false)
   const [loaded, setLoaded] = useState<number | null>(null)
   const desktop = useMediaQuery('(min-width: 1024px)')
@@ -79,17 +103,6 @@ export function PostMedia({ post, large, views }: { post: Post; large?: boolean;
       />
       {/* Our stored copy plays by itself over the picture (PostVideo.tsx), whole, in the same box. */}
       {post.video && <PostVideo key={post.video} src={post.video} controls={large} onShowing={setPlaying} />}
-      {/* Views on the picture, exactly as the narrative cards show them (MobileNarrativeFeed.tsx): a dark
-          pill bottom left over a soft shade (the owner, 2026-12-08: under the picture was too easy to miss). */}
-      {views !== undefined && (
-        <>
-          <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-          <span className="ios-caption-1 absolute bottom-2 left-2 inline-flex items-center rounded-pill bg-black/70 px-2 py-0.5 font-medium text-fg tabular-nums backdrop-blur-md">
-            <LiveNum>{compact(views)}</LiveNum>
-            <span className="ml-1 font-normal text-fg/80">views</span>
-          </span>
-        </>
-      )}
       {post.media.kind === 'video' && !playing && (
         <span
           aria-hidden
@@ -102,15 +115,23 @@ export function PostMedia({ post, large, views }: { post: Post; large?: boolean;
   )
 }
 
-export function EngagementRow({ post, onSurface, hideViews }: { post: Post; onSurface?: boolean; hideViews?: boolean }) {
-  const views = useLiveViews(post)
+export function EngagementRow({ post, viewsToday }: { post: Post; viewsToday?: number }) {
+  const live = useLiveViews(post)
+  const views = viewsToday ?? live
   const { isWatched, toggleWatch } = useStore()
   const saved = isWatched('posts', post.id)
   return (
     <div className="flex items-center justify-between self-stretch">
-      {/* A post with a picture shows its views on the picture instead (PostMedia). */}
-      {hideViews ? <span /> : <PostViewsBadge views={views} onSurface={onSurface} />}
-      <div className="flex shrink-0 items-center gap-4">
+      {/* Under the post for every kind of post, never on the picture (PostViews.tsx). */}
+      <PostViewsBadge views={views} label={viewsToday !== undefined ? 'views today' : undefined} />
+      {/* Centre on centre, measured (the owner, 2026-12-09: "centrally is what is important"). The row centres
+          the marks' box on the label's line, but the number's ink sits above the middle of its line (room is
+          kept below for letters that hang, and "17.1K views" has none), so untouched the marks ride 0.71px
+          below the number's centre on the phone (13px label) and 0.35px on desktop (12px). These two lifts
+          put the middle of star and share on the middle of the number to within 0.01px; the marks are taller
+          than the number, so they overhang it equally above and below. The lifts belong to the label's sizes
+          in PostViews.tsx: change a size there and these must be measured again. */}
+      <div className="flex shrink-0 -translate-y-[0.71px] items-center gap-4 lg:-translate-y-[0.35px]">
         <button
           type="button"
           aria-label={saved ? 'Remove from Watchlist' : 'Save to Watchlist'}
@@ -242,9 +263,11 @@ export function noCoinWords(post: Post): { title: string; note: string } {
   return { title: 'No coin yet', note: 'Nothing has been minted from this post' }
 }
 
-export function CoinFooter({ post, showMatchedTime }: { post: Post; showMatchedTime?: boolean }) {
+export function CoinFooter({ post, showMatchedTime, match }: { post: Post; showMatchedTime?: boolean; match?: { tokenId: string; matchedMin: number } }) {
   const [open, setOpen] = useState(false)
-  const token = post.tokenId ? coinService.getById(post.tokenId) : undefined
+  /* A Just matched row shows its match's coin, which can be one we pushed that the card no longer names. */
+  const matchToken = match ? coinService.getById(match.tokenId) : undefined
+  const token = matchToken ?? (post.tokenId ? coinService.getById(post.tokenId) : undefined)
   const similar = post.similar.map((id) => coinService.getById(id)!).sort((a, b) => (b.mcap ?? -1) - (a.mcap ?? -1))
   const words = noCoinWords(post)
   const toggle = () => {
@@ -252,7 +275,7 @@ export function CoinFooter({ post, showMatchedTime }: { post: Post; showMatchedT
     setOpen((o) => !o)
   }
 
-  if (token) return <MatchedCoinRow token={token} matchedMin={showMatchedTime ? post.matchedMin : undefined} />
+  if (token) return <MatchedCoinRow token={token} matchedMin={match && matchToken ? match.matchedMin : showMatchedTime ? post.matchedMin : undefined} />
 
   /* An unsure post the feed counted coins for offers them, as the phone's "See N coins": the list comes with the post's sheet. */
   const claimed = similar.length > 0 ? similar.length : (post.claimCount ?? 0)
@@ -307,14 +330,21 @@ export function PostCard({
   isNew,
   active,
   showMatchedTime,
+  match,
+  viewsToday,
 }: {
   post: Post
   isNew?: boolean
   active?: boolean
   showMatchedTime?: boolean
+  /** The desktop's Just matched: the coin matched and how long ago (postService.getMatch). */
+  match?: { tokenId: string; matchedMin: number }
+  /** The desktop's Most viewed: views gained today, shown in place of the total (postService.getViewsToday). */
+  viewsToday?: number
 }) {
   const nav = useNav()
-  const cardViews = useLiveViews(post)
+  /* The owner's row (features/owner): drawn only once the service said this sign-in is the owner. */
+  const owner = useIsOwner()
   return (
     <article
       onClick={() => nav.openPost(post.id)}
@@ -330,10 +360,11 @@ export function PostCard({
             <PostHeader post={post} />
             <PostText post={post} className="ios-subhead pr-1 text-pretty text-fg lg:pr-[22px] lg:text-12 lg:leading-[1.35] lg:tracking-normal" />
           </div>
-          <PostMedia post={post} views={cardViews} />
-          <EngagementRow post={post} onSurface={active} hideViews={Boolean(post.media)} />
+          <PostMedia post={post} />
+          <EngagementRow post={post} viewsToday={viewsToday} />
         </div>
-        <CoinFooter post={post} showMatchedTime={showMatchedTime} />
+        <CoinFooter post={post} showMatchedTime={showMatchedTime} match={match} />
+        {owner && <OwnerPostStrip post={post} />}
       </div>
     </article>
   )

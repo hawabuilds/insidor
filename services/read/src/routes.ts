@@ -24,12 +24,14 @@
 
 
 import { badgeChart, badgeFeed, type BadgePics, type Caps } from './badge.ts';
+import { coinCapsReply, type CoinCaps } from './coin-caps.ts';
 import { coinAbout, type AboutDeps } from './coin-about.ts';
 import { coinHolders, type HoldersDeps } from './coin-holders.ts';
 import { coinMarket, type MarketDeps } from './market.ts';
 import { FEED_PAGE_FEEDS, FEED_PAGE_SIZE, FEED_PAGE_SQL, FOR_YOU_PAGE_SQL, FOR_YOU_START_SQL, feedPage, forYouKeptFrom, parseCursor, startCursor } from './feed-page.ts';
 import { createNarrativeLists, parseNarrativeList } from './narrative-sorts.ts';
 import { createSorts, parseSort } from './post-sorts.ts';
+import { createDesktopColumns } from './desktop-columns.ts';
 import { createRunningCoins } from './running-coins.ts';
 import { isCallsWindow, type createCalls } from './calls.ts';
 import { createLaunchOdds } from './launch-odds.ts';
@@ -90,6 +92,8 @@ export interface Deps {
   readonly tradeCard?: TradeCard;
   /** The phone's post sheet (post-sheet.ts) and narrative sheet (story-sheet.ts). Absent: /post/:id/sheet and /story/:id/sheet are 404s. */
   readonly postSheet?: PostSheet;
+  /** The website's desktop No coin and Just matched pages, first pages kept 15 s (desktop-columns.ts). Absent: read every time. */
+  readonly desktopColumns?: ReturnType<typeof createDesktopColumns>;
   /** For You's Trending and Most viewed (post-sorts.ts), kept per projector run. Absent: worked out on every request. */
   readonly sorts?: ReturnType<typeof createSorts>;
   /** The Narratives tab's lists (narrative-sorts.ts), ranked once per board tick. Absent: ranked on every request. */
@@ -108,6 +112,8 @@ export interface Deps {
   readonly badgePics?: BadgePics;
   /** Market caps for the badge feed's unread coin rows (badge.ts `Caps`). Absent: those rows keep their dash. */
   readonly badgeCaps?: Caps;
+  /** Each asked coin's market cap now and when it was read (coin-caps.ts). Absent: /coins/caps is a 404. */
+  readonly coinCaps?: CoinCaps;
 }
 
 /*
@@ -691,11 +697,21 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
       return reply === null ? NOT_FOUND : json(200, reply);
     }
     if (segments.length === 3 && head === 'rising' && param !== undefined && segments[2] === 'older') return await risingOlder(param, rawUrl, deps);
+    /* The website's desktop columns No coin and Just matched, by join and by match (desktop-columns.ts). Only For You has them. */
+    if (segments.length === 3 && head === 'rising' && param === 'fyp' && (segments[2] === 'arrivals' || segments[2] === 'matches')) {
+      const before = new URLSearchParams(rawUrl.split('?')[1] ?? '').get('before');
+      const column = deps.desktopColumns ?? createDesktopColumns();
+      const reply = await column((sql, params) => deps.db.query(sql, params ?? []), segments[2], before, parseCursor, (cards) => withCardAdditions(deps.db, cards));
+      return reply === null ? BAD_REQUEST : json(200, reply);
+    }
 
     /* Every narrative, dead ones included, a page at a time: the tab's All time list. */
     if (segments.length === 3 && head === 'narratives' && param !== undefined && segments[2] === 'all') return await allNarratives(param, rawUrl, deps);
     /* The online meme wars between countries: the tab's umbrella. */
     if (segments.length === 3 && head === 'narratives' && param !== undefined && segments[2] === 'fights') return await fightNarratives(param, deps);
+
+    /* Each asked coin's market cap now (coin-caps.ts): the watchlist, the wallet and the alert rows. */
+    if (deps.coinCaps !== undefined && segments.length === 2 && head === 'coins' && param === 'caps') return await coinCapsReply(new URLSearchParams(rawUrl.split('?')[1] ?? '').get('ids'), deps.coinCaps);
 
     /* The running coins strip on For You and the Narratives tab (running-coins.ts). */
     if (segments.length === 2 && head === 'running' && param === 'coins') return json(200, await (deps.runningCoins ?? createRunningCoins())(deps.db));

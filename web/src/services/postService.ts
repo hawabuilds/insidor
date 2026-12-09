@@ -69,15 +69,27 @@ export const postService = {
 
   getStream(stream: StreamKind, source: SourceFilter, tick: number, revealedUpTo = tick): Post[] {
     const cap = Math.min(tick, revealedUpTo)
+    /*
+     * The desktop's No coin and Just matched: the service's own order — by when each post joined For You,
+     * and by the moment of each match (data/live/store.ts `loadDesktopColumns`). Nothing re-sorts them here.
+     */
+    if (stream === 'unmatched' || stream === 'matched') {
+      const ids = stream === 'unmatched' ? live.desktop.arrivals : live.desktop.matches.map((m) => m.id)
+      return ids.flatMap((id) => {
+        const p = postById.get(id)
+        if (!p) return []
+        if ((live.desktop.arrived.get(id) ?? 0) > cap) return []
+        if (stream === 'unmatched' && p.tokenId) return []
+        if (source !== 'all' && this.getAccountById(p.accountId).platform !== source) return []
+        return [p]
+      })
+    }
     const shown = POSTS.filter((p) => {
       /* A post the person scrolled down to stays listed however old it is (data/live/store.ts `loadMore`). */
-      if (p.postedMin > LIVE_WINDOW_MIN && stream !== 'matched' && !live.older.has(p.id)) return false
+      if (p.postedMin > LIVE_WINDOW_MIN && !live.older.has(p.id)) return false
       if ((p.arrivesAt ?? 0) > cap) return false
       if (source !== 'all' && this.getAccountById(p.accountId).platform !== source) return false
-      if (stream === 'matched') return Boolean(p.tokenId)
-      if (!live.feed.has(p.id)) return false
-      if (stream === 'unmatched') return !p.tokenId
-      return true
+      return live.feed.has(p.id)
     })
     /* The service's own order, and only the posts it put on that list. */
     if (stream === 'trending' || stream === 'mostViewed') {
@@ -91,13 +103,28 @@ export const postService = {
 
   getPendingArrivals(stream: StreamKind, source: SourceFilter, tick: number, revealedUpTo: number): Post[] {
     if (stream === 'trending' || stream === 'mostViewed') return []
+    if (stream === 'unmatched' || stream === 'matched') {
+      return this.getStream(stream, source, tick, tick).filter((p) => {
+        const at = live.desktop.arrived.get(p.id)
+        return at !== undefined && at > revealedUpTo
+      })
+    }
     return POSTS.filter((p) => {
       if (p.arrivesAt === undefined || p.arrivesAt > tick || p.arrivesAt <= revealedUpTo) return false
       if (!live.feed.has(p.id)) return false
-      if (stream === 'unmatched' && p.tokenId) return false
-      if (stream === 'matched' && !p.tokenId) return false
       return source === 'all' || this.getAccountById(p.accountId).platform === source
     })
+  },
+
+  /** The coin a Just matched row shows and how long ago it was matched: the match's, which can be a pushed coin the card no longer names. */
+  getMatch(postId: string): { tokenId: string; matchedMin: number } | undefined {
+    const m = live.desktop.matches.find((x) => x.id === postId)
+    return m ? { tokenId: m.tokenId, matchedMin: Math.max(0, (Date.now() - m.at) / 60_000) } : undefined
+  },
+
+  /** Views a Most viewed post gained today: the number that list is ordered by. */
+  getViewsToday(postId: string): number | undefined {
+    return live.gainedToday.get(postId)
   },
 
   /** The views we last read. They move when the read service reads the post again, not in between. */

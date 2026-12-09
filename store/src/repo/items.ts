@@ -16,6 +16,7 @@ import type { Item, CounterSet, Fingerprint, Judgement, MediaRef, Millis } from 
 import { JUDGE_EVIDENCE } from '@insidor/contracts';
 import type { ItemId, SourceId } from '@insidor/contracts/ids.ts';
 import type { ItemRepo } from '@insidor/contracts/ports/store.ts';
+import { FEED_LANES } from '@insidor/contracts/ports/platform.ts';
 import type { CoinModelTarget } from '@insidor/contracts/policy.ts';
 
 import type { Db } from '../client.ts';
@@ -117,6 +118,90 @@ const SELECT_ITEM = `${SELECT_ITEM_COLUMNS}
  * fingerprints it has (append only, never updated). Equal versions, equal `Item`.
  */
 const ITEM_VERSION = `public.item.xmin::text || '/' || (select count(*) from public.item_fingerprint f where f.item_id = public.item.item_id)::text`;
+
+/**
+ * ★ HOW `catchAllUnscored` READS ITS PAGE (2026-12-09, the database at 93% CPU). The answer is one
+ * filter — observed, first seen since `at`, credited to the lane (or any lane, or backfilled), some
+ * reach reading at the floor, never judged, not junk-skipped — newest first. Only the way it is read
+ * changed, and the old statement's rows were compared with these on the live database.
+ *
+ * The scorer asks it eight times a pass over the last day (every lane, the watch lane, six finder
+ * lanes) and early judging three times a minute over two hours; about 390k calls had cost 114k
+ * seconds. Two costs dominated:
+ *
+ *   - a narrow lane over the day walked every post first seen in it (~32k item rows, ~30k buffers)
+ *     to find a few hundred credited ones. Over a window longer than `LANE_FROM_CREDITS_AFTER_MS`, a
+ *     lane that is not a catch-all feed lane (FEED_LANES) has its page read from its credits
+ *     (internal.item_found_by: one pass over ~4.4k pages, the lane's rows since `at`, then each post
+ *     by key) — ~7k buffers. A credit is written after
+ *     its post is stored, by every writer (`markFoundBy`, `creditJudged`), so `found_at` is never
+ *     before `first_seen_at`: measured 2026-12-09 over ten days and 270k credits, the earliest was
+ *     0.6 s after. `FOUND_BEFORE_SEEN_SLACK` keeps an hour's margin anyway; a credit older than that
+ *     before its post would be left out of this page. A short window (early judging's two hours,
+ *     ~2.6k posts) is still walked, and so is a catch-all lane at any window: the walk stops at the
+ *     page's limit, and 'all' credits ~18k posts a day, so read from its credits a day's page took
+ *     seconds where the walk took 0.2 s (measured). Which shape is a plan choice only; the rows match.
+ *   - the walk checked each post's reach readings before whether it was judged, so every judged
+ *     post in reach of the page (~3k a read) paid an observation lookup it could not use. The walk
+ *     now asks "judged?" first (a CASE, which Postgres evaluates in order; an anti-join it would put
+ *     after the scan's own filter): 6.2k reach lookups a read became 2.9k.
+ *
+ * Changing either without re-measuring brings back the slow plan, not a wrong answer.
+ */
+const LANE_FROM_CREDITS_AFTER_MS = 6 * 60 * 60_000;
+const FOUND_BEFORE_SEEN_SLACK = `interval '1 hour'`;
+
+/** The `catchAllUnscored` statement for these arguments: the same rows in every shape (above). */
+export function catchAllUnscoredQuery(a: {
+  readonly at: Millis;
+  readonly limit: number;
+  readonly minReach: number | null;
+  readonly lane: string | null;
+  readonly notJunkSkipped: boolean;
+  readonly nowMs: number;
+}): { readonly sql: string; readonly params: readonly unknown[] } {
+  const reached = `($3::double precision is null
+                    or exists (select 1 from public.observation o
+                                where o.item_id = public.item.item_id and o.kind = 'reach' and o.value >= $3))`;
+  const judged = `exists (select 1 from internal.post_judgement j where j.item_id = public.item.item_id)`;
+  const junk = `exists (select 1 from internal.junk_skip s where s.item_id = public.item.item_id)`;
+  if (a.lane !== null && !(FEED_LANES as readonly string[]).includes(a.lane) && a.nowMs - a.at > LANE_FROM_CREDITS_AFTER_MS) {
+    return {
+      sql: `select public.item.item_id, ${ITEM_VERSION} as v
+              from internal.item_found_by f
+              join public.item on public.item.item_id = f.item_id
+             where f.lane = $4 and f.found_at >= $1::timestamptz - ${FOUND_BEFORE_SEEN_SLACK}
+               and origin = 'observed'
+               and first_seen_at >= $1
+               and ${reached}
+               and not ${judged}
+               ${a.notJunkSkipped ? `and not ${junk}` : ''}
+             order by first_seen_at desc
+             limit $2`,
+      params: [toTimestamp(a.at), a.limit, a.minReach, a.lane],
+    };
+  }
+  /* The credit is asked first, inside the CASE (outside it Postgres joins it after the scan's filter):
+     one hashed pass over the credits rules out much of the window more cheaply than "judged?". */
+  const found = `exists (select 1 from internal.item_found_by f where f.item_id = public.item.item_id${a.lane === null ? '' : ' and f.lane = $4'})`;
+  const backfilled = `exists (select 1 from internal.item_backfill b where b.item_id = public.item.item_id)`;
+  const laneCredit = a.lane === null ? `when not (${found} or ${backfilled}) then false` : `when not ${found} then false`;
+  /* Past the first WHEN a post is credited or backfilled, so "(credited and reached) or backfilled"
+     is "backfilled or reached" — the credits are not hashed a second time. */
+  const credited = a.lane === null ? `${backfilled} or ${reached}` : reached;
+  return {
+    sql: `select item_id, ${ITEM_VERSION} as v from public.item
+           where origin = 'observed'
+             and first_seen_at >= $1
+             and case ${laneCredit}
+                      when ${judged} then false
+                      ${a.notJunkSkipped ? `when ${junk} then false` : ''}
+                      else ${credited} end
+           order by first_seen_at desc
+           limit $2`,
+    params: a.lane === null ? [toTimestamp(a.at), a.limit, a.minReach] : [toTimestamp(a.at), a.limit, a.minReach, a.lane],
+  };
+}
 
 /** A held post unused this long is dropped: the stages read the last day's posts, and a post leaves that window. */
 const HELD_ITEM_IDLE_MS = 60 * 60_000;
@@ -433,21 +518,8 @@ export class PgItemRepo implements ItemRepo {
        left out, or it would be scored again every pass and crowd the page. Only set by the scorer
        while the filter is on and a fit was read from 0091, so the table is known to exist. */
     /* Ids and versions under the page's own filter and order; posts whole only when not held (`#held`). */
-    const picked = await this.#db.query<{ item_id: string; v: string }>(
-      `select item_id, ${ITEM_VERSION} as v from public.item
-        where origin = 'observed'
-          and first_seen_at >= $1
-          and ((exists (select 1 from internal.item_found_by f where f.item_id = public.item.item_id and ($4::text is null or f.lane = $4))
-                and ($3::double precision is null
-                     or exists (select 1 from public.observation o
-                                 where o.item_id = public.item.item_id and o.kind = 'reach' and o.value >= $3)))
-               or ($4::text is null and exists (select 1 from internal.item_backfill b where b.item_id = public.item.item_id)))
-          and not exists (select 1 from internal.post_judgement j where j.item_id = public.item.item_id)
-          ${notJunkSkipped ? 'and not exists (select 1 from internal.junk_skip s where s.item_id = public.item.item_id)' : ''}
-        order by first_seen_at desc
-        limit $2`,
-      [toTimestamp(at), limit, minReach, lane],
-    );
+    const { sql, params } = catchAllUnscoredQuery({ at, limit, minReach, lane, notJunkSkipped, nowMs: Date.now() });
+    const picked = await this.#db.query<{ item_id: string; v: string }>(sql, params);
     return this.#heldItems(picked);
   }
 

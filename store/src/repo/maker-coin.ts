@@ -4,7 +4,8 @@
  * of the author's recent posts that may carry one.
  *
  * Its own repo because the three reads serve one step and are each a handful of rows; folded into the
- * item repo they would grow that class for one caller. It writes nothing: the push goes through the
+ * item repo they would grow that class for one caller. Its one write is the post a push was sent for
+ * (internal.maker_coin_post, 0218), so the token page can show it; the push itself goes through the
  * owner-alert queue like the key people's.
  *
  * ★ "pump" IN THE WORDS IS ONLY A SIEVE. A launchpad address ends in it, so a post without it cannot
@@ -105,5 +106,14 @@ export class PgMakerCoinRepo {
       [authorKey, new Date(sinceMs).toISOString(), limit],
     );
     return rows.map((r) => r.body);
+  }
+
+  /** Keep `itemId` as the coin's maker post. The first push wins: a coin already holding one keeps it. */
+  async recordPost(address: string, itemId: string, atMs: number): Promise<void> {
+    await this.#db.query(
+      `insert into internal.maker_coin_post (asset_key, address, item_id, pushed_at) values ($1, $2, $3, $4)
+       on conflict (asset_key) do nothing`,
+      [`solana:${address}`, address, itemId, new Date(atMs).toISOString()],
+    );
   }
 }

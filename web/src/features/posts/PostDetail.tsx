@@ -21,6 +21,7 @@ import { postService } from '@/services/postService'
 import type { Post, Token } from '@/types/domain'
 import { noCoinWords, PostMedia, SimilarCoinRow } from './PostCard'
 import { PostText } from './PostText'
+import { postLink } from './postLink'
 import { AUTO_BUY_OPEN } from '@/lib/features'
 
 export function PostDetail({ post }: { post: Post }) {
@@ -36,6 +37,7 @@ export function PostDetail({ post }: { post: Post }) {
   const narrativeStats = narrative ? narrativeService.getStats(narrative.id, tick) : undefined
   const nav = useNav()
   const token = post.tokenId ? coinService.getById(post.tokenId) : undefined
+  const source = postLink(post, author.handle)
   const similar = post.similar.map((id) => coinService.getById(id)!).sort((x, y) => (y.mcap ?? -1) - (x.mcap ?? -1))
 
   return (
@@ -53,25 +55,24 @@ export function PostDetail({ post }: { post: Post }) {
               <span className="shrink-0">{compact(author.followers)} followers</span>
             </div>
           </div>
-          <button
-            type="button"
-            aria-label={`Open on ${author.platform === 'x' ? 'X' : 'TikTok'}`}
-            title={`Open on ${author.platform === 'x' ? 'X' : 'TikTok'}`}
-            onClick={() =>
-              toast.info(`Opening on ${author.platform === 'x' ? 'X' : 'TikTok'}`, {
-                id: 'source-post',
-                description: `@${author.handle}`,
-                duration: 2200,
-              })
-            }
-            className="group inline-flex shrink-0 items-center justify-center gap-2 rounded-pill bg-raised px-4 py-2 text-fg-2 transition-[background-color,color,transform] duration-150 hover:bg-raised-hover hover:text-fg active:scale-[0.96]"
-          >
-            <PlatformIcon platform={author.platform} size={12} className="text-current" />
-            <ArrowUpRight
-              className="size-3.5 text-fg-3 transition-[color,transform] duration-150 group-hover:translate-x-[0.5px] group-hover:-translate-y-[0.5px] group-hover:text-fg"
-              strokeWidth={1.6}
-            />
-          </button>
+          {/* Opens this exact post on X or TikTok (the owner, 2026-12-09); hidden when we hold no
+              address for it, rather than opening something that is not the post. */}
+          {source !== null && (
+            <a
+              href={source}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open this post on ${author.platform === 'x' ? 'X' : 'TikTok'}`}
+              title={`Open on ${author.platform === 'x' ? 'X' : 'TikTok'}`}
+              className="group inline-flex shrink-0 items-center justify-center gap-2 rounded-pill bg-raised px-4 py-2 text-fg-2 transition-[background-color,color,transform] duration-150 hover:bg-raised-hover hover:text-fg active:scale-[0.96]"
+            >
+              <PlatformIcon platform={author.platform} size={12} className="text-current" />
+              <ArrowUpRight
+                className="size-3.5 text-fg-3 transition-[color,transform] duration-150 group-hover:translate-x-[0.5px] group-hover:-translate-y-[0.5px] group-hover:text-fg"
+                strokeWidth={1.6}
+              />
+            </a>
+          )}
         </div>
 
         <div className="mt-4">

@@ -312,3 +312,47 @@ test('★ picks: whole rows only for subjects whose digest changed; the rest fro
   assert.equal(third.get('n2')?.address, 'B');
   assert.deepEqual(third.get('n1'), first.get('n1'));
 });
+
+test('★ named coins: one statement for every ask, each ask\'s rows back to it, promotions read once per kept coin', async () => {
+  const sent: { sql: string; params: readonly unknown[] }[] = [];
+  const db: Db = {
+    query: async <R>(sql: string, params: readonly unknown[] = []): Promise<R[]> => {
+      sent.push({ sql, params });
+      if (sql.includes('with c as materialized')) {
+        return [
+          { i: 0, address: 'A', name: 'Cat', ticker: 'CAT', launched_at: '2026-12-01T00:00:00Z', cap: 9, liq: 1, at: '2026-12-09T00:00:00Z', asset_key: 'k:A' },
+          { i: 2, address: 'A', name: 'Cat', ticker: 'CAT', launched_at: '2026-12-01T00:00:00Z', cap: 9, liq: 1, at: '2026-12-09T00:00:00Z', asset_key: 'k:A' },
+          { i: 2, address: 'B', name: 'Dog', ticker: 'DOG', launched_at: null, cap: null, liq: null, at: null, asset_key: 'k:B' },
+        ] as R[];
+      }
+      if (sql.includes('from unnest($1::text[]) as d(asset_key)')) return [{ asset_key: 'k:A', promo: 'a cat' }, { asset_key: 'k:B', promo: null }] as R[];
+      if (sql.includes('pr.promo')) return [{ address: 'A', name: 'Cat', ticker: 'CAT', launched_at: null, cap: 9, liq: 1, at: null, promo: 'a cat' }] as R[];
+      throw new Error(`unexpected statement: ${sql}`);
+    },
+  };
+  const repo = new PgOneCoinRepo(db);
+  const got = await repo.coinsNamed([[' Cat '], ['  '], ['Cat', 'Big Dog!']], 50);
+  assert.equal(sent.length, 2, 'one statement for the coins, one for the kept coins\' promotions');
+  /* The union of the asks' keys, and each ask's own keys tagged with its index; the blank ask asks nothing. */
+  assert.deepEqual(sent[0]?.params.slice(0, 6), [['cat', 'big dog!'], ['CAT', 'BIGDOG'], [0, 0, 2, 2, 2, 2], ['n', 't', 'n', 'n', 't', 't'], ['cat', 'CAT', 'cat', 'big dog!', 'CAT', 'BIGDOG'], 50]);
+  assert.deepEqual(sent[1]?.params, [['k:A', 'k:B']]);
+  assert.deepEqual(got.map((rows) => rows.map((r) => [r.address, r.promo])), [[['A', 'a cat']], [], [['A', 'a cat'], ['B', null]]]);
+  assert.equal(got[0]?.[0]?.launchedAtMs, Date.parse('2026-12-01T00:00:00Z'));
+
+  /* Windowed asks carry their own windows, and the union of them bounds the coins read. */
+  sent.length = 0;
+  await repo.coinsLaunchedBetween([{ names: ['Cat'], words: [], fromMs: 1_000, toMs: 2_000 }, { names: [], words: ['dog'], fromMs: 500, toMs: 1_500 }], 500);
+  assert.deepEqual(sent[0]?.params.slice(5), [[0, 1], [new Date(1_000).toISOString(), new Date(500).toISOString()], [new Date(2_000).toISOString(), new Date(1_500).toISOString()], new Date(500).toISOString(), new Date(2_000).toISOString(), 500]);
+  assert.ok(sent[0]?.sql.includes('n.launched_at >= $9 and n.launched_at < $10') && sent[0]?.sql.includes('x.rn <= $11'));
+  /* One ask with anything to ask (the runner's all-time names, a pass's lone new post): the one-ask statement, as before. */
+  sent.length = 0;
+  assert.deepEqual((await repo.coinsNamed([[''], ['Cat']], 50)).map((rows) => rows.map((r) => r.address)), [[], ['A']]);
+  assert.deepEqual(sent.map((x) => x.params), [[['cat'], ['CAT'], 50]]);
+  sent.length = 0;
+  await repo.coinsLaunchedBetween([{ names: ['Cat'], words: ['dog'], fromMs: 1_000, toMs: 2_000 }], 500);
+  assert.deepEqual(sent.map((x) => x.params), [[['cat'], ['CAT', 'DOG'], 500, new Date(1_000).toISOString(), new Date(2_000).toISOString()]]);
+  assert.ok(sent[0]?.sql.includes('n.launched_at >= $4 and n.launched_at < $5'));
+  sent.length = 0;
+  assert.deepEqual(await repo.coinsNamed([[], ['']], 50), [[], []], 'nothing to ask');
+  assert.equal(sent.length, 0, 'and no statement');
+});

@@ -288,7 +288,11 @@ export function TradePanel({
         </div>
       </Squircle>
 
-      {!connected ? (
+      {!connected && wallet.restoring ? (
+        <Button variant="primary" size="lg" className="mt-6" full disabled>
+          Loading your wallet…
+        </Button>
+      ) : !connected ? (
         <Button variant="primary" size="lg" className="mt-6" full onClick={() => setAuthPrompt(signedIn ? 'wallet' : 'signin')}>
           {signedIn ? 'Connect wallet to trade' : 'Log in to trade'}
         </Button>

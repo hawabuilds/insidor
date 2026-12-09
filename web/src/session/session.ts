@@ -17,7 +17,12 @@
  *   4. ★ A RETURNING MEMBER NEVER LOOKS SIGNED OUT WHILE THE SESSION COMES BACK. The sign-in
  *      code loads after the first screen; a browser that was let in before is treated as a
  *      member for that moment. If the session is gone the answer becomes `out` and the browser
- *      is forgotten.
+ *      is forgotten. Two moments of that return used to show the wrong screen (the owner,
+ *      2026-12-09, Safari after a while signed in: "Connect wallet", then "Signing you in",
+ *      then the app): the sign-in provider can say "signed out" for a moment while it renews
+ *      an old session, so on a let-in browser that answer is only believed after RENEW_GRACE_MS;
+ *      and the sign-up check being unread is not a reason to hold a let-in member at the door.
+ *      Signing out here is believed at once.
  *
  * What breaks if changed carelessly: `member` is the only gate that unlocks the wallet and the
  * member features. Treating `invite`, `waitlist` or `unchecked` as signed in would let someone
@@ -61,6 +66,8 @@ export type Session = {
 const ENTERED_KEY = 'insidor.entered'
 const CODE_KEY = 'insidor.invite'
 const ASK_AGAIN_MS = 60_000
+/** How long a let-in browser waits for an old session to come back before it believes "signed out". */
+const RENEW_GRACE_MS = 8_000
 
 const kept = (key: string): string | null => {
   try {
@@ -92,19 +99,39 @@ let place: Place | null = null
 let refusal: string | null = null
 let status: SignUpStatus | null = null
 let me: Me | null = null
+/*
+ * ★ MY OWN CARD IS KEPT FOR THE NEXT LOAD (the owner, 2026-12-09: "sometimes when i refresh the app it
+ * shows the sample profile"). The member service is asked on every load, and until it answered the
+ * screens drew a placeholder face, name and banner. The last card read is kept in this browser with
+ * the account it belongs to and shown at once for that account only; the fresh answer replaces it.
+ * Signing out forgets it.
+ */
+const ME_KEY = 'insidor.me'
+function keptMe(account: string): Me | null {
+  try {
+    const v = JSON.parse(kept(ME_KEY) ?? 'null')
+    return v && v.account === account && v.card && typeof v.card === 'object' ? (v.card as Me) : null
+  } catch {
+    return null
+  }
+}
+const keepMe = (account: string, card: Me | null) => keep(ME_KEY, card === null ? null : JSON.stringify({ account, card }))
 /** Which account the answers above are for, so one person's answers are never shown to the next. */
 let askedFor: string | null = null
 let asking = 0
+/* Set while a let-in browser waits out a "signed out" that may only be a session being renewed. */
+let renewing: ReturnType<typeof setTimeout> | null = null
 
 function gateOf(state: WalletState): Gate {
   if (!SIGN_IN_CONFIGURED) return 'out'
   if (state.kind === 'connected') {
-    if (access === 'in') return signUp === 'unknown' ? 'holding' : signUp === 'needed' ? 'onboarding' : 'member'
+    if (access === 'in') return signUp === 'unknown' ? (entered ? 'member' : 'holding') : signUp === 'needed' ? 'onboarding' : 'member'
     if (access === 'unknown') return entered ? 'member' : 'holding'
     return access === 'out' ? 'invite' : access === 'waiting' ? 'waitlist' : 'unchecked'
   }
   if (state.kind === 'connecting') return entered ? 'member' : 'holding'
   if (state.kind === 'unavailable') return entered ? 'member' : 'out'
+  if (state.kind === 'disconnected' && renewing !== null) return 'member'
   return 'out'
 }
 
@@ -180,6 +207,7 @@ async function loadMe(account: string) {
     const card = await syncMe(wallet.identity()?.pictureUrl ?? null)
     if (askedFor === account) {
       me = card
+      keepMe(account, card)
       publish()
     }
   } catch {
@@ -198,19 +226,39 @@ function forget() {
   me = null
 }
 
+function leave() {
+  if (renewing !== null) clearTimeout(renewing)
+  renewing = null
+  forget()
+  keep(ME_KEY, null)
+  if (entered) {
+    entered = false
+    keep(ENTERED_KEY, null)
+  }
+}
+
 function onWallet(state: WalletState) {
-  if (state.kind === 'connected') {
+  if (state.kind !== 'disconnected' && renewing !== null) {
+    clearTimeout(renewing)
+    renewing = null
+  }
+  if (state.kind === 'disconnected' && entered) {
+    /* Maybe only a session being renewed: stay as we are for a moment, then believe it. */
+    if (renewing === null)
+      renewing = setTimeout(() => {
+        renewing = null
+        if (wallet.state().kind === 'disconnected') leave()
+        publish()
+      }, RENEW_GRACE_MS)
+  } else if (state.kind === 'connected') {
     if (askedFor !== state.account) {
       forget()
       askedFor = state.account
+      me = keptMe(state.account)
       void ask(state.account)
     }
   } else if (state.kind === 'disconnected' || state.kind === 'refused' || state.kind === 'failed') {
-    forget()
-    if (entered) {
-      entered = false
-      keep(ENTERED_KEY, null)
-    }
+    leave()
   }
   publish()
 }
@@ -280,9 +328,15 @@ export const session = {
   /** My profile changed on this screen. */
   setMe(card: Me) {
     me = card
+    if (askedFor !== null) keepMe(askedFor, card)
     publish()
   },
-  signOut: () => wallet.disconnect(),
+  /* Believed at once: the browser is forgotten before the provider is told, so no grace applies. */
+  signOut: () => {
+    leave()
+    publish()
+    return wallet.disconnect()
+  },
 }
 
 export const useSession = (): Session => useSyncExternalStore(session.subscribe, session.get)

@@ -12,7 +12,7 @@ export function AuthShell({
   children: ReactNode
 }) {
   return (
-    <div className="relative flex min-h-[100svh] w-full flex-col items-center justify-center overflow-x-hidden bg-black px-5 py-20 text-[#f1f1f1] selection:bg-[#9945ff]/40 lg:py-16">
+    <div className="auth-frame relative flex w-full flex-col items-center justify-center overflow-x-hidden bg-black px-5 py-20 text-[#f1f1f1] selection:bg-[#9945ff]/40 lg:py-16">
       <div
         aria-hidden
         className="insidor-aura-in pointer-events-none fixed inset-0 hidden lg:block"
@@ -27,7 +27,7 @@ export function AuthShell({
         }}
       />
 
-      <div className="fixed top-0 left-0 z-20 flex items-center px-[16px] py-[24px] lg:px-[84px] lg:py-[36px]">
+      <div className="fixed top-0 left-0 z-20 flex items-center px-[16px] py-[24px] [--auth-pad:24px] lg:px-[84px] lg:py-[36px] lg:[--auth-pad:36px]" style={{ paddingTop: 'calc(var(--auth-pad) + env(safe-area-inset-top))' }}>
         <Reveal trigger="mount" y={-8} delay={0.04} duration={0.5}>
           <button
             type="button"

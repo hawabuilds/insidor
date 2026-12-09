@@ -23,8 +23,9 @@
  * ★ COULD NOT READ IS SAID, NOT DRAWN AS "OFF". Until the alert settings are read the rows are
  * not shown at all: a row of switches all off would read as the member's choice.
  *
- * ★ NO PUSH FROM THIS BROWSER. There is no service worker here, so phone pushes are turned on in
- * the phone app; this screen says how many of the member's devices the service holds.
+ * ★ PUSH TO THIS DEVICE is one switch at the top of Notifications (features/notifications/
+ * usePushSwitch.ts, public/sw.js); it is ON only when the alert service holds a device for the member
+ * and this browser holds a subscription.
  *
  * What breaks if changed carelessly: a row writes ALL of its switches together (the phone's
  * grouping); splitting a group here would leave the phone's row half on.
@@ -60,9 +61,13 @@ import { useAlertSettings, type AlertSettings, type AlertSettingsLoad } from '@/
 import { COULD_NOT_ASK } from '@/session/social'
 import type { SourceFilter } from '@/types/domain'
 import { AUTO_BUY_OPEN } from '@/lib/features'
+import { AdminPage } from '@/features/owner/AdminPage'
+import { useIsOwner } from '@/features/owner/ownerStore'
+import { ShieldCheck } from 'lucide-react'
+import { usePushSwitch } from '@/features/notifications/usePushSwitch'
 
-type SettingsSection = 'trading' | 'autobuy' | 'alerts' | 'wallet' | 'account'
-type MobileSubPage = 'trading' | 'autobuy' | 'alerts' | 'wallet' | null
+type SettingsSection = 'trading' | 'autobuy' | 'alerts' | 'wallet' | 'account' | 'admin'
+type MobileSubPage = 'trading' | 'autobuy' | 'alerts' | 'wallet' | 'admin' | null
 
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Zap }[] = [
   { id: 'trading', label: 'Trading', icon: Zap },
@@ -93,10 +98,9 @@ const rowOn = (r: AlertRow, s: AlertSettings) => r.keys.every((k) => s.on[k] ===
 const BROWSER_KEPT = 'Kept in this browser only.'
 
 function pushWords(s: AlertSettings): string {
-  if (!s.push.available) return 'Phone pushes aren’t being sent right now. Alerts are still listed in Activity.'
-  if (s.push.devices === null) return 'Phone pushes are turned on in the Insidor phone app. This browser doesn’t push.'
-  if (s.push.devices === 0) return 'No phone of yours is set up for pushes yet. Turn them on in the Insidor phone app; this browser doesn’t push.'
-  return `${s.push.devices === 1 ? '1 device of yours gets' : `${s.push.devices} devices of yours get`} these as pushes, set up in the Insidor phone app. This browser doesn’t push.`
+  if (!s.push.available) return 'Pushes aren’t being sent right now. Alerts are still listed in Activity.'
+  if (s.push.devices === null || s.push.devices === 0) return 'No device of yours gets pushes yet. Turn them on above.'
+  return `${s.push.devices === 1 ? '1 device of yours gets' : `${s.push.devices} devices of yours get`} these as pushes.`
 }
 
 const FEED_LABELS: Record<SourceFilter, string> = {
@@ -308,6 +312,8 @@ export function SettingsView() {
   } = useStore()
   const [section, setSection] = useState<SettingsSection>('trading')
   const [mobilePage, setMobilePage] = useState<MobileSubPage>(null)
+  /* Admin (features/owner/AdminPage.tsx) is listed only once the member service said this sign-in is the owner. */
+  const owner = useIsOwner()
   const [feedSheetOpen, setFeedSheetOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   /* Asked only once the sign-in is truly back (the address is known): before that there is no token to send. */
@@ -352,6 +358,8 @@ export function SettingsView() {
   const balanceWords = balanceRead ? `${sol(balance, 2)} SOL` : DASH
 
   const alertsLoad = alertSettings.load
+  /* Pushes to this device (features/notifications/usePushSwitch.ts), on both layouts. */
+  const pushSwitch = usePushSwitch(alertsLoad.state === 'ready' ? alertsLoad.value : null, alertSettings.retry)
   const alertsSummary = (() => {
     if (alertsLoad.state === 'failed') return 'Couldn’t be read'
     if (alertsLoad.state !== 'ready') return undefined
@@ -423,6 +431,12 @@ export function SettingsView() {
                 onClick={() => setFeedSheetOpen(true)}
               />
             </SettingsGroup>
+
+            {owner && (
+              <SettingsGroup>
+                <SettingsRow icon={<ShieldCheck className="size-4" strokeWidth={1.6} />} label="Admin" value="Owner only" chevron onClick={() => setMobilePage('admin')} />
+              </SettingsGroup>
+            )}
             </div>
 
             <div className="mt-auto pt-4">
@@ -532,6 +546,17 @@ export function SettingsView() {
 
         {mobilePage === 'alerts' && (
           <MobileSubScreen title="Notifications" onBack={() => setMobilePage(null)}>
+            {alertsLoad.state === 'ready' && (
+              <SettingsGroup title="This device" footer={pushSwitch.line}>
+                {pushSwitch.can && (
+                  <SettingsRow
+                    label="Push notifications"
+                    onClick={pushSwitch.toggle}
+                    right={<ToggleSwitch label="Push notifications" checked={pushSwitch.on} onChange={pushSwitch.toggle} />}
+                  />
+                )}
+              </SettingsGroup>
+            )}
             <AlertSettingsBody
               load={alertsLoad}
               retry={alertSettings.retry}
@@ -551,6 +576,12 @@ export function SettingsView() {
               onRow={setAlertRow}
               onUnmute={() => changeAlerts({ muted: false })}
             />
+          </MobileSubScreen>
+        )}
+
+        {owner && mobilePage === 'admin' && (
+          <MobileSubScreen title="Admin" onBack={() => setMobilePage(null)}>
+            <AdminPage />
           </MobileSubScreen>
         )}
 
@@ -617,7 +648,7 @@ export function SettingsView() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside className="flex w-[240px] shrink-0 flex-col justify-between border-r border-line p-4">
           <nav className="flex flex-col gap-1" aria-label="Settings sections">
-            {SECTIONS.map((s) => {
+            {[...SECTIONS, ...(owner ? [{ id: 'admin' as const, label: 'Admin', icon: ShieldCheck }] : [])].map((s) => {
               const Icon = s.icon
               const active = section === s.id
               return (
@@ -755,6 +786,27 @@ export function SettingsView() {
                   </p>
                 </div>
 
+                {alertsLoad.state === 'ready' && (
+                  <div className="flex flex-col gap-2">
+                    <h3 className="text-12 leading-4 text-fg-3">This device</h3>
+                    {pushSwitch.can && (
+                      <Squircle
+                        cornerRadius={16}
+                        cornerSmoothing={0.6}
+                        stroke="var(--color-line)"
+                        strokeWidth={1}
+                        strokePosition="inside"
+                        className="overflow-hidden bg-canvas"
+                      >
+                        <SettingRow label="Push notifications" hint="Your alerts as pushes in this browser" onClick={pushSwitch.toggle}>
+                          <Checkbox label="Push notifications" checked={pushSwitch.on} onChange={pushSwitch.toggle} />
+                        </SettingRow>
+                      </Squircle>
+                    )}
+                    <p className="text-12 leading-4 text-fg-4">{pushSwitch.line}</p>
+                  </div>
+                )}
+
                 <AlertSettingsBody
                   load={alertsLoad}
                   retry={alertSettings.retry}
@@ -824,6 +876,16 @@ export function SettingsView() {
                     <div className="text-14 leading-5 text-fg-3">Your wallet is still loading</div>
                   )}
                 </Squircle>
+              </div>
+            )}
+
+            {owner && section === 'admin' && (
+              <div className="flex flex-col gap-6">
+                <div>
+                  <h2 className="text-18 font-medium leading-5 text-fg">Admin</h2>
+                  <p className="mt-1.5 text-12 leading-4 text-fg-3">Your owner tools. Calls here change the feed for everyone.</p>
+                </div>
+                <AdminPage />
               </div>
             )}
 

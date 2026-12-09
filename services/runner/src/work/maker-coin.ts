@@ -16,7 +16,8 @@
  *             `minTrades1h` or it waits for the next pass while the post is still in the window
  *   4. about  the coin is one that linked the maker's post, or shares a name or ticker with one, or is
  *             named in this post's own words (`aboutMaker`)
- *   5. push   to everyone, as the launch push (`coin_launched`, `makerPost` in the facts)
+ *   5. push   to everyone, as the launch push (`coin_launched`, `makerPost` in the facts), and keep
+ *             the post as the coin's maker post (internal.maker_coin_post, 0218) for its token page
  *
  * ★ NO JUDGE IS ASKED. The address is in the maker's own words, so there is nothing to guess: no
  * name search, no coin-and-post question, nothing spent. That is also why the `about` rule and the
@@ -136,7 +137,7 @@ export function makerFacts(post: AddressPost, coin: CoinSearchHit): Record<strin
 }
 
 export interface MakerCoinDeps {
-  readonly repo: Pick<PgMakerCoinRepo, 'addressPosts' | 'coinedPosts' | 'authorTexts'>;
+  readonly repo: Pick<PgMakerCoinRepo, 'addressPosts' | 'coinedPosts' | 'authorTexts' | 'recordPost'>;
   readonly search: CoinSearch;
   /** Null: nothing is pushed (the rest still runs and logs). */
   readonly push: KeyPeoplePush | null;
@@ -233,9 +234,16 @@ async function tell(deps: MakerCoinDeps, post: AddressPost, coin: CoinSearchHit)
     const alert = { kind: 'coin_launched', subject: coin.address, rung: 0, facts: makerFacts(post, coin), href: `/#/token/solana:${coin.address}` };
     for (const userId of ids) await deps.push.queue(userId, alert);
     deps.log.info('maker coin: pushed', { itemId: post.itemId, by: post.handle, coin: coin.address, ticker: coin.ticker, mcUsd: coin.marketCapUsd, people: ids.length });
-    return true;
   } catch (e) {
     deps.log.error('maker coin: the push was not queued; tried again next pass', { itemId: post.itemId, err: errorText(e) });
     return false;
   }
+  /* After the queue, never before: a push that failed is tried again, and only a sent one names the
+     coin's post. A failed write loses the token page's post, never the push. */
+  try {
+    await deps.repo.recordPost(coin.address, post.itemId, deps.now());
+  } catch (e) {
+    deps.log.warn('maker coin: the post was not kept as the coin\'s post', { itemId: post.itemId, coin: coin.address, err: errorText(e) });
+  }
+  return true;
 }

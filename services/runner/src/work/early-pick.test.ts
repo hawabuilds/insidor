@@ -62,8 +62,8 @@ const repoOf = (w: World): OneCoinDeps['repo'] =>
     watched: async () => new Set<string>(),
     tradeFacts: async () => null,
     marketFacts: async () => w.market,
-    coinsNamed: async () => [],
-    coinsLaunchedBetween: async () => [],
+    coinsNamed: async (asks: readonly unknown[]) => asks.map(() => []),
+    coinsLaunchedBetween: async (asks: readonly unknown[]) => asks.map(() => []),
     picks: async (_k: string, ids: readonly string[]) => new Map([...w.picks].filter(([id]) => ids.includes(id))),
     writePicks: async (kind: string, picks: readonly PickWrite[]) => {
       if (kind !== 'post') return 0;

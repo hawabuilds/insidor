@@ -60,8 +60,8 @@ function fakeRepo(w: World): OneCoinDeps['repo'] {
     watched: async (addresses) => new Set(addresses.filter((a) => w.watched.some((x) => x.address === a))),
     tradeFacts: async () => w.trades,
     marketFacts: async () => new Map([...w.market].map(([a, m]) => [a, { ...m, liquidityUsd: m.liquidityUsd ?? null }] as const)),
-    coinsNamed: async () => w.named,
-    coinsLaunchedBetween: async (_names, _words, fromMs, toMs) => w.prior.filter((c) => c.launchedAtMs !== null && c.launchedAtMs >= fromMs && c.launchedAtMs < toMs),
+    coinsNamed: async (asks) => asks.map(() => w.named),
+    coinsLaunchedBetween: async (asks) => asks.map(({ fromMs, toMs }) => w.prior.filter((c) => c.launchedAtMs !== null && c.launchedAtMs >= fromMs && c.launchedAtMs < toMs)),
     picks: async (_kind, ids) => new Map([...w.picks].filter(([id]) => ids.includes(id))),
     writePicks: async (_kind, picks, previous) => {
       w.writes.push(...picks);
@@ -290,6 +290,40 @@ test('★ a later coin that only shares the name does not take the post from the
   w.market.set('ESAB', { capUsd: 578_000, peakCapUsd: 578_000, readAtMs: NOW, liquidityUsd: 72_000 });
   await oneCoinPass(deps(w, NOW + MIN), newOneCoinState());
   assert.equal(w.picks.get('x:kim')?.address, 'ESAB');
+});
+
+test('★ new posts\' lookback coins are read for a batch of posts at once, each post given its own answer; a failed batch is read one post at a time', async () => {
+  const P = DEFAULT_POLICY.oneCoin;
+  const posts: RecentPost[] = Array.from({ length: 12 }, (_, i) => ({ ...post, itemId: `x:${i}`, judgeNames: [i === 11 ? 'Waffle' : 'Pancake'], guessNames: [] }));
+  const big = (address: string, name: string): ExistingCoinRow => ({ address, name, ticker: name.toUpperCase(), launchedAtMs: NOW - 3 * 24 * 60 * MIN, capUsd: 400_000, readAtMs: NOW - MIN, liquidityUsd: 25_000 });
+  const w = world({ posts, market: new Map([['PAN', { capUsd: 400_000, peakCapUsd: 410_000, readAtMs: NOW - MIN }], ['WAF', { capUsd: 400_000, peakCapUsd: 410_000, readAtMs: NOW - MIN }]]) });
+  const asks: { names: number; windows: { fromMs: number; toMs: number }[] }[] = [];
+  let failNext = true;
+  const d = deps(w);
+  const repo: OneCoinDeps['repo'] = {
+    ...d.repo,
+    coinsNamed: async (named) => {
+      asks.push({ names: named.length, windows: [] });
+      return named.map((names) => (names.includes('Waffle') ? [big('WAF', 'Waffle')] : [big('PAN', 'Pancake')]));
+    },
+    coinsLaunchedBetween: async (between) => {
+      asks.push({ names: between.length, windows: between.map(({ fromMs, toMs }) => ({ fromMs, toMs })) });
+      /* The first batch fails whole, as a statement past its limit would. */
+      if (failNext && between.length > 1) {
+        failNext = false;
+        throw new Error('canceling statement due to statement timeout');
+      }
+      return between.map(() => []);
+    },
+  };
+  await oneCoinPass({ ...d, repo }, newOneCoinState());
+  /* Twelve posts: the all-time names one post a statement; the lookback and stated reads a batch of ten and a batch of two each. */
+  assert.deepEqual(asks.filter((a) => a.windows.length === 0).map((a) => a.names), Array(12).fill(1));
+  assert.deepEqual(asks.filter((a) => a.windows.length > 0).map((a) => a.names), [10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 10, 2, 2]);
+  const lookback = asks.find((a) => a.windows.length > 0)!.windows[0]!;
+  assert.deepEqual(lookback, { fromMs: post.postedAtMs - P.existing.lookbackMs, toMs: post.postedAtMs - P.launchLeadMs }, 'each post asks its own window');
+  /* Each post got its own answer: the Waffle post its Waffle coin, the others the Pancake coin. */
+  assert.deepEqual(w.candidates.filter((c) => c.path === 'existing').map((c) => [c.itemId, c.address]).sort(), [...posts.map((p) => [p.itemId, p.itemId === 'x:11' ? 'WAF' : 'PAN'])].sort());
 });
 
 test('second path: a post whose coin launched long before it gets the biggest coin of its name, judged from now', async () => {

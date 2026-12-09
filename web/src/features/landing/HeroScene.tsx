@@ -52,6 +52,13 @@ export function HeroScene({ phone }: { phone: boolean }) {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
 
     const lit = Array.from(section.querySelectorAll<HTMLElement>('[data-hero-lit]'))
+    /* A phone's beam sways in CSS (HeroScene.css `hs-sway`): nothing is re-drawn from here each frame. */
+    if (phone) {
+      for (const el of lit) el.classList.add('hero-lit--phone')
+      return () => {
+        for (const el of lit) el.classList.remove('hero-lit--phone')
+      }
+    }
     let pointerX = 0.35
     let pointerY = 0.5
     let x = pointerX

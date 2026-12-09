@@ -561,7 +561,10 @@ function trackWork(repos: StageRepos, policy: Policy, tracking: TrackingDeps): S
       const climbing = fastestClimbers(paces, policy);
       const authors = await repos.authors.byKeys([...new Set(onScreen.map((i) => i.authorKey))]);
       const tiers = new Map(
-        onScreen.map((i) => [String(i.itemId), rereadTier(i.itemId, yes.has(i.itemId), authors.get(i.authorKey)?.audience?.value ?? null, facts, policy, climbing.has(String(i.itemId)))] as const),
+        onScreen.map((i) => [
+          String(i.itemId),
+          rereadTier(i.itemId, yes.has(i.itemId), authors.get(i.authorKey)?.audience?.value ?? null, facts, policy, climbing.has(String(i.itemId)), i.postedAt !== null && now - i.postedAt <= policy.track.youngWindowMin * MS_PER_MINUTE),
+        ] as const),
       );
       tierOf = tiers;
       const worth = onScreen

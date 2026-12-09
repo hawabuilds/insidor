@@ -31,7 +31,7 @@ import { Pills } from '@/components/ui/Pills'
 import { EmptyState, LiveNum } from '@/components/ui/Primitives'
 import { SwipeRevealRow } from '@/components/ui/SwipeRevealRow'
 import { PostCard } from '@/features/posts/PostCard'
-import { ensureCoin, ensureNarrative, ensurePost, narrativeById, postById, tokenById } from '@/data/live'
+import { ensureCoin, ensureNarrative, ensurePost, narrativeById, postById, tokenById, wantCaps } from '@/data/live'
 import { compact, usd } from '@/lib/format'
 import { useWatch, watchlist } from '@/session/watch'
 import { COULD_NOT_ASK } from '@/session/social'
@@ -83,6 +83,12 @@ export function WatchlistView({ embedded = false }: { embedded?: boolean } = {})
   const { signedIn, setAuthPrompt, tick, toggleWatch } = useStore()
   const watch = useWatch()
   const nav = useNav()
+  /* The starred coins' caps read live while the watchlist is open: no feed keeps them fresh (store.ts `wantCaps`). */
+  const starredCoins = watch.coins.join(',')
+  useEffect(() => {
+    wantCaps('watchlist', starredCoins === '' ? [] : starredCoins.split(','))
+    return () => wantCaps('watchlist', [])
+  }, [starredCoins])
   const [tab, setTab] = useState<WatchlistKind>('posts')
   const failed = useSavedLoaded(tab, watch[tab])
   const scrollRef = useRef<HTMLDivElement>(null)

@@ -4723,6 +4723,50 @@ export interface NotifyPolicy {
     readonly minVolume1hUsd: number;
     readonly minTrades1h: number;
   };
+  /**
+   * ★ A FOR YOU POST'S COIN ROW WAITS FOR REAL BUYING (policy.v304; the owner, 2026-12-09; services/notify
+   * coin-row-hold.ts, store 0217). The list row "Coin launched for this post … $1.7K MC" was written the moment a
+   * For You post got its first coin, which for a launchpad coin is before anyone has bought it. Now it is written
+   * once our own chart shows `minBuys` buys and `minTradedUsd` dollars traded inside `windowMs`, and says the cap
+   * of that moment. A coin already there when first seen goes out at once, as before; the rest are held, judged
+   * every pass, and given up `giveUpMs` after they were first seen.
+   *
+   * Replayed on the owner's own rows of 2-9 Dec against our minute candles (549 rows with their minutes whole;
+   * the 38 before the minute table's oldest row were left out of the rates and hold no coin that reached 10x):
+   * 82.9 rows a day -> 4.1. Of the 522 no longer written, 514 traded under $1,000 after their row and 380 never
+   * traded again; four at least doubled on our chart, the best $SUPERNOVA, 3.1x three days on with never over 9
+   * buys in ten minutes. The three that reached 10x from their row are all still written before their peak:
+   * $Jesus 1.5 hours after its row at $3.0K (the row said $1.9K; highest close after, $134.9K), $DOOM 18.5 hours
+   * after at $2.9K ($1.6K; $47.2K), $NORESTOCK at once at $4.4K ($87.2K). A floor on the row's own cap would
+   * have lost the first two.
+   *
+   *   windowMs       ten minutes. Five loses the slow starters ($Rabbit shown at $7.4K, not $3.2K); fifteen and
+   *                  thirty count a launch's opening burst for longer and write 32 and 52 rows for 27.
+   *   minTradedUsd   $500. $1,000 writes 26 rows for 27 and shows $Jesus at $3.8K and $DOOM at $4.4K: one row
+   *                  fewer, and both runners later.
+   *   minBuys        20. 30 shows $Jesus at $3.8K and $DOOM at $4.4K; 10 writes 35 rows, and none of the extra
+   *                  eight had a double left in it.
+   *   giveUpMs       two days. The held rows that came were written 0.4 to 38.6 hours after first sight, $DOOM
+   *                  at 18.5 and the last one with any rise left ($UEI, 2.4x) at 22.8; one day would have kept
+   *                  every one but the last ($FRED, 1.2x). Two leaves a sleeper twice $DOOM's wait, and keeps
+   *                  the held rows (about 80 a day) inside one read of the chart (200 coins, store 0206).
+   *
+   * ★ AN OUTAGE IS NOT A QUIET COIN. While our chart is not being written (launch.screens.outageHold.staleMs
+   * with no candle on any coin, or the read failing) nothing is judged: no row is written on a guess, none is
+   * given up, and the time is added to every held row's give-up, so each gets its two days of a live chart.
+   * Off: every row is written at first sight, as before v304; rows already held are still judged.
+   */
+  /*
+   *   minCapUsd      $5,000 (policy.v305, the owner, 2026-12-09: "get rid of" the low-cap coin rows, "increase floor
+   *                  to like 5k"). A row is written only once its coin has real buying AND our chart puts its cap at
+   *                  or over this; under it the row stays held, so a coin that climbs past it with buying is still
+   *                  written, up to the same two days. Rows already in the list under it are not listed (notify
+   *                  list.ts). Measured on the owner's rows of 2-9 Dec (314 coins): none held $100K for ten minutes
+   *                  at any cap, so the floor cost no runner there by that measure. It does write $DOOM later or not
+   *                  at all: its row came at $2.9K and its highest close after was $47.2K (about 16x), never $100K.
+   *                  0 is no floor, as before v305.
+   */
+  readonly coinRowHold: { readonly on: boolean; readonly windowMs: number; readonly minTradedUsd: number; readonly minBuys: number; readonly giveUpMs: number; readonly minCapUsd: number };
   /** Reads and writes one person may make per `windowMs`. */
   readonly perClient: number;
   readonly windowMs: number;
@@ -7396,8 +7440,18 @@ const POLICY_V1: Policy = {
      it, not when it was posted, so a video found a day late is not cut under ten hours of newer posts.
      v302 (2026-12-06, the owner: a short video plays in the app as an X video does) adds `postVideos`: the files
      of the short videos a card shows are copied into our own storage from the source's signed link, four a pass
-     and 300 a day at most, none longer than three minutes or bigger than 24 MB. Nothing else reads it. */
-  version: 'policy.v302',
+     and 300 a day at most, none longer than three minutes or bigger than 24 MB. Nothing else reads it.
+     v303 (2026-12-09, the database at 93% CPU) moves `runningCoins.keepMs` from 30 s to 120 s: the strip's
+     list is read from the database once in two minutes, not every thirty seconds. Nothing else reads it.
+     v304 (2026-12-09, the owner, of the list's "Coin launched for this post … $1.7K MC" rows: hold them, never drop
+     them) adds `notify.coinRowHold`: a For You post's first-coin row is written once our chart shows 20 buys and
+     $500 traded inside ten minutes, saying the cap then, and is given up after two days. 82.9 rows a day -> 4.1 on
+     the owner's rows of 2-9 Dec; $Jesus, $DOOM and $NORESTOCK are all still written before their peaks.
+     v305 (2026-12-09, the owner: get rid of the low-cap coin rows, "increase floor to like 5k") adds
+     `notify.coinRowHold.minCapUsd`: a row is written once its coin has real buying and a $5K cap, held under it.
+     None of the 314 coins of 2-9 Dec held $100K for ten minutes; $DOOM (row $2.9K, best close $47.2K) is written
+     later or not at all, and the $Jesus of v304's note was a copycat of the real one (4nudep46…). */
+  version: 'policy.v305',
 
   admit: {
     maxAgeMin: 240,
@@ -9205,6 +9259,7 @@ const POLICY_V1: Policy = {
     /* The owner, 2026-10-24: a saved post's first push at $20,000 traded in the last hour, the
        strip's 20 trades kept (see the type for the measurement). */
     savedPost: { minVolume1hUsd: 20_000, minTrades1h: 20 },
+    coinRowHold: { on: true, windowMs: 600_000, minTradedUsd: 500, minBuys: 20, giveUpMs: 172_800_000, minCapUsd: 5_000 }, // policy.v304: 20 buys and $500 traded in ten minutes, two days to get there; v305: and a $5K cap (see the type)
     perClient: 60,
     windowMs: 60_000,
     /* The owner, 2026-10-18: "if any language's X finds per hour drop by more than 70% ... alert me",
@@ -10465,13 +10520,20 @@ const POLICY_V1: Policy = {
      written about every minute and the board's every five to six (measured 23 Oct: 51 s and 5 m 40 s
      old), so a frame older than ten has missed a beat and its prices (already at most
      `market.readingFreshnessMs` old when written) are no longer "now". Thirty seconds of keeping:
-     For You's frame moves about once a minute. */
+     For You's frame moves about once a minute.
+     policy.v303 (2026-12-09, the database at 93% CPU): two minutes of keeping. The strip's rows
+     (public.tape_coin) cost 7.9 s of database time a read on average since 12 Oct (21,070 reads,
+     up to 59 s), 5% of all of it, and they move slower than thirty seconds: services/market writes
+     a strip coin's reading every 4.8 minutes at the median (229 s p10, 406 s p90; measured 9 Dec on
+     the 73 coins then on the view), so a kept list of two minutes is still inside one reading of
+     every coin. A coin newly clearing the strip's bars shows up to 90 s later than at thirty; the
+     launch-to-push path never reads the strip (services/notify reads no tape_coin). */
   runningCoins: {
     maxCoins: 12,
     /* An hour since 2026-10-26: the strip reads the coins of every viral post, and a picked coin off
        For You is read every few passes (services/market pickedCoins), not every minute. */
     freshMs: 3_600_000,
-    keepMs: 30_000,
+    keepMs: 120_000,
     minCapUsd: 20_000,
     minVolume24hUsd: 24_000,
     maxDrop24hPct: -50,

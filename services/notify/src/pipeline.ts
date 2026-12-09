@@ -21,6 +21,10 @@
  *                  only a launchpad coin launched after we had the post (coin-gate.ts): "launched 7d
  *                  before @mert's post" and "has the name of" (no launch time) are not news. The
  *                  post is spent all the same, so its later coins never follow as a hand-over.
+ *                  ★ Since 9 Dec (policy.v304) the row is written once the coin has real buying on our
+ *                  own chart, saying the cap then; a coin not there yet is held, never dropped
+ *                  (coin-row-hold.ts). Only WHEN it is written changed: the gate, the words and who
+ *                  gets it are as they were, and the other two below never wait.
  *   a proven coin  a coin whose own links carry the post, or whose address the poster's own profile
  *                  names (`fyp_proven`; said as the profile, never as a link) — however long after
  *                  the post first showed a coin, once per post and coin
@@ -46,6 +50,7 @@ import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts'
 
 import { coinFacts, type Quotes } from './coin-facts.ts';
 import { coinGate, coinGateFacts, scamCoins, type CoinGateFacts } from './coin-gate.ts';
+import { closeShown, coinRowHoldPass, type CoinRow } from './coin-row-hold.ts';
 import { queue, type Db } from './deliver.ts';
 import { seenKeys } from './seen.ts';
 import { checkFirstCoins } from './first-coin.ts';
@@ -307,22 +312,16 @@ async function notWatching(db: Db, everyone: readonly string[], itemId: string):
   return everyone.filter((u) => !watching.has(u));
 }
 
-/** A rising post's alert carries its poster's picture (faces.ts), saved with it; none when it cannot be read. */
-async function withPosterPictures(db: Db, proposed: readonly Proposed[]): Promise<Proposed[]> {
-  const pictures = await posterPictures(db, proposed.map((p) => p.subject));
-  return proposed.map((p) => {
-    const picture = pictures.get(p.subject);
-    return picture === undefined ? p : { ...p, facts: { ...p.facts, picture } };
-  });
-}
-
 export interface PipelinePorts {
   /** The market source (coin-facts.ts); absent: caps come from what we stored, or are left out. */
   readonly quotes?: Quotes;
   /** The owner's wallets (Policy.owner): "Your coin" on a story coin is his. */
   readonly ownerWallets?: readonly string[];
-  /** The alert policy (first-coin.ts's bound); the default policy's when absent. */
+  /** The alert policy (first-coin.ts's bound, coin-row-hold.ts's bar); the default policy's when absent. */
   readonly policy?: NotifyPolicy;
+  /** The clock the coin row hold is timed on; the machine's when absent. */
+  readonly now?: () => number;
+  readonly log?: (msg: string, f: Record<string, unknown>) => void;
 }
 
 async function listedCoins(db: Db, itemIds: readonly string[]): Promise<Map<string, ListedCoin>> {
@@ -383,6 +382,10 @@ export async function fypCoinProposals(db: Db, rows: readonly RisingRow[], event
   });
 }
 
+/** A `fyp_coin` proposal as the hold keeps it (coin-row-hold.ts), and back: the same row, whenever it is written. */
+export const coinRowOf = (p: Proposed): CoinRow => ({ itemId: p.subject, address: String(p.facts['address']), facts: p.facts });
+export const coinRowProposal = (r: CoinRow): Proposed => ({ kind: 'fyp_coin', subject: r.itemId, facts: r.facts, href: tokenHref(r.address), audience: { notWatching: r.itemId } });
+
 /** One pass over the projection. Returns how many alerts were queued. */
 export async function checkPipeline(db: Db, ports: PipelinePorts = {}): Promise<number> {
   const rising = await risingRows(db);
@@ -394,8 +397,11 @@ export async function checkPipeline(db: Db, ports: PipelinePorts = {}): Promise<
   }));
   let queued = 0;
 
-  const r = await seenSet(db, 'rising');
-  if (r.seeded) queued += await send(db, await withPosterPictures(db, newRising(rising, r.keys)));
+  /* ★ NO ROW FOR A POST JOINING FOR YOU (the owner, 2026-12-09: "remove new post joined For You"). It was
+     347 rows a day per member, three in four of the whole list, and the 12 coin launches a day that
+     reach the phone were under 3% of it; the For You tab already lists those posts, newest first. The
+     seen set is still kept current, so turning the row back on alerts only posts that join from then,
+     not the whole frame at once. `newRising` stays for that and for its tests. */
   await markSeen(db, 'rising', [SEEDED, ...rising.map((x) => x.itemId)]);
 
   const p = await seenSet(db, 'promoted');
@@ -425,7 +431,19 @@ export async function checkPipeline(db: Db, ports: PipelinePorts = {}): Promise<
   /* And no push of any of the three ever names a scam coin (coin-gate.ts `scam`). */
   const fypScam = await scamCoins(db, seededDue.map((e) => e.address));
   const due = seededDue.filter((e) => !fypScam.has(e.address) && (e.kind !== 'fyp_coin' || fypCoinPasses(e, gate)));
-  queued += await send(db, await fypCoinProposals(db, rising, due, ports), ports.ownerWallets ?? []);
+  const proposals = await fypCoinProposals(db, rising, due, ports);
+  /* ★ A coin found is written once its coin has real buying (coin-row-hold.ts): this pass's that are there already, and the held ones whose buying has come. Run every pass, new coin or not. */
+  const policy = ports.policy ?? DEFAULT_POLICY.notify;
+  const nowMs = (ports.now ?? Date.now)();
+  const hold = await coinRowHoldPass(db, proposals.filter((p) => p.kind === 'fyp_coin').map(coinRowOf), {
+    rule: policy.coinRowHold,
+    nowMs,
+    chartStaleMs: policy.launch.screens.outageHold.staleMs,
+    proven: new Set([...fp.keys, ...fyp.provenKeys]),
+    ...(ports.log === undefined ? {} : { log: ports.log }),
+  });
+  queued += await send(db, [...proposals.filter((p) => p.kind !== 'fyp_coin'), ...hold.show.map(coinRowProposal)], ports.ownerWallets ?? []);
+  await closeShown(db, hold.shown, nowMs);
   await markSeen(db, 'fyp-coin', [SEEDED, ...fyp.coinKeys]);
   await markSeen(db, 'fyp-proven', [SEEDED, ...fyp.provenKeys]);
   await markSeen(db, 'story-post', [SEEDED, ...fyp.storyKeys]);

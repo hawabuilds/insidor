@@ -23,6 +23,21 @@ import type { Db } from '../client.ts';
 import { reBrand, toMillisRequired, toTimestamp } from '../rows.ts';
 import type { TimestampColumn } from '../rows.ts';
 
+/**
+ * One post's held series: every reading at or after `from` as of the last read, the newest one's
+ * instant, and when its count last agreed with the table — at `countedAt`, over the window from
+ * `countedSince`, with every own write up to `checkedSeq` visible to it.
+ */
+interface HeldSeries {
+  readonly from: number;
+  readonly rows: Observation[];
+  newestMs: number;
+  usedAt: number;
+  countedAt: number;
+  countedSince: number;
+  checkedSeq: number;
+}
+
 interface ObservationRow {
   item_id: string;
   kind: CounterKind;
@@ -49,6 +64,15 @@ const SELECT_OBSERVATION = `
 /** A held series unused this long is dropped: a post leaves every stage's page within the hour. */
 const HELD_SERIES_IDLE_MS = 30 * 60_000;
 
+/**
+ * How long a held series goes without its count being checked against the table, when nothing this
+ * process wrote could be missing from it. The count is what notices a change made OUTSIDE this
+ * repository — post-slim's hourly delete, a tool's backfill, a second runner during a deploy — and
+ * such a change now reaches the held series within this long rather than on the next call. A change
+ * this process makes itself (`append`) is still noticed on the next call. See `seriesForItems`.
+ */
+const HELD_SERIES_RECOUNT_MS = 30 * 60_000;
+
 /** Readings written in one statement by `append`. */
 const APPEND_BATCH = 1_000;
 
@@ -58,11 +82,20 @@ export class PgObservationRepo implements ObservationRepo {
    * Series `seriesForItems` has read, by post: every reading at or after `from` as of the last
    * catch-up, and the newest reading's instant. See `seriesForItems`.
    */
-  readonly #held = new Map<string, { readonly from: number; readonly rows: Observation[]; newestMs: number; usedAt: number }>();
+  readonly #held = new Map<string, HeldSeries>();
   #sweptAt = 0;
+  readonly #now: () => number;
+  /** Bumped by each own write a held series may lack; a series is current up to the value it was last checked at. */
+  #seq = 0;
+  /** By post: the newest own write its held series may lack (`#seq` at the write). */
+  readonly #marks = new Map<string, number>();
+  /** By post: `seriesForItems` calls in flight on it, whose answer may predate a write landing now. */
+  readonly #reading = new Map<string, number>();
 
-  constructor(db: Db) {
+  /** `now` is the clock the held series' ages are kept by: the wall clock, a fake one in tests. */
+  constructor(db: Db, now: () => number = Date.now) {
     this.#db = db;
+    this.#now = now;
   }
 
   /**
@@ -123,8 +156,31 @@ export class PgObservationRepo implements ObservationRepo {
         cols,
       );
       written += rows.length;
+      this.#markOwnWrites(batch);
     }
     return written;
+  }
+
+  /**
+   * After a write has COMMITTED: flag each post whose held series could now lack one of these
+   * readings, so the next `seriesForItems` checks its count rather than waiting out
+   * `HELD_SERIES_RECOUNT_MS`. A reading newer than the held newest needs no flag — the next catch-up
+   * fetches it — unless a read on that post is in flight, whose answer (taken before this commit) may
+   * raise the newest past it or replace the series whole. A reading already held needs none either.
+   * Flagging one too many costs one post's count; flagging one too few serves a series short.
+   */
+  #markOwnWrites(batch: readonly Observation[]): void {
+    for (const o of batch) {
+      const id = String(o.itemId);
+      const s = this.#held.get(id);
+      const inFlight = this.#reading.has(id);
+      if (s === undefined && !inFlight) continue;
+      if (s !== undefined && !inFlight) {
+        if (o.capturedAt > s.newestMs) continue;
+        if (s.rows.some((x) => x.capturedAt === o.capturedAt && x.kind === o.kind)) continue;
+      }
+      this.#marks.set(id, ++this.#seq);
+    }
   }
 
   /** The previous reading a rate is differenced against. */
@@ -184,17 +240,31 @@ export class PgObservationRepo implements ObservationRepo {
     itemIds: readonly ItemId[],
     sinceMs: Millis,
   ): Promise<ReadonlyMap<ItemId, readonly Observation[]>> {
-    const found = new Map<ItemId, Observation[]>();
-    if (itemIds.length === 0) return found;
+    if (itemIds.length === 0) return new Map();
     const ids = [...new Set(itemIds.map(String))];
-    const now = Date.now();
+    for (const id of ids) this.#reading.set(id, (this.#reading.get(id) ?? 0) + 1);
+    try {
+      return await this.#seriesForItems(ids, sinceMs);
+    } finally {
+      for (const id of ids) {
+        const n = (this.#reading.get(id) ?? 1) - 1;
+        if (n <= 0) this.#reading.delete(id);
+        else this.#reading.set(id, n);
+      }
+    }
+  }
+
+  async #seriesForItems(ids: readonly string[], sinceMs: Millis): Promise<ReadonlyMap<ItemId, readonly Observation[]>> {
+    const found = new Map<ItemId, Observation[]>();
+    const now = this.#now();
 
     /* ★ HELD SERIES, CAUGHT UP RATHER THAN RE-READ. TRACK, DETECT and the sorters ask for the same
        posts' week of readings every pass — ~5,000 rows a read, 350M rows in nine days, almost all
        of them returned the pass before. A series held from at or before `sinceMs` is brought up to
-       date with the readings after its newest, then its count inside the window is checked
-       against the table's: readings are append only, so equal counts mean the same rows, and a
-       post whose count differs (a late reading, or post-slim's delete) is read whole again. */
+       date with the readings after its newest, then (when something could have changed, below) its
+       count inside the window is checked against the table's: readings are append only, so equal
+       counts mean the same rows, and a post whose count differs (a late reading, or post-slim's
+       delete) is read whole again. */
     const covered = ids.filter((id) => {
       const s = this.#held.get(id);
       return s !== undefined && s.from <= sinceMs;
@@ -220,19 +290,42 @@ export class PgObservationRepo implements ObservationRepo {
         else s.rows.push(o);
         if (o.capturedAt > s.newestMs) s.newestMs = o.capturedAt;
       }
-      const counts = await this.#db.query<{ item_id: string; n: number }>(
-        `select item_id, count(*)::int as n from public.observation
-          where item_id = any($1::text[]) and captured_at >= $2 group by item_id`,
-        [covered, toTimestamp(sinceMs)],
-      );
-      const counted = new Map(counts.map((c) => [c.item_id, Number(c.n)] as const));
-      for (const id of covered) {
+      /* ★ COUNTED ONLY WHEN SOMETHING COULD HAVE CHANGED (2026-12-09). The count was 10% of all
+         database time: sort-top hands over all ~20,000 For You posts every five minutes, four in five
+         with no reading in the week, and each post's count is a probe into cold index pages — a call
+         waited 40-75 s on disk. Kinds in the condition do not help (measured: more pages, not fewer).
+         Now a post is counted when this process wrote a reading its series may lack (`append`'s
+         flag), when this window reaches further back than the last count did, or when its last count
+         is `HELD_SERIES_RECOUNT_MS` old — the one thing that changed: a delete or write from outside
+         this process reaches the series within that, not on the next call. */
+      const due = covered.filter((id) => {
         const s = this.#held.get(id);
-        const mine = s === undefined ? -1 : s.rows.reduce((n, o) => n + (o.capturedAt >= sinceMs ? 1 : 0), 0);
-        if (mine !== (counted.get(id) ?? 0)) reread.add(id);
+        return s === undefined || (this.#marks.get(id) ?? 0) > s.checkedSeq || sinceMs < s.countedSince || now - s.countedAt >= HELD_SERIES_RECOUNT_MS;
+      });
+      if (due.length > 0) {
+        /* Every write flagged before this is sent is committed, so the count's snapshot sees it. */
+        const seqAtSend = this.#seq;
+        const counts = await this.#db.query<{ item_id: string; n: number }>(
+          `select item_id, count(*)::int as n from public.observation
+            where item_id = any($1::text[]) and captured_at >= $2 group by item_id`,
+          [due, toTimestamp(sinceMs)],
+        );
+        const counted = new Map(counts.map((c) => [c.item_id, Number(c.n)] as const));
+        for (const id of due) {
+          const s = this.#held.get(id);
+          const mine = s === undefined ? -1 : s.rows.reduce((n, o) => n + (o.capturedAt >= sinceMs ? 1 : 0), 0);
+          if (s === undefined || mine !== (counted.get(id) ?? 0)) {
+            reread.add(id);
+            continue;
+          }
+          s.countedAt = now;
+          s.countedSince = sinceMs;
+          s.checkedSeq = Math.max(s.checkedSeq, seqAtSend);
+        }
       }
     }
     if (reread.size > 0) {
+      const seqAtSend = this.#seq;
       const rows = await this.#db.query<ObservationRow>(
         `${SELECT_OBSERVATION}
           where item_id = any($1::text[]) and captured_at >= $2
@@ -242,7 +335,15 @@ export class PgObservationRepo implements ObservationRepo {
       const fresh = new Map<string, Observation[]>([...reread].map((id) => [id, []] as const));
       for (const row of rows) fresh.get(row.item_id)?.push(toObservation(row));
       for (const [id, list] of fresh) {
-        this.#held.set(id, { from: sinceMs, rows: list, newestMs: list.reduce((m, o) => Math.max(m, o.capturedAt), sinceMs), usedAt: now });
+        this.#held.set(id, {
+          from: sinceMs,
+          rows: list,
+          newestMs: list.reduce((m, o) => Math.max(m, o.capturedAt), sinceMs),
+          usedAt: now,
+          countedAt: now,
+          countedSince: sinceMs,
+          checkedSeq: seqAtSend,
+        });
       }
     }
 
@@ -277,6 +378,10 @@ export class PgObservationRepo implements ObservationRepo {
     if (now - this.#sweptAt >= HELD_SERIES_IDLE_MS) {
       this.#sweptAt = now;
       for (const [k, s] of this.#held) if (now - s.usedAt >= HELD_SERIES_IDLE_MS) this.#held.delete(k);
+      for (const [k, seq] of this.#marks) {
+        const s = this.#held.get(k);
+        if ((s === undefined || seq <= s.checkedSeq) && !this.#reading.has(k)) this.#marks.delete(k);
+      }
     }
     return found;
   }

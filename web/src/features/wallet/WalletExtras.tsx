@@ -399,7 +399,7 @@ export function TradeHistoryList({ address, filter, onFilter, onOpenCoin }: { ad
                       <div className="ios-callout truncate font-normal text-fg">{headline(h, f.label)}</div>
                       <div className="ios-footnote mt-0.5 truncate text-fg-3" title={formatTime(new Date(h.at), true)}>
                         {dayAndTime(h.at)}
-                        {h.marketCapUsd !== null ? ` · ${usd(h.marketCapUsd)} MC` : ''}
+                        {h.marketCapUsd !== null ? ` · ${usd(h.marketCapUsd)} MC at fill` : ''}
                       </div>
                     </div>
                   </div>

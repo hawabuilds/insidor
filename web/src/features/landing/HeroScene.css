@@ -86,6 +86,21 @@
   0%, 100% { opacity: 0.35; transform: scale(0.92); }
   50% { opacity: 1; transform: scale(1.08); }
 }
+.hs--phone .hs-ray {
+  /* On a phone the beam's sway is a rotation the graphics chip does by itself (the owner, 2026-12-09:
+     "the animation beam moves glitchy on mobile"). Re-drawing a blurred conic gradient at a new angle
+     every frame, as the desktop does, stutters on an iPhone. */
+  --hs-ang: 219deg;
+  transform-origin: 86.2% 44.5%;
+  animation: hs-sway 7.5s ease-in-out infinite alternate;
+  will-change: transform;
+}
+@keyframes hs-sway {
+  from { transform: rotate(-19deg); }
+  to { transform: rotate(19deg); }
+}
+/* The smoke's warp filter is the costliest thing on the page; a phone shows the smoke still. */
+.hs--phone .hs-smoke { filter: none; }
 .hs-ray {
   position: absolute;
   inset: 0;
@@ -131,6 +146,20 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+/* On a phone the light moves across the words with the beam's sway, in CSS (no per-frame script):
+   a white spot on a lavender ground, as on desktop, sliding left and right in step with hs-sway. */
+.hero-lit--phone {
+  background: radial-gradient(closest-side, #fff 0%, #fff 35%, #d9d1f3 100%) no-repeat, #d9d1f3;
+  background-size: 70% 220%, 100% 100%;
+  background-position: 0% 50%, 0 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: hero-lit-sway 7.5s ease-in-out infinite alternate;
+}
+@keyframes hero-lit-sway {
+  from { background-position: 0% 50%, 0 0; }
+  to { background-position: 100% 50%, 0 0; }
 }
 .hero-wordmark {
   background: linear-gradient(90deg, #b79bff, #fff);

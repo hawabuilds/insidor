@@ -6,6 +6,7 @@ import { usePresence } from '@/components/ui/Overlay'
 import { Pills } from '@/components/ui/Pills'
 import { postService } from '@/services/postService'
 import { searchService, type SearchScope } from '@/services/searchService'
+import { RunningNow } from './RunningNow'
 import { flattenSearchResults, SearchResultsList, type SearchItem } from './SearchResults'
 
 const SCOPES: { value: SearchScope; label: string }[] = [
@@ -16,9 +17,11 @@ const SCOPES: { value: SearchScope; label: string }[] = [
   { value: 'people', label: 'People' },
 ]
 
-export function useSearchSelect(after: () => void) {
+export function useSearchSelect(after: () => void, query?: () => string) {
   const nav = useNav()
   return (item: SearchItem) => {
+    /* What was typed is remembered once a result is opened (searchService recent searches). */
+    if (query) searchService.addRecent(query())
     after()
     if (item.kind === 'coin') nav.openToken(item.id)
     else if (item.kind === 'post') nav.openPost(item.id)
@@ -104,11 +107,15 @@ export function SearchBody({
                 </div>
               ))}
             </div>
+            <RunningNow />
           </div>
         ) : (
+          <div>
+          <RunningNow />
           <div className="px-6 py-11 text-center">
             <p className="text-14 leading-4 font-normal text-fg lg:font-medium">No recent searches</p>
             <p className="mt-2 text-12 leading-[1.4] text-fg-3">Search a ticker, handle, narrative, or contract address.</p>
+          </div>
           </div>
         )
       ) : items.length === 0 ? (
@@ -138,7 +145,7 @@ export function GlobalSearch({ compact }: { compact?: boolean }) {
   const { mounted, leaving } = usePresence(open, 130)
   const items = flattenSearchResults(searchService.browse(q, scope))
   const close = () => (setOpen(false), setQ(''), input.current?.blur())
-  const select = useSearchSelect(close)
+  const select = useSearchSelect(close, () => q)
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {

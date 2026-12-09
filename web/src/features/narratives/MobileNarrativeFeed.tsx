@@ -20,6 +20,9 @@ import type { Post, Token } from '@/types/domain'
 import { AUTO_BUY_OPEN } from '@/lib/features'
 import type { NarrativeList } from '@/data/live'
 import { NARRATIVE_LISTS, useNarrativeList } from './useNarrativeList'
+import { useIsOwner } from '@/features/owner/ownerStore'
+import { NotANarrativeButton, useHiddenNarratives } from '@/features/owner/OwnerNarrative'
+import { VideoMark } from '@/features/posts/VideoMark'
 
 type NarrativeSort = NarrativeList
 
@@ -51,14 +54,7 @@ function MobilePostSlide({ post, eager }: { post: Post; eager: boolean }) {
             <LiveNum>{compact(views)}</LiveNum>
             <span className="ml-1 font-normal text-fg/80">views</span>
           </span>
-          {post.media.kind === 'video' && (
-            <span
-              aria-hidden
-              className="pointer-events-none absolute right-2 bottom-2 inline-flex size-6 items-center justify-center rounded-full bg-black/70 text-fg backdrop-blur-md ring-1 ring-inset ring-white/15"
-            >
-              <Play className="translate-x-[0.5px] size-2.5 fill-current" strokeWidth={1.6} />
-            </span>
-          )}
+          <VideoMark video={post.video} isVideo={post.media.kind === 'video'} markClass="right-2 bottom-2 size-6" />
         </div>
       ) : (
         <div className="flex items-center justify-between border-b border-line px-3 py-2">
@@ -209,6 +205,7 @@ function PrimaryCoinMeta({ token }: { token: Token }) {
 
 function MobileNarrativeCard({ stats }: { stats: NarrativeStats }) {
   const { isWatched, toggleWatch, ruleFor, ensureWallet } = useStore()
+  const owner = useIsOwner()
   const nav = useNav()
   const [coinsOpen, setCoinsOpen] = useState(false)
   const [shared, setShared] = useState(false)
@@ -347,6 +344,13 @@ function MobileNarrativeCard({ stats }: { stats: NarrativeStats }) {
           </div>
         </div>
 
+        {/* The owner's "Not a narrative" (features/owner/OwnerNarrative.tsx), only once the service said this is the owner. */}
+        {owner && (
+          <div className="flex pt-2">
+            <NotANarrativeButton storyId={narrative.id} />
+          </div>
+        )}
+
         {extraCoinEntries.length > 0 && (
           <div className="mt-2.5 flex flex-col">
             <button
@@ -398,7 +402,9 @@ export function MobileNarrativeFeed() {
   /* The service's own order for the chosen list (useNarrativeList.ts). */
   const [drawnAll, setDrawnAll] = useState(false)
   const list = useNarrativeList(sort, drawnAll)
-  const rows = list.ids.map((id) => narrativeService.getStats(id, tick))
+  /* A narrative the owner called Not a narrative leaves the list at once (features/owner/OwnerNarrative.tsx). */
+  const { hidden: hiddenNarratives } = useHiddenNarratives()
+  const rows = list.ids.filter((id) => !hiddenNarratives.has(id)).map((id) => narrativeService.getStats(id, tick))
 
   const { visibleCount, hasMore, sentinelRef } = useInfiniteSlice(rows.length, sort, 8, 8)
   const visibleRows = rows.slice(0, visibleCount)

@@ -130,6 +130,8 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
   return (
     <div className="min-h-screen bg-black text-[#f1f1f1] selection:bg-[#9945ff]/40">
       <header
+        /* Below the phone's status bar in a home-screen app, which draws the page under it (the owner, 2026-12-09). */
+        style={{ paddingTop: 'env(safe-area-inset-top)' }}
         className={`fixed inset-x-0 top-0 z-50 transition-[background-color,border-color] duration-200 ${
           navSolid
             ? 'border-b border-white/[0.06] bg-black/92 lg:bg-black/80 lg:backdrop-blur-xl'
@@ -410,7 +412,7 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
                   className="flex items-center gap-[12px] pt-1 lg:gap-[16px] lg:pt-0 lg:pl-[8px]"
                 >
                   <a
-                    href="https://x.com"
+                    href="https://x.com/insidorapp"
                     target="_blank"
                     rel="noreferrer"
                     aria-label="Insidor on X"
@@ -423,15 +425,15 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
                     />
                   </a>
                   <a
-                    href="https://discord.com"
+                    href="https://t.me/insidorapp"
                     target="_blank"
                     rel="noreferrer"
-                    aria-label="Insidor on Discord"
+                    aria-label="Insidor on Telegram"
                     className="opacity-85 transition-opacity hover:opacity-100"
                   >
                     <img
                       alt=""
-                      src="/assets/landing/icon-discord.svg"
+                      src="/assets/landing/icon-telegram-plane.svg"
                       className="size-[14px] lg:size-[20px]"
                     />
                   </a>

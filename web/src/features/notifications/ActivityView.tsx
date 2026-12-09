@@ -35,12 +35,13 @@ import { useNav } from '@/app/router'
 import { Button } from '@/components/ui/Button'
 import { Pills } from '@/components/ui/Pills'
 import { EmptyState } from '@/components/ui/Primitives'
-import { ensureCoin, ensureNarrative, ensurePost, postById, tokenById } from '@/data/live'
+import { ensureCoin, ensureNarrative, ensurePost, postById, tokenById, wantCaps } from '@/data/live'
 import { pic } from '@/data/live/read'
 import { ago } from '@/lib/format'
 import { alerts, useInbox, type Alert } from '@/session/alerts'
 import { COULD_NOT_ASK } from '@/session/social'
 import type { NotificationKind } from '@/types/domain'
+import { liveCapText } from './liveCap'
 import { markAllNoticesRead, noticeKind } from './notices'
 
 const icons: Record<NotificationKind, IconSvgElement> = {
@@ -80,6 +81,14 @@ export function ActivityList({
   const list = inbox.alerts.filter((n) => filter === 'all' || n.unread)
   const isPopover = variant === 'popover'
   const now = Date.now()
+  /* The listed rows' coins, their caps read live while the list is open (liveCap.ts, store.ts `wantCaps`). */
+  const rowCoins = [...new Set(list.map((n) => n.coin).filter((c): c is string => c !== null))].slice(0, 60).join(',')
+  useEffect(() => {
+    const screen = `alerts:${variant}`
+    wantCaps(screen, rowCoins === '' ? [] : rowCoins.split(','))
+    return () => wantCaps(screen, [])
+  }, [rowCoins, variant])
+  const capNow = (n: Alert): number | null => (n.coin === null ? null : (tokenById.get(n.coin)?.mcap ?? null))
 
   if (inbox.state === 'off') {
     return (
@@ -188,7 +197,7 @@ export function ActivityList({
                       : `ios-subhead lg:text-12 lg:leading-4 lg:tracking-normal ${n.unread ? 'font-normal text-fg lg:font-medium' : 'text-fg-2'}`
                   }`}
                 >
-                  {n.title}
+                  {liveCapText(n.title, capNow(n))}
                 </span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <span className={isPopover ? 'text-12 leading-4 whitespace-nowrap text-fg-3' : 'ios-caption-1 whitespace-nowrap text-fg-3 lg:text-12 lg:leading-4'}>
@@ -198,7 +207,7 @@ export function ActivityList({
                 </div>
               </div>
               <p className={isPopover ? 'clamp-2 mt-1 text-12 leading-[1.35] text-fg-3' : 'ios-footnote clamp-2 mt-0.5 text-fg-3 lg:mt-1 lg:text-12 lg:leading-[1.35] lg:tracking-normal'}>
-                {n.body}
+                {liveCapText(n.body, capNow(n))}
               </p>
             </div>
           </li>
