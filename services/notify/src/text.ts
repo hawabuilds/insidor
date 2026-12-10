@@ -347,6 +347,16 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
         const said = words !== null ? `"${words}".` : 'A new post.';
         return { title: `${who === '' ? 'The poster' : who} posted ${possessive(ticker(f))} address`, body: market.length === 0 ? said : `${said} ${market.join(', ')}.` };
       }
+      /* ★ An older coin that moved when its poster posted again (comeback-push.ts): "@saylor posted again, and
+         $LAURA is moving" / '"Déjà FUD". $16K cap, $6K when they posted.' Facts only: who posted, the coin, its cap
+         now and at the post — never why we tied them. */
+      if (f['comeback'] === true) {
+        const v = n(f['mcUsd']);
+        const before = n(f['baselineUsd']);
+        const market = [v === null || v <= 0 ? null : `$${compact(v)} cap`, before === null || before <= 0 ? null : `$${compact(before)} when they posted`].filter((x): x is string => x !== null);
+        const said = words !== null ? `"${words}".` : 'A new post.';
+        return { title: `${who === '' ? 'The poster' : who} posted again, and ${ticker(f)} is moving`, body: market.length === 0 ? said : `${said} ${market.join(', ')}.` };
+      }
       if (f['keyPerson'] === true) {
         const v = n(f['mcUsd']);
         const traded = n(f['volume1hUsd']);
@@ -372,6 +382,19 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
           return v === null || v <= 0 ? '' : ` $${compact(v)}`;
         };
         return { title: `PvP on ${from}: ${now} just passed ${first}`, body: `${now}${at(f['mcUsd'])}, ${first}${at(f['firstMcUsd'])}. Tap to see both.` };
+      }
+      /* ★ A rival catching up with the leading coin of a post already pushed (pvp-race-push.ts): "PvP on @cb_doge's
+         post: $KJI is catching up with $KIJ" / "$KJI $30K, $KIJ $45K. Tap to see both." Both caps of one minute. */
+      if (f['pvpHeadsUp'] === true) {
+        const from = who === '' ? 'a post on For You' : `${possessive(who)} post`;
+        const sym = (v: unknown, other: string): string => (typeof v === 'string' && v.trim() !== '' ? `$${v.trim().replace(/^\$/, '')}` : other);
+        const now = sym(f['symbol'], 'A new coin');
+        const first = sym(f['firstSymbol'], 'the first coin');
+        const at = (usd: unknown): string => {
+          const v = n(usd);
+          return v === null || v <= 0 ? '' : ` $${compact(v)}`;
+        };
+        return { title: `PvP on ${from}: ${now} is catching up with ${first}`, body: `${now}${at(f['mcUsd'])}, ${first}${at(f['firstMcUsd'])}. Tap to see both.` };
       }
       /* ★ PvP (launch.ts pvpRivals): "PvP on @cb_doge's post: 2 coins" / "$Marvin $132K vs $Marvin the Martian $35K. Tap to see both." */
       if (Array.isArray(f['pvp']) && f['pvp'].length > 0) {

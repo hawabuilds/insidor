@@ -1,7 +1,8 @@
 /**
  * What the maker step reads (services/runner work/maker-coin.ts, Policy.feed.makerCoin): the posts just
- * found that may carry a launchpad address, an author's earlier posts that coins linked, and the words
- * of the author's recent posts that may carry one.
+ * found that may carry a launchpad address, an author's earlier posts that coins linked, the words
+ * of the author's recent posts that may carry one, and the makers whose posts are being coined now
+ * (the maker watch's list).
  *
  * Its own repo because the three reads serve one step and are each a handful of rows; folded into the
  * item repo they would grow that class for one caller. Its one write is the post a push was sent for
@@ -106,6 +107,29 @@ export class PgMakerCoinRepo {
       [authorKey, new Date(sinceMs).toISOString(), limit],
     );
     return rows.map((r) => r.body);
+  }
+
+  /**
+   * The handles of the authors of an original post read at `minReach` views or more that `minCoins`
+   * coins or more linked since `sinceMs`, most coins first, at most `max` — the makers the maker watch
+   * asks by name (Policy.feed.makerCoin.watch). Bounded by coin_post_link's found_at index: a day's
+   * links, about 1.4 s on 10 Dec, read every ten minutes.
+   */
+  async hotMakers(sinceMs: number, minReach: number, minCoins: number, max: number): Promise<readonly string[]> {
+    const rows = await this.#db.query<{ handle: string }>(
+      `select a.handle
+         from internal.coin_post_link l
+         join public.item i on i.source = l.source and i.source_item_id = l.source_item_id
+         join public.author a on a.author_key = i.author_key
+        where l.found_at >= $1 and i.origin = 'observed' and i.rebroadcast_of is null and a.handle is not null
+          and (i.counters -> 'reach' ->> 'value')::numeric >= $2
+        group by a.handle
+       having count(distinct l.asset_key) >= $3
+        order by count(distinct l.asset_key) desc, a.handle
+        limit $4`,
+      [new Date(sinceMs).toISOString(), minReach, minCoins, max],
+    );
+    return rows.map((r) => r.handle);
   }
 
   /** Keep `itemId` as the coin's maker post. The first push wins: a coin already holding one keeps it. */

@@ -27,7 +27,7 @@ export function Navbar() {
   const unread = useInbox().unread ?? 0
 
   const isWalletActive = !nav.route.tokenId && nav.route.page === 'wallet'
-  const isProfileActive = !nav.route.tokenId && nav.route.page === 'profile'
+  const isProfileActive = !nav.route.tokenId && nav.route.page === 'profile' && nav.route.person === null
 
   const closeAll = useCallback(() => setPanel(null), [])
   const togglePanel = useCallback((next: Exclude<OpenPanel, null>) => {

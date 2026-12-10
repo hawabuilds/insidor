@@ -166,7 +166,15 @@ with card as (
          coalesce(nullif(cd.payload #>> '{coins,coin,ticker}', ''), a.symbol) as ticker,
          coalesce(nullif(cd.payload #>> '{coins,coin,imageUrl}', ''), a.image_uri) as image_url,
          (select m.found_at from public.coin_first_matched m
-           where m.item_id = coalesce(cd.item_id, al.item_id) and m.address = x.address) as matched_at
+           where m.item_id = coalesce(cd.item_id, al.item_id) and m.address = x.address) as matched_at,
+         /* The first moment we held a post tied to this coin (see Call.foundAt): its card's post, its
+            alert's post, the post its launch links, and the post each of those quotes or reposts. */
+         (select min(i.first_seen_at)
+            from public.item q
+            join public.item i on i.item_id in (q.item_id, q.reproduction_of, q.rebroadcast_of)
+           where q.item_id = any (array[cd.item_id, al.item_id] || array(
+                   select 'x:' || substring(coalesce(cl.social_link, '') || ' ' || coalesce(cl.website, '') from '/status(?:es)?/([0-9]{15,20})')
+                     from public.coin_link cl where cl.asset_key = a.asset_key))) as seen_at
     from addrs x
     join public.asset a on a.asset_key = 'solana:' || x.address
     join public.coin_notified n on n.address = x.address
@@ -188,7 +196,7 @@ with card as (
 select m.address,
        (extract(epoch from case when m.moved then m.card_at else m.notified_at end) * 1000)::bigint as notified,
        m.moved,
-       (extract(epoch from m.first_shown_at) * 1000)::bigint as found,
+       (extract(epoch from least(m.first_shown_at, m.seen_at)) * 1000)::bigint as found,
        case when m.moved then null else m.mc_usd end as notified_cap,
        (extract(epoch from m.minted_at) * 1000)::bigint as minted,
        coalesce(m.ticker, t.ticker) as ticker,
@@ -324,7 +332,18 @@ export interface Call {
   readonly notifiedAt: number;
   /** True when the moment is For You's first showing standing in for an old call's late alert. */
   readonly moved: boolean;
-  /** When the post was first on For You, ms (catches.ts's moment): before the launch, we saw it first. */
+  /**
+   * When we first held a post about this coin, ms: the earliest `first_seen_at` among the posts tied
+   * to it — its For You card's post, the post its alert was about, the post its launch links, and the
+   * post any of those quotes or reposts — or its first For You showing if that came sooner. Before
+   * the launch, we saw it first.
+   *
+   * ★ "THE FIRST POST WE SAW ABOUT THE COIN" (the owner, 2026-12-10). $TWO's alert came from its
+   * maker's address post 41 minutes after launch, but that post quotes his 4 Dec post, which we held
+   * from 5 Dec 00:40: 4d 11h before the coin. Only posts tied to the coin by a match, an alert, its
+   * launch link or a quote count — never a post that merely shares its name, which would claim
+   * sightings we never had.
+   */
   readonly foundAt: number | null;
   /** The market cap we told them, dollars; null when that moment carried none. */
   readonly notifiedCapUsd: number | null;

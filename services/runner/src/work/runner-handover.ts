@@ -36,6 +36,7 @@ import { runnerHandover, type CoinHour, type HandoverBars, type HandoverCoin, ty
 import type { CandidateRow, PickWrite, StoredPick } from '@insidor/store';
 
 import type { Logger } from '../log.ts';
+import { PVP_PASSED } from './pvp-race.ts';
 
 /** The held picks looked at a pass, at most: about a thousand are held over two days (24 Oct). */
 const PICKS_READ = 3_000;
@@ -63,8 +64,11 @@ export interface Handover {
   readonly toHour: CoinHour;
 }
 
-/** Whether this rule put the stored pick where it is. */
-export const heldByRunner = (p: StoredPick | undefined): boolean => p?.outcome === 'picked' && p.evidence[RUNNER_HANDOVER] === true;
+/**
+ * Whether this rule — or a pass in the PvP race after a push (work/pvp-race.ts, `pvp_passed`) — put the stored pick
+ * where it is. Both moved it on what the coins did after the one-coin rule's hour, so that rule must not take it back.
+ */
+export const heldByRunner = (p: StoredPick | undefined): boolean => p?.outcome === 'picked' && (p.evidence[RUNNER_HANDOVER] === true || p.evidence[PVP_PASSED] === true);
 
 const tiesOf = (r: CandidateRow): MatchEvidence[] => {
   const t = r.evidence['ties'];

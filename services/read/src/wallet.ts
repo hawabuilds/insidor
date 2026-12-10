@@ -14,9 +14,9 @@
  * paid, from `public.trade` (0062: status confirmed, kind buy or sell), at average cost, a sell
  * taking out its share (Trador's walletTrades.ts). A buy made outside Insidor is not in the record,
  * so a coin bought only elsewhere has no gain ("not_bought_here"), and one held beyond what was
- * bought here has its gain measured on the covered part only, marked partial. A buy's coin amount is
- * the quote the trade service recorded, not the landed amount, which slippage can raise (never
- * lower, past `bound`); the SOL paid is exact.
+ * bought here has its gain measured on the covered part only, marked partial. A buy confirmed from
+ * 10 Dec 2026 on carries what landed (0220); an older one carries the quote, whose coin amount
+ * slippage can move (never past `bound`).
  *
  * ★ GAINS ARE IN SOL, SHOWN IN TODAY'S DOLLARS. Trador values each past buy at SOL's dollar price
  * that minute; we store no history of SOL's price, so the gain is measured in SOL (worth in SOL now,

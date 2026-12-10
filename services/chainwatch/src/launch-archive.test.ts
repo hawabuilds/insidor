@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 
 import { decodeLaunches, decodeOutcomes } from '@insidor/storage-supabase/launch-archive.ts';
 
-import { LaunchBook } from './launch-archive.ts';
+import { createLaunchArchive, keepStoredFiles, LaunchBook, statePartPath, type ArchivePort } from './launch-archive.ts';
 
 const H = 3_600_000;
 const M = 60_000;
@@ -96,7 +96,7 @@ test('a restart is a gap: outcomes over it are not complete, and the book comes 
   const b = launched();
   const saved = b.save(T0 + 20 * M);
   const back = new LaunchBook();
-  assert.equal(back.restore(saved, T0 + 50 * M), true);
+  assert.deepEqual(back.restore(saved, T0 + 50 * M), { slot: '', count: 0 });
   assert.equal(back.coins.size, 1);
   const files = back.due(Date.UTC(2026, 10, 8, 16, 4));
   const one = files.find((f) => f.path.startsWith('outcomes/1h/'));
@@ -161,12 +161,11 @@ test('★ holders are counted as they come, never by listing them per trade: the
   assert.equal(saved.heldCapped, true);
 });
 
-test('the follow state compressed off the event loop is the same file as before, and comes back the same', async () => {
+test('a save in the old one-file layout (the one left on 8 Dec) still comes back whole, with no parts to read', () => {
   const b = launched();
-  const bytes = await b.saveAsync(T0 + 20 * M);
-  assert.deepEqual(Buffer.from(bytes), Buffer.from(b.save(T0 + 20 * M)));
+  const bytes = b.save(T0 + 20 * M);
   const back = new LaunchBook();
-  assert.equal(back.restore(bytes, T0 + 50 * M), true);
+  assert.notEqual(back.restore(bytes, T0 + 50 * M), null);
   assert.deepEqual(back.coins.get(COIN)?.held, b.coins.get(COIN)?.held);
 });
 
@@ -198,11 +197,11 @@ test('★ holders: a coin not followed whole says so — born before transfers w
   const old = new LaunchBook();
   const saved = JSON.parse(gunzipSync(b.save(T0 + M)).toString('utf8')) as { coins: { tf?: true }[] };
   for (const c of saved.coins) delete c.tf;
-  assert.equal(old.restore(gzipSync(Buffer.from(JSON.stringify(saved))), T0 + 2 * M), true);
+  assert.notEqual(old.restore(gzipSync(Buffer.from(JSON.stringify(saved))), T0 + 2 * M), null);
   assert.equal(old.holders(COIN)?.complete, false);
   /* The same save with `tf`: the restart's gap still leaves it incomplete; a coin born after the gap is whole. */
   const back = new LaunchBook();
-  assert.equal(back.restore(b.save(T0 + M), T0 + 2 * M), true);
+  assert.notEqual(back.restore(b.save(T0 + M), T0 + 2 * M), null);
   assert.equal(back.holders(COIN)?.complete, false);
   const LATER = 'Late111111111111111111111111111111111111pump';
   back.launched(LATER, T0 + 3 * M, 'dev2');
@@ -236,4 +235,66 @@ test('★ holders: a launch nobody bought yet still lists its curve, so a curve 
   /* A frame of a crumb pool before graduation is not the coin's pool. */
   b.poolState(COIN, { pool: 'raydium', poolTokens: 5, supply: 1_000_000_000, curve: null });
   assert.deepEqual(b.holders(COIN)?.amounts, ['1000000000']);
+});
+
+/** A bucket in memory: what was put, what was listed. */
+function memoryBucket(): ArchivePort & { readonly files: Map<string, Uint8Array>; puts: string[] } {
+  const files = new Map<string, Uint8Array>();
+  const b = {
+    files, puts: [] as string[],
+    put: async (p: string, body: Uint8Array) => { files.set(p, body); b.puts.push(p); },
+    get: async (p: string) => files.get(p) ?? null,
+    list: async (prefix: string) => [...files.keys()].filter((k) => k.startsWith(prefix)),
+  };
+  return b;
+}
+
+test('★ the follow state saves in parts of a bounded size and comes back whole (8 Dec: one string outgrew V8 and nothing saved for 38 hours)', () => {
+  const b = launched();
+  for (let i = 0; i < 50; i += 1) b.launched(`Coin${String(i).padStart(40, 'x')}pump`, T0 + i, `dev${i}`);
+  const parts = [...b.partJsons(2_000)];
+  assert.ok(parts.length > 3);
+  for (const p of parts.slice(0, -1)) assert.ok(p.length <= 2_000 + 1_000, `part of ${p.length} chars`);
+  const back = new LaunchBook();
+  const head = back.restore(gzipSync(Buffer.from(b.headJson(T0 + 20 * M, { slot: 'a', count: parts.length }))), T0 + 50 * M);
+  assert.deepEqual(head, { slot: 'a', count: parts.length });
+  for (const p of parts) back.restoreCoins(gzipSync(Buffer.from(p)));
+  assert.equal(back.coins.size, b.coins.size);
+  assert.deepEqual(back.coins.get(COIN), b.coins.get(COIN));
+  assert.deepEqual(back.gaps, [{ from: T0 + 20 * M, to: T0 + 50 * M }]);
+});
+
+test('★ a restored book never writes over a file already stored: the stale copy would replace a true hour with a frozen one', async () => {
+  const b = launched();
+  const back = new LaunchBook();
+  back.restore(b.save(T0 + 20 * M), T0 + 26 * H);
+  const bucket = memoryBucket();
+  /* The last process wrote the launch and 1-hour files after its save; the 24-hour one was still to come. */
+  bucket.files.set('launches/2026-11-08/14.jsonl.gz', new Uint8Array([1]));
+  bucket.files.set('outcomes/1h/2026-11-08/14.jsonl.gz', new Uint8Array([1]));
+  const kept = await keepStoredFiles(bucket, back, T0 + 26 * H);
+  assert.equal(kept, 2);
+  const still = back.due(T0 + 26 * H).map((f) => f.path);
+  assert.deepEqual(still, ['outcomes/24h/2026-11-08/14.jsonl.gz']);
+});
+
+test('★ the archive saves every hour in two slots, and a boot reads the last save whole', async () => {
+  const bucket = memoryBucket();
+  let now = T0;
+  const ac = new AbortController();
+  let passes = 0;
+  const notes: string[] = [];
+  const a = createLaunchArchive({
+    archive: bucket, solUsd: () => 200, now: () => now, note: (_l, msg) => notes.push(msg),
+    sleep: async () => { passes += 1; now += M; if (passes >= 125) ac.abort(); },
+  });
+  a.onTrades(COIN, [{ coin: COIN, signature: 'sig', poolAddress: null, side: 'buy', trader: 'dev', tokens: 1_000, quoteAmount: 1, quoteMint: 'So11111111111111111111111111111111111111112', priceQuote: 0.00000003, atMs: T0, pool: 'pump' }], true, T0);
+  await a.run(ac.signal);
+  const heads = bucket.puts.filter((p) => p === 'state/chainwatch-tracker.json.gz').length;
+  assert.equal(heads, 3, 'at 1 and 2 hours, and on the way out');
+  assert.ok(bucket.files.has(statePartPath('a', 0)) && bucket.files.has(statePartPath('b', 0)));
+  const back = new LaunchBook();
+  const head = back.restore(bucket.files.get('state/chainwatch-tracker.json.gz')!, now);
+  for (let i = 0; i < head!.count; i += 1) back.restoreCoins(bucket.files.get(statePartPath(head!.slot, i))!);
+  assert.equal(back.coins.has(COIN), true);
 });

@@ -9,6 +9,7 @@ import { Dialog } from '@/components/ui/Overlay'
 import { Squircle } from '@/components/ui/Squircle'
 import { inUsd } from '@/data/live'
 import { multiple, pct, sol, usd } from '@/lib/format'
+import { canvasFile, saveFile } from '@/lib/saveFile'
 
 export type FlexCardData = {
   title: string
@@ -146,11 +147,11 @@ export function PnlFlexDialog({ data, onClose }: { data: FlexCardData | null; on
     ctx.font = '400 22px "Suisse Intl", sans-serif'
     ctx.fillText(`@${profile.handle}  insidor.app`, 1124, 600)
 
-    const link = document.createElement('a')
-    link.download = `insidor-pnl-${data.title.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}.png`
-    link.href = canvas.toDataURL('image/png')
-    link.click()
-    toast.success('PnL card saved as PNG', { id: 'flex-png', duration: 2400 })
+    /* an iPhone gets the share sheet's "Save Image" instead of Safari's file preview (lib/saveFile) */
+    void saveFile(canvasFile(canvas, `insidor-pnl-${data.title.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}.png`)).then((r) => {
+      if (r === 'downloaded') toast.success('PnL card saved as PNG', { id: 'flex-png', duration: 2400 })
+      else if (r === 'again') toast.info('Tap Save again to put it in Photos', { id: 'flex-png', duration: 4000 })
+    })
   }
 
   return (

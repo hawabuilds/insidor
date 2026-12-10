@@ -7,7 +7,9 @@
  * THE LIST IS THE DESIGNER'S CATCHES FEED (the owner, 2026-12-08: "i like the feed of catches"):
  * the post a coin came from, then the coin with what it has made. It is filled only with what
  * the services know. A catch is a coin this wallet holds that was bought in Insidor, or that was
- * on For You before it was minted. The post is the one Insidor matched to that coin, when this
+ * on For You before it was minted, or one bought in Insidor and since sold (the owner, 2026-12-10:
+ * "i dont want the catches post to leave after i sell"; `fetchSold`, listed after the held ones
+ * and marked Sold, with the profit the sale made). The post is the one Insidor matched to that coin, when this
  * session has it; with none, the coin is not listed here: a profile lists posts, the wallet lists coins. The first version of this feed also said
  * how long after the post the buy was made; no service records that, so the row does not say it.
  *
@@ -29,10 +31,10 @@ import { PostText } from '@/features/posts/PostText'
 import { Avatar } from '@/components/shared/Avatar'
 import { EmptyState } from '@/components/ui/Primitives'
 import { coinLogoSources } from '@/lib/coinLogo'
-import { multiple, sol } from '@/lib/format'
+import { multipleDown, solResult } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
-import { fetchCatches, fetchPortfolio, type Holding, type ProfileCard } from '@/session/people'
+import { fetchCatches, fetchPortfolio, fetchSold, type Holding, type ProfileCard } from '@/session/people'
 import { RankBadge, RANKS_SHOWN, ReadFailed, useLoad } from './PeopleParts'
 import { gainWords, RANK_NAME, rankLine } from './profileMetrics'
 
@@ -151,13 +153,26 @@ export function ProfilePortfolio({
   const address = portfolio === 'shown' ? wallet : null
   const [catches, reloadCatches] = useLoad(address === null ? null : `catches:${address}`, () => fetchCatches(address ?? ''))
   const [holdings, reloadHoldings] = useLoad(address === null ? null : `wallet:${address}`, () => fetchPortfolio(address ?? ''))
+  const [soldRead] = useLoad(address === null ? null : `sold:${address}`, () => fetchSold(address ?? ''))
   const [all, setAll] = useState(false)
 
   const early = catches.state === 'ready' && catches.value.kind === 'read' ? catches.value.early : null
 
   const read = holdings.state === 'ready' && holdings.value.kind === 'read' ? holdings.value : null
   /* A catch: held, and either bought in Insidor or on For You before it was minted. */
-  const held = read === null ? [] : read.holdings.filter((h) => h.address !== WRAPPED_SOL && (h.gain.kind === 'known' || early?.has(h.address) === true)).slice(0, ASKED_AT_MOST)
+  const heldNow = read === null ? [] : read.holdings.filter((h) => h.address !== WRAPPED_SOL && (h.gain.kind === 'known' || early?.has(h.address) === true))
+  /* Sold catches: bought here and sold since, drawn as a holding with the sale's profit. A record that could not be read adds none. */
+  const soldNow: Holding[] =
+    read === null || soldRead.state !== 'ready'
+      ? []
+      : soldRead.value
+          .filter((x) => !read.holdings.some((h) => h.address === x.address))
+          .map((x) => ({ address: x.address, ticker: x.ticker, name: x.name, imageUrl: null, valueUsd: { known: false, why: 'sold' }, change: { known: false, why: 'sold' }, gain: x.gain, narrative: null }))
+  const soldSet = new Set(soldNow.map((h) => h.address))
+  /* Every catch is listed, wins and losses alike, the best first (the owner, 2026-12-10): a profile
+     leads with its biggest result and still shows the whole record. One with no known gain goes last. */
+  const score = (h: Holding) => (h.gain.kind === 'known' ? h.gain.pct : -Infinity)
+  const held = [...heldNow, ...soldNow].sort((a, b) => score(b) - score(a)).slice(0, ASKED_AT_MOST)
   /* The post each catch came from, for the coins this session has no matched post for (`sourcePosts`). */
   const wanted = held.filter((h) => !POSTS.some((p) => p.tokenId === h.address)).map((h) => h.address)
   const [sources] = useLoad(wanted.length === 0 ? null : `sources:${wanted.join(',')}`, () => sourcePosts(wanted))
@@ -231,14 +246,15 @@ export function ProfilePortfolio({
                       <span className="inline-flex min-w-0 items-center gap-2">
                         <CoinFace holding={h} size={22} />
                         <span className="truncate text-14 font-normal leading-4 text-fg lg:font-medium">{h.ticker !== null ? `$${h.ticker}` : `${h.address.slice(0, 4)}…${h.address.slice(-4)}`}</span>
+                        {soldSet.has(h.address) && <span className="shrink-0 rounded-pill bg-raised px-1.5 text-12 leading-4 text-fg-3">Sold</span>}
                       </span>
                       {gain !== null ? (
                         <span className="flex shrink-0 items-baseline gap-2.5 text-right whitespace-nowrap" title={gain.partial ? 'On the part bought in Insidor' : undefined}>
                           <span className={`text-12 leading-4 ${up ? 'text-up' : 'text-down'}`}>
                             {up ? '+' : '-'}
-                            {sol(Math.abs(gain.sol), 2)} SOL
+                            {solResult(gain.sol)} SOL
                           </span>
-                          <span className={`text-14 font-normal leading-4 lg:font-medium ${up ? 'text-up' : 'text-down'}`}>{multiple(1 + gain.pct / 100)}</span>
+                          <span className={`text-14 font-normal leading-4 lg:font-medium ${up ? 'text-up' : 'text-down'}`}>{multipleDown(1 + gain.pct / 100)}</span>
                         </span>
                       ) : (
                         <span className="shrink-0 text-12 leading-4 text-fg-4 whitespace-nowrap">— {gainWords(h.gain).reason}</span>

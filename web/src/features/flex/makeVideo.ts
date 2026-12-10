@@ -12,6 +12,10 @@
  *
  * ★ FULL HD AND A HIGH BITRATE. The owner's second complaint was blurry text; 1080p at 12 Mbps is
  *   what fixed it. A device that cannot encode 1080p gets 720p rather than no video.
+ * ★ THE FINISHED FILE IS LISTENED TO BEFORE IT IS HANDED BACK. On the owner's iPhone (10 Dec) the
+ *   frame-by-frame video came out silent: the browser said it could encode the sound, and nothing
+ *   failed, yet the file played without it. So the file's sound is decoded and compared with the
+ *   edit's own; if it is missing, the video is made the second way, which records what is played.
  * ★ ABOUT 13 SECONDS. Long edits are cut around the drop; the card needs the setup, the drop and
  *   three kicks, then holds still.
  *
@@ -80,7 +84,7 @@ async function audioConfig(buf: AudioBuffer): Promise<AudioEncoderConfig | null>
  * The video. `card` is the card as it should be drawn (its `source` and `end` are filled in here);
  * `progress` is told 0..1 as frames are done.
  */
-export async function makeVideo(file: Blob, buf: AudioBuffer, card: CardInput, progress: (f: number) => void, signal: AbortSignal): Promise<Made> {
+export async function makeVideo(file: Blob, buf: AudioBuffer, card: CardInput, progress: (f: number) => void, signal: AbortSignal, audio: AudioContext): Promise<Made> {
   const url = URL.createObjectURL(file)
   const v = document.createElement('video')
   v.muted = true
@@ -92,8 +96,12 @@ export async function makeVideo(file: Blob, buf: AudioBuffer, card: CardInput, p
     const { start, end } = windowOf(card.drop, v.duration || buf.duration)
     const vc = await videoConfig()
     const ac = await audioConfig(buf)
-    if (vc && ac) return await frameByFrame(v, buf, card, start, end, vc, ac, progress, signal)
-    return await realTime(v, buf, card, start, end, progress, signal)
+    if (vc && ac) {
+      const made = await frameByFrame(v, buf, card, start, end, vc, ac, progress, signal)
+      if (await hasSound(made.blob, buf, start, end, audio)) return made
+      progress(0)
+    }
+    return await realTime(v, buf, card, start, end, progress, signal, audio)
   } finally {
     v.removeAttribute('src')
     v.load()
@@ -127,7 +135,7 @@ async function frameByFrame(
   let failed: unknown = null
   const venc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => (failed = e) })
   venc.configure(vc)
-  const aenc = new AudioEncoder({ output: (chunk, meta) => muxer.addAudioChunk(chunk, meta), error: (e) => (failed = e) })
+  const aenc = new AudioEncoder({ output: (chunk, meta) => muxer.addAudioChunk(chunk, plainAudioConfig(meta)), error: (e) => (failed = e) })
   aenc.configure(ac)
 
   const frames = Math.round((end - start) * FPS)
@@ -174,9 +182,68 @@ async function frameByFrame(
   return { blob: new Blob([out], { type: 'video/mp4' }), type: 'video/mp4', width: vc.width, height: vc.height }
 }
 
+/**
+ * The AAC setup bytes as the muxer wants them. Chrome hands over the bare AudioSpecificConfig (two
+ * bytes, `11 90`); Safari hands over the whole MPEG-4 ES descriptor that wraps it (`03 … 05 … 11 90
+ * …`). Written into the file as if it were the bare config, no player can read the sound: every
+ * iPhone video came out silent (the owner, 10 Dec), the sound check then sent every iPhone to the
+ * real-time recorder, and those videos stuttered. So Safari's descriptor is unwrapped to its
+ * DecoderSpecificInfo (tag 05).
+ */
+function plainAudioConfig(meta: EncodedAudioChunkMetadata | undefined): EncodedAudioChunkMetadata | undefined {
+  const d = meta?.decoderConfig?.description
+  if (!meta?.decoderConfig || !d) return meta
+  const b = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d)
+  if (b[0] !== 0x03) return meta
+  /* walk the descriptors: 03 ES (id 2 bytes, flags 1) → 04 DecoderConfig (13 bytes) → 05 the config */
+  let i = 0
+  const tag = (want: number): number => {
+    if (b[i++] !== want) return -1
+    let len = 0
+    for (let k = 0; k < 4; k++) {
+      const v = b[i++]
+      len = (len << 7) | (v & 0x7f)
+      if (!(v & 0x80)) break
+    }
+    return len
+  }
+  if (tag(0x03) < 0) return meta
+  const flags = b[i + 2]
+  i += 3
+  if (flags & 0x80) i += 2
+  if (flags & 0x40) i += 1 + b[i]
+  if (flags & 0x20) i += 2
+  if (tag(0x04) < 0) return meta
+  i += 13
+  const len = tag(0x05)
+  if (len <= 0 || i + len > b.length) return meta
+  return { ...meta, decoderConfig: { ...meta.decoderConfig, description: b.slice(i, i + len) } }
+}
+
+const loudness = (b: AudioBuffer, from: number, to: number) => {
+  const d = b.getChannelData(0)
+  const a = Math.max(0, Math.floor(from * b.sampleRate))
+  const z = Math.min(d.length, Math.floor(to * b.sampleRate))
+  let sum = 0
+  for (let i = a; i < z; i++) sum += d[i] * d[i]
+  return z > a ? Math.sqrt(sum / (z - a)) : 0
+}
+
+/** Whether the made file carries the edit's sound: decoded, and at least a fifth as loud. A quiet edit passes. */
+async function hasSound(blob: Blob, buf: AudioBuffer, start: number, end: number, audio: AudioContext): Promise<boolean> {
+  const want = loudness(buf, start, end)
+  if (want < 1e-3) return true
+  try {
+    const got = await audio.decodeAudioData(await blob.arrayBuffer())
+    return loudness(got, 0, got.duration) >= want * 0.2
+  } catch {
+    return false
+  }
+}
+
 const RECORD_TYPES = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
 
-async function realTime(v: HTMLVideoElement, buf: AudioBuffer, card: CardInput, start: number, end: number, progress: (f: number) => void, signal: AbortSignal): Promise<Made> {
+async function realTime(v: HTMLVideoElement, buf: AudioBuffer, card: CardInput, start: number, end: number, progress: (f: number) => void, signal: AbortSignal, ctx: AudioContext): Promise<Made> {
   const type = RECORD_TYPES.find((t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t))
   if (!type) throw new Error("This browser can't make videos. Save the image instead.")
   const canvas = document.createElement('canvas')
@@ -184,8 +251,9 @@ async function realTime(v: HTMLVideoElement, buf: AudioBuffer, card: CardInput, 
   canvas.height = 1080
   const x = canvas.getContext('2d')!
   const input: CardInput = { ...card, source: v, end }
-  const ctx = new AudioContext()
-  await ctx.resume()
+  /* the caller's context, started in the tap: one made here, after the wait, would stay paused on an iPhone and its clock never move */
+  await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1500))])
+  if (ctx.state !== 'running') throw new Error('Tap Share again to make it with sound.')
   const dest = ctx.createMediaStreamDestination()
   const src = ctx.createBufferSource()
   src.buffer = buf
@@ -218,7 +286,6 @@ async function realTime(v: HTMLVideoElement, buf: AudioBuffer, card: CardInput, 
   v.pause()
   src.stop()
   await stopped
-  await ctx.close()
   if (signal.aborted) throw new DOMException('stopped', 'AbortError')
   const base = type.split(';')[0]
   return { blob: new Blob(parts, { type: base }), type: base, width: 1920, height: 1080 }

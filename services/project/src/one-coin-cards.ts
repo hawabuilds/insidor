@@ -19,6 +19,8 @@
  *   waiting / none           Create: `none` when no coin was made after the post, else `unsure`
  *                            with up to three, "See N coins", for everyone.
  *   a scam coin picked       no pick: Create (scam-coins.ts). The owner's own coin still stands.
+ *   a comeback (0222)        a post with no picked coin shows the older coin that woke when its author posted
+ *                            it (Policy.runnerLink.comeback): picked, its only fact the coin itself.
  *   no pick row yet          the card as the name search left it while the search is still
  *                            pending or failed (a dash, "Couldn't check"); otherwise Create.
  *
@@ -71,17 +73,37 @@ export async function loadPostPicks(db: Db, itemIds: readonly string[]): Promise
         where p.item_id = any($1::text[])`,
       [[...itemIds]],
     );
-    return new Map(rows.map((r) => [r.item_id, r.scam === true ? scamPick : {
+    const out = new Map<string, CardPick>(rows.map((r) => [r.item_id, r.scam === true ? scamPick : {
       address: r.address,
       outcome: r.outcome,
       ties: Array.isArray(r.ties) ? r.ties.filter((t): t is string => typeof t === 'string') : [],
       launchedAfterMs: r.after === null || r.after === undefined || !Number.isFinite(Number(r.after)) ? null : Number(r.after),
       racing: Array.isArray(r.racing) ? r.racing.filter((a): a is string => typeof a === 'string') : [],
     }] as const));
+    /* ★ THE COMEBACK (0222): a post with no picked coin of its own shows the older coin that woke when its
+       author posted it — the newest wake, never a scam coin. A post's own pick always stands over it. */
+    for (const [itemId, address] of await loadComebackCoins(db, itemIds)) {
+      const own = out.get(itemId);
+      if (own !== undefined && own.outcome === 'picked' && own.address !== null) continue;
+      out.set(itemId, { address, outcome: 'picked', ties: ['comeback'], launchedAfterMs: null, racing: [] });
+    }
+    return out;
   } catch (e) {
     if (missingTable(e)) return new Map();
     throw e;
   }
+}
+
+/** Each post's newest comeback coin (0222), scam coins left out; empty before 0222 (looked up first, never a failed statement). */
+async function loadComebackCoins(db: Db, itemIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+  const [t] = await db.query<{ ok: boolean | null }>(`select to_regclass('internal.comeback_coin') is not null as ok`);
+  if (t?.ok !== true) return new Map();
+  const rows = await db.query<{ item_id: string; address: string }>(
+    `select distinct on (c.item_id) c.item_id, c.address from internal.comeback_coin c
+      where c.item_id = any($1::text[]) and ${notScam('c.address')} order by c.item_id, c.woke_at desc`,
+    [[...itemIds]],
+  );
+  return new Map(rows.map((r) => [r.item_id, r.address] as const));
 }
 
 /** Each narrative's picked coin (0113): the address, or null for waiting and none — and for a scam coin (scam-coins.ts). Empty before 0113. */

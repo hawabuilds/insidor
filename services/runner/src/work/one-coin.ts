@@ -71,13 +71,14 @@
 
 import type { Millis } from '@insidor/contracts';
 import { DEFAULT_POLICY, type Policy } from '@insidor/contracts/policy.ts';
-import { biggestOfName, bundledHolders, dripRun, holdersOf, neverRose, thinlyHeld, topHeavy, volumeBot, washRun, launchMatches, oneCoinBars, pickOneCoin, priorCoins, racingCoins, statedInText, statesName, type Contender, type CurveStand, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinBars, type OneCoinOutcome } from '@insidor/core';
+import { biggestOfName, bundledHolders, followsNarrative, oneNarrativeCoin, type NarrativeMember, dripRun, holdersOf, neverRose, thinlyHeld, topHeavy, volumeBot, washRun, launchMatches, oneCoinBars, pickOneCoin, priorCoins, racingCoins, statedInText, statesName, type Contender, type CurveStand, type OneCoinHolder as Holder, type LaunchMatch, type MarketFacts, type MatchEvidence, type OneCoinBars, type OneCoinOutcome } from '@insidor/core';
 import type { CandidateRow, CandleCap, ExistingCoinRow, PgOneCoinRepo, PickWrite, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import { errorText, type Logger } from '../log.ts';
 import { HASH_VERSION } from './picture-hash.ts';
 import { decideEarly, EARLY_PICK, holdEarly, tellEarly, type EarlyDecision, type EarlyPickDeps, type EarlyRecord } from './early-pick.ts';
 import { heldByRunner, RUNNER_HANDOVER, runnerHandoverPass, type Handover, type RunnerHandoverDeps } from './runner-handover.ts';
+import { newPvpRaceState, PVP_PASSED, pvpRacePass, type PvpRaceDeps, type PvpRaceState } from './pvp-race.ts';
 import { isOwnerCoin, ownerCoinFor, ownerCoinOf, ownerRow, withOwnerCoin } from './owner-name-coin.ts';
 
 /** The recent posts are read again this often, not every pass: a launch is rematched for minutes, so a post judged since is still met. */
@@ -125,6 +126,11 @@ export interface OneCoinDeps {
    */
   readonly handover?: Pick<RunnerHandoverDeps, 'heldPostPicks' | 'lastHours'>;
   /**
+   * The PvP race after a push (work/pvp-race.ts, Policy.runnerLink.pvpRace): its own reads and record. Absent: no
+   * race is read, nothing is written.
+   */
+  readonly pvpRace?: PvpRaceDeps;
+  /**
    * The early pick's reads and its push (work/early-pick.ts, Policy.oneCoin.early). Absent: no early
    * pick is made, as before policy.v163 — an early pick already held is still kept by its discipline.
    */
@@ -165,6 +171,8 @@ export interface OneCoinState {
   watchMissingSaid: boolean;
   /** When the runner hand-over step last ran: it runs every Policy.runnerLink.handover.everyMs, not every pass. */
   handoverAt: number;
+  /** The PvP race's kept pushes and minutes (work/pvp-race.ts). Lost on restart, and read again from each push. */
+  readonly pvpRace: PvpRaceState;
   /** When every post of the window last met the coins linking it (`LINK_RECHECK_MS`). */
   linkingAt: number;
   /** When the last pass that wrote its launches' candidates began (`launchesSinceMs`); 0 before this process's first. */
@@ -192,7 +200,7 @@ export interface OneCoinState {
   bundleHeldAt: number;
 }
 
-export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, linkingAt: 0, matchedAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
+export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, pvpRace: newPvpRaceState(), linkingAt: 0, matchedAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
 
 /**
  * How often every post of the window meets the coins linking it (a post new to the pass meets them at
@@ -663,6 +671,86 @@ export async function withoutRefused(deps: Pick<OneCoinDeps, 'refused' | 'log'>,
 }
 
 /** The posts among these rows whose own candidates carry the owner's coin for their name. */
+/** The mark on a post pick the narrative's coin wrote (narrative-coin.ts): the narrative it follows. */
+export const NARRATIVE_COIN = 'narrativeCoin';
+
+/**
+ * ★ ONE COIN FOR A NARRATIVE (Policy.oneCoin.narrativeCoin, core match/narrative-coin.ts). The narratives judged
+ * this pass get the coin worth most now among their own pick and their posts' coins (tied widely enough across their
+ * posts, so a loose bucket gets none and is left as judged), marked `narrativeWide` for the push's one-push-per-story
+ * rule; and every member post that does not hold its own proof takes it, written as a pick marked with the
+ * narrative. A post this pass already judged is replaced by its follower write, so the two never fight over a card.
+ * Off: the judged narratives and no followers, exactly as before.
+ */
+async function withNarrativeCoins(
+  deps: OneCoinDeps,
+  judged: readonly PickWrite[],
+  narratives: ReadonlyMap<string, readonly string[]>,
+  prevNarratives: ReadonlyMap<string, StoredPick>,
+  ownPicks: readonly PickWrite[],
+  prevPosts: ReadonlyMap<string, StoredPick>,
+  rowsByItem: ReadonlyMap<string, readonly CandidateRow[]>,
+  allRows: readonly CandidateRow[],
+  called: ReadonlySet<string>,
+  earlyIds: ReadonlySet<string>,
+  capOf: (address: string) => number | null,
+  now: number,
+): Promise<{ narrativePicks: PickWrite[]; followers: PickWrite[]; prevFollowers: ReadonlyMap<string, StoredPick> }> {
+  const P = deps.policy.oneCoin;
+  const NC = P.narrativeCoin;
+  if (!NC.on || narratives.size === 0) return { narrativePicks: [...judged], followers: [], prevFollowers: new Map() };
+  const allMembers = [...new Set([...narratives.values()].flat())];
+  const others = allMembers.filter((m) => !prevPosts.has(m));
+  const prevOthers = others.length === 0 ? new Map<string, StoredPick>() : await deps.repo.picks('post', others);
+  const calledAll = new Set([...called, ...ownerHeld(allRows), ...(deps.ownerCalled === undefined || others.length === 0 ? [] : await deps.ownerCalled(others))]);
+  const thisPass = new Map(ownPicks.map((w) => [w.subjectId, w] as const));
+  const narrativePicks: PickWrite[] = [];
+  const followers = new Map<string, PickWrite>();
+  for (const w of judged) {
+    const ids = narratives.get(w.subjectId) ?? [];
+    const members: NarrativeMember[] = ids.map((itemId) => {
+      const mine = thisPass.get(itemId);
+      const prev = prevPosts.get(itemId) ?? prevOthers.get(itemId);
+      const held = mine !== undefined ? (mine.outcome === 'picked' ? mine.address : null) : (prev?.outcome === 'picked' ? prev.address : null);
+      /* A post already following a narrative holds no proof of its own: its own coin is what it held before. */
+      const following = mine === undefined && typeof prev?.evidence[NARRATIVE_COIN] === 'string';
+      const own = following ? (typeof prev?.evidence['handedOverFrom'] === 'string' ? (prev.evidence['handedOverFrom'] as string) : null) : held;
+      const rs = rowsByItem.get(itemId) ?? [];
+      const row = own === null ? undefined : rs.find((r) => r.address === own);
+      const ties = row !== undefined && Array.isArray(row.evidence['ties']) ? row.evidence['ties'].filter((t): t is string => typeof t === 'string') : [];
+      return {
+        itemId,
+        own,
+        ownTies: ties,
+        tied: new Set(rs.map((r) => r.address)),
+        keepsOwn: calledAll.has(itemId) || earlyIds.has(itemId) || heldByRunner(prev) || prev?.evidence[PVP_PASSED] === true,
+      };
+    });
+    const before = prevNarratives.get(w.subjectId);
+    const coin = oneNarrativeCoin(members, w.outcome === 'picked' ? w.address : null, before?.outcome === 'picked' && before.evidence['narrativeWide'] === true ? before.address : null, capOf, NC);
+    if (coin === null) {
+      narrativePicks.push(w);
+      continue;
+    }
+    narrativePicks.push(w.address === coin
+      ? { ...w, evidence: { ...w.evidence, narrativeWide: true } }
+      : { subjectId: w.subjectId, address: coin, outcome: 'picked', decidedAtMs: before?.address === coin ? before.decidedAtMs : now, evidence: { mode: P.mode, basis: w.basis, reason: 'narrative_coin', narrativeWide: true, handedOverFrom: w.address, capUsd: capOf(coin), standings: [] }, basis: w.basis });
+    for (const m of members) {
+      if (followers.has(m.itemId) || !followsNarrative(m, coin, capOf)) continue;
+      const prev = prevPosts.get(m.itemId) ?? prevOthers.get(m.itemId);
+      followers.set(m.itemId, {
+        subjectId: m.itemId,
+        address: coin,
+        outcome: 'picked',
+        decidedAtMs: prev?.outcome === 'picked' && prev.address === coin ? prev.decidedAtMs : now,
+        evidence: { mode: P.mode, basis: w.basis, reason: 'narrative_coin', [NARRATIVE_COIN]: w.subjectId, handedOverFrom: m.own, standings: [] },
+        basis: w.basis,
+      });
+    }
+  }
+  return { narrativePicks, followers: [...followers.values()], prevFollowers: prevOthers };
+}
+
 function ownerHeld(rows: readonly CandidateRow[]): Set<string> {
   return new Set(rows.filter((r) => isOwnerCoin(r.address)).map((r) => r.itemId));
 }
@@ -891,6 +979,7 @@ export function capsOfWrites(picks: readonly PickWrite[]): ReadonlyMap<string, n
     const early = p.evidence['earlyPick'];
     if (p.evidence['reason'] === EARLY_PICK && typeof early === 'object' && early !== null && (early as Record<string, unknown>)['address'] === p.address) put(p.address, (early as Record<string, unknown>)['capUsd']);
     if (p.evidence[RUNNER_HANDOVER] === true) put(p.address, p.evidence['toCapUsd']);
+    if (p.evidence[PVP_PASSED] === true) put(p.address, p.evidence['capUsd']);
   }
   return caps;
 }
@@ -1198,8 +1287,20 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
   };
   const judged = open1.filter(([id]) => !earlyIds.has(id)).map(([id, rs]) => pickWrite(id, called.has(id) ? judgeCalled(withoutStated(rs), prevPosts.get(id)) : judge(rs, prevPosts.get(id)), prevPosts.get(id), now, P.mode));
   const launchedOf = new Map(open.filter((r) => r.launchedAtMs !== null).map((r) => [r.address, r.launchedAtMs] as const));
-  const postPicks = [...holdEarly(judged, prevPosts, launchedOf, deps.policy.oneCoin.early.rivalWithinMs), ...early.map((d) => d.write)].map(withRace);
-  const changedPosts = await repo.writePicks('post', postPicks, prevPosts, P.mode, now);
+  const ownPicks = [...holdEarly(judged, prevPosts, launchedOf, deps.policy.oneCoin.early.rivalWithinMs), ...early.map((d) => d.write)].map(withRace);
+
+  /* ── the narratives: judged over all their posts' candidates, then one coin for each (narrative-coin.ts) ── */
+  const rowsByItem = new Map<string, CandidateRow[]>();
+  for (const r of allRows) rowsByItem.set(r.itemId, [...(rowsByItem.get(r.itemId) ?? []), r]);
+  const prevNarratives = await repo.picks('narrative', [...narratives.keys()]);
+  const judgedNarratives = [...narratives].map(([id, members]) => {
+    const rs = members.flatMap((m) => rowsByItem.get(m) ?? []);
+    return pickWrite(id, judge(rs, prevNarratives.get(id)), prevNarratives.get(id), now, P.mode);
+  });
+  const { narrativePicks, followers, prevFollowers } = await withNarrativeCoins(deps, judgedNarratives, narratives, prevNarratives, ownPicks, prevPosts, rowsByItem, allRows, called, earlyIds, (a) => tradesUsd?.get(a)?.capUsd ?? ruled.get(a)?.capUsd ?? null, now);
+  const followed = new Set(followers.map((w) => w.subjectId));
+  const postPicks = [...ownPicks.filter((w) => !followed.has(w.subjectId)), ...followers];
+  const changedPosts = await repo.writePicks('post', postPicks, new Map([...prevFollowers, ...prevPosts]), P.mode, now);
   /* An early pick the bundle screen held back was written as waiting: it is not told. */
   early = early.filter((d) => !screen.heldBack.has(d.itemId));
   if (early.length > 0 && deps.early !== undefined) {
@@ -1207,13 +1308,6 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
     await tellEarly(early, deps.early, deps.log);
   }
 
-  const rowsByItem = new Map<string, CandidateRow[]>();
-  for (const r of allRows) rowsByItem.set(r.itemId, [...(rowsByItem.get(r.itemId) ?? []), r]);
-  const prevNarratives = await repo.picks('narrative', [...narratives.keys()]);
-  const narrativePicks = [...narratives].map(([id, members]) => {
-    const rs = members.flatMap((m) => rowsByItem.get(m) ?? []);
-    return pickWrite(id, judge(rs, prevNarratives.get(id)), prevNarratives.get(id), now, P.mode);
-  });
   const changedNarratives = await repo.writePicks('narrative', narrativePicks, prevNarratives, P.mode, now);
 
   /* ── the rug sweep: a held pick past its hour whose coin crashed ── */
@@ -1241,8 +1335,8 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
         /* A post held on the owner's coin for its name is never handed over, as one he called himself. */
         ownerCalled: async (ids) => {
           const own = ownerHeld(await repo.candidatesOf(ids));
-          const his = deps.ownerCalled === undefined ? new Set<string>() : await deps.ownerCalled(ids);
-          return new Set([...his, ...own]);
+          const called = deps.ownerCalled === undefined ? new Set<string>() : await deps.ownerCalled(ids);
+          return new Set([...called, ...own]);
         },
         writePicks: (picks, previous, mode, nowMs) => repo.writePicks('post', picks, previous, mode, nowMs),
         policy: deps.policy,
@@ -1254,7 +1348,42 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
     }
   }
 
-  const changed = changedPosts + changedNarratives + handovers.length;
+  /* ── the PvP race after a push: a rival catching up with or passing the leading coin ──── */
+  let raced = 0;
+  const R = deps.policy.runnerLink.pvpRace;
+  if (deps.pvpRace !== undefined && R.on && now - state.pvpRace.at >= R.everyMs) {
+    state.pvpRace.at = now;
+    const B = deps.policy.oneCoin.bundle;
+    try {
+      const moments = await pvpRacePass({
+        ...deps.pvpRace,
+        candidatesOf: (ids) => repo.candidatesOf(ids),
+        picks: (ids) => repo.picks('post', ids),
+        /* A post held on the owner's coin for its name keeps it, as one she called herself (the hand-over's rule). */
+        ownerCalled: async (ids) => {
+          const own = ownerHeld(await repo.candidatesOf(ids));
+          const called = deps.ownerCalled === undefined ? new Set<string>() : await deps.ownerCalled(ids);
+          return new Set([...called, ...own]);
+        },
+        /* Clean by the same reads `gateWrite` trusts: never a bundle, a volume bot, a scam or an unbought coin. */
+        /* Its own screen budget: the pass's (`screen`) is spent on the new launches before this step runs, and a
+           racer left unread would be left out of the race without a word (as the first pass on 10 Dec did). */
+        clean: async (addresses) => {
+          if (bundling(deps)) await screenBundles(deps, state, { left: P.bundle.perPass, heldBack: new Set(), failed: 0 }, addresses, now);
+          return new Set(addresses.filter((a) => isOwnerCoin(a) || (!readBundled(state, a) && !state.unbought.has(a) && (!bundling(deps) || readClean(state, a, now, B)))));
+        },
+        writePicks: (picks, previous) => repo.writePicks('post', picks, previous, P.mode, now),
+        policy: deps.policy,
+        log: deps.log,
+        now: () => now,
+      }, state.pvpRace);
+      raced = moments.filter((m) => m.kind === 'passed').length;
+    } catch (e) {
+      deps.log.error('one coin: the pvp race step failed; trying again next time', { err: errorText(e) });
+    }
+  }
+
+  const changed = changedPosts + changedNarratives + handovers.length + raced;
   const basis = byPost.size === 0 ? null : running ? 'trades' : 'market_readings';
   if (rows.length > 0 || changed > 0) {
     deps.log.info('one coin: launches matched and picks judged', { launches: launches.length, candidates: rows.length, existing, posts: postPicks.length, narratives: narrativePicks.length, changed, basis, mode: P.mode });

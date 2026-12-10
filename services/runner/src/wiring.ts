@@ -105,6 +105,8 @@ import {
   PgOwnerCoinCallRepo,
   PgMissedRunnerRepo,
   PgStorySurgeRepo,
+  PgComebackRepo,
+  PgPvpRaceRepo,
   PgImagePairRepo,
   PgJudgeStageRepo,
   PgCoinPostCheckRepo,
@@ -140,6 +142,7 @@ import {
   withAdvisoryLock,
   withTransaction,
   type Db,
+  type PvpRaceRecord,
   PgAdultPostRepo,
 } from '@insidor/store';
 
@@ -204,8 +207,10 @@ import { newOneCoinState, oneCoinPass, type OneCoinResult } from './work/one-coi
 import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
 import { keyPeoplePass, keyPeopleState, type KeyPeopleResult } from './work/key-people.ts';
 import { makerCoinPass, makerCoinState, type MakerCoinResult } from './work/maker-coin.ts';
+import { makerWatchPass, makerWatchState } from './work/maker-watch.ts';
 import { missedRunnerPass, newMissedRunnerState } from './work/missed-runners.ts';
 import { newStorySurgeState, storySurgePass } from './work/story-surge.ts';
+import { comebackPass } from './work/comeback.ts';
 import { gifThumbHashes, hashPictures } from './work/picture-hashes.ts';
 
 /** A coin search is abandoned after this long; the next pass asks again. */
@@ -994,6 +999,37 @@ export async function withRuntime<T>(
         void surgePass();
         setInterval(() => void surgePass(), policy.runnerLink.surge.everyMs).unref();
       }
+      /* ★ THE COMEBACK (work/comeback.ts, Policy.runnerLink.comeback): an older coin tied to an author's earlier
+         post that wakes on our minute candles after the author posts again is tied to the new post (0222), for
+         the card, For You and one push. DB only. One pass at a time: a slow read is skipped, not stacked. */
+      if (policy.runnerLink.comeback.on) {
+        const comebackRepo = new PgComebackRepo(db);
+        const comebackLog = log.child({ step: 'comeback' });
+        let comebackBusy = false;
+        const comebackRun = async (): Promise<void> => {
+          if (comebackBusy) return;
+          comebackBusy = true;
+          try {
+            const found = await comebackPass({
+              busy: (sinceMs, minBuys, minCapUsd, olderThanMs) => comebackRepo.busy(sinceMs, minBuys, minCapUsd, olderThanMs),
+              pairs: (addresses, postsSinceMs, earlierThanMs) => comebackRepo.pairs(addresses, postsSinceMs, earlierThanMs),
+              minutes: (addresses, sinceMs) => comebackRepo.minutes(addresses, sinceMs),
+              recorded: (itemIds) => comebackRepo.recorded(itemIds),
+              record: (r) => comebackRepo.record(r),
+              policy,
+              log: comebackLog,
+              now: () => Date.now(),
+            });
+            comebackLog.info('comeback pass', { busy: found.busy, pairs: found.pairs, woke: found.woke.length });
+          } catch (e) {
+            comebackLog.error('comeback pass failed', { err: errorText(e) });
+          } finally {
+            comebackBusy = false;
+          }
+        };
+        void comebackRun();
+        setInterval(() => void comebackRun(), policy.runnerLink.comeback.everyMs).unref();
+      }
       /* ★ THE OWNER'S JUDGE COST ALARM (judge-cost-alarm.ts): the judge's booked cost a call over the
          last hour against the median hour of the week before; past twice it, the owner is told, at
          most once in six hours (Policy.notify.judgeCost). Read from the ledger, so it runs whichever
@@ -1720,10 +1756,32 @@ export async function withRuntime<T>(
           })(),
           makerCoin: (() => {
             const state = makerCoinState();
-            return () =>
-              makerCoinPass(
+            const watched = makerWatchState();
+            const makers = new PgMakerCoinRepo(db);
+            const watchLog = log.child({ step: 'maker-watch' });
+            const watch = () =>
+              makerWatchPass(
                 {
-                  repo: new PgMakerCoinRepo(db),
+                  sources: () => platforms.all(),
+                  exclude: KEY_PEOPLE,
+                  makers: (sinceMs, minReach, minCoins, max) => makers.hotMakers(sinceMs, minReach, minCoins, max),
+                  store: storeArrivals(repos, policy, () => Date.now() as Millis, log),
+                  uncredited: (ids) => repos.items.uncredited(ids),
+                  ledger: laneLedger(new PgLaneSpendRepo(db), log.child({ step: 'maker-watch-lane' })),
+                  meter,
+                  mode: cfg.spend.kind,
+                  policy,
+                  log: watchLog,
+                  now: () => Date.now() as Millis,
+                },
+                watched,
+              );
+            /* The watch first, so the posts it stores are read by the maker step in the same minute; its failure never skips the step. */
+            return async () => {
+              await watch().catch((e: unknown) => watchLog.error('maker watch pass failed', { err: e instanceof Error ? e.message : String(e) }));
+              return makerCoinPass(
+                {
+                  repo: makers,
                   search: freeSearch,
                   push: new PgOwnerAlertRepo(db),
                   policy,
@@ -1733,6 +1791,7 @@ export async function withRuntime<T>(
                 },
                 state,
               );
+            };
           })(),
           embedImages: () =>
             embedImages({
@@ -1934,6 +1993,11 @@ export async function withRuntime<T>(
                   candleCaps: (addresses, sinceMs) => candleCaps.caps(addresses, sinceMs),
                   /* The runner hand-over's reads (work/runner-handover.ts): the held picks and the coins' last hours. */
                   handover: { heldPostPicks: (sinceMs, limit) => oneCoinRepo.heldPostPicks(sinceMs, limit), lastHours: (addresses, sinceMs) => oneCoinRepo.lastHours(addresses, sinceMs) },
+                  /* The PvP race after a push (work/pvp-race.ts): the pushes, the coins' minutes and the moments written (0223). */
+                  pvpRace: (() => {
+                    const race = new PgPvpRaceRepo(db);
+                    return { pushes: (sinceMs: number) => race.pushes(sinceMs), minutes: (addresses: readonly string[], sinceMs: number) => race.minutes(addresses, sinceMs), recorded: (ids: readonly string[]) => race.recorded(ids), record: (r: PvpRaceRecord) => race.record(r) };
+                  })(),
                   /* The early pick's reads and its push (work/early-pick.ts): to the owner's profiles while Policy.oneCoin.early.push.everyone is false. */
                   early: { shownOf: (ids) => oneCoinRepo.shownOf(ids), pushFacts: (itemId, address) => oneCoinRepo.pushFacts(itemId, address), push: owner, ownerWallets: cfg.ownerWallets },
                   /* The posts whose newest coin call is not "cleared": the stated name never re-opens the owner's call. */

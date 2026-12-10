@@ -7,7 +7,8 @@ import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
 import type { SearchResults } from '@/services/searchService'
 
-export type SearchItem = { kind: 'coin' | 'post' | 'narrative' | 'person'; id: string }
+/** `member`: an Insidor member, by the address of their profile (/@handle or /u/id). `person`: an X account. */
+export type SearchItem = { kind: 'coin' | 'post' | 'narrative' | 'person' | 'member'; id: string }
 
 export function flattenSearchResults(r: SearchResults): SearchItem[] {
   return [

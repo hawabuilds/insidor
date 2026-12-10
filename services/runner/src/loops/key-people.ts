@@ -11,6 +11,8 @@
  * the moment", both want a minute, and a new supervised loop needs its own heartbeat slug in every
  * deployment that runs HEARTBEAT=on (config.ts) — a missing one stops the runner booting. Each step is
  * run whatever the other did: a key-people failure never skips the maker step, and the other way round.
+ * The maker watch (work/maker-watch.ts) runs inside the maker step's turn, just before it, so the
+ * makers' posts it stores are read by the step the same minute (wiring.ts).
  *
  * What breaks if changed carelessly: a pass that found nothing new reports `in` without `out`, never
  * as failed, so the supervisor does not back off a loop that did as told. A throw from one step is

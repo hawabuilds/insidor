@@ -61,6 +61,11 @@ export type FlexTrade = {
   /** soldSol / costOfSold. */
   multiple: number
   signature: string
+  /**
+   * A bag still held, shared from the wallet (the owner, 2026-12-10): the "sold" side is what it is
+   * worth now, at the cap now, and the card says Holding / Now, never Sold. Nothing was sold.
+   */
+  live?: boolean
 }
 
 const LAMPORTS = 1e9
@@ -154,6 +159,9 @@ export function tradeFromRows(rows: Row[], signature: string, ticker: string): F
   }
 }
 
+/** The second row's and the title's word: "Holding" for a bag still held, else how much was sold. */
+export const sideWords = (t: FlexTrade): string => (t.live ? 'Holding' : soldWords(t.soldShare))
+
 /** "Sold all", "Sold half", "Sold 30%". */
 export function soldWords(share: number): string {
   if (share >= 0.995) return 'Sold all'
@@ -162,17 +170,33 @@ export function soldWords(share: number): string {
 }
 
 /** The big number: a multiple from 2× up, a percent below (a loss is never drawn as "0.4×"). */
+/*
+ * ★ A RESULT IS NEVER ROUNDED UP (the owner, 2026-12-10). The card rounded to the nearest, so a
+ *   +10.063 SOL sale read "+10.1 SOL" and 37.39× read "37.4×": a little more than was made. A
+ *   multiple, a gain in percent and a profit in SOL are now cut down to what they show; a loss is
+ *   rounded to the nearest, so it is never made to look smaller either. Amounts (bought, sold) are
+ *   to the nearest. SOL always has two decimals, as trading apps write it.
+ */
+const down = (n: number, places: number) => Math.floor(n * 10 ** places + 1e-9) / 10 ** places
+
+/** The big number: a multiple from 2×, else a percent; a gain cut down, never rounded up. */
 export function headline(t: FlexTrade): string {
-  if (t.multiple >= 2) return t.multiple >= 100 ? `${Math.round(t.multiple)}×` : `${t.multiple.toFixed(1)}×`
+  if (t.multiple >= 2) return t.multiple >= 100 ? `${Math.floor(t.multiple)}×` : `${down(t.multiple, 1).toFixed(1)}×`
   const p = (t.multiple - 1) * 100
-  return `${p >= 0 ? '+' : '−'}${Math.abs(p) >= 10 ? Math.round(Math.abs(p)) : Math.abs(p).toFixed(1)}%`
+  const a = Math.abs(p)
+  const shown = a >= 10 ? (p >= 0 ? Math.floor(a) : Math.round(a)).toString() : (p >= 0 ? down(a, 1) : a).toFixed(1)
+  return `${p >= 0 ? '+' : '−'}${shown}%`
 }
 
-/** SOL as people write it: 0.05, 0.47, 1.25, 12.4; small amounts keep two significant figures. */
-export function solWords(n: number): string {
+/**
+ * SOL as trading apps write it: two decimals (0.28, 10.34, 1,204.50); under 0.01, two significant
+ * figures. `gain` cuts it down instead of rounding, for a profit.
+ */
+export function solWords(n: number, gain = false): string {
   const a = Math.abs(n)
-  const s = a >= 100 ? a.toFixed(0) : a >= 10 ? a.toFixed(1) : a >= 0.01 ? a.toFixed(2) : a.toPrecision(2)
-  return s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+  if (a > 0 && a < 0.01) return a.toPrecision(2)
+  const v = gain ? down(a, 2) : Math.round(a * 100) / 100
+  return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 /** A cap as "$145K", "$2.75M", "$1.2B": three significant figures, trailing zeros dropped. */
@@ -183,7 +207,10 @@ export function capWords(n: number): string {
 }
 
 /** Profit as a percent of what the sold part cost, for when amounts are hidden. */
-export const profitPct = (t: FlexTrade) => `${t.profitSol >= 0 ? '+' : '−'}${Math.round(Math.abs(t.profitSol / t.costOfSold) * 100).toLocaleString('en-US')}%`
+export const profitPct = (t: FlexTrade) => {
+  const p = Math.abs(t.profitSol / t.costOfSold) * 100
+  return `${t.profitSol >= 0 ? '+' : '−'}${(t.profitSol >= 0 ? Math.floor(p + 1e-9) : Math.round(p)).toLocaleString('en-US')}%`
+}
 
 const TFS: [string, number][] = [
   ['1m', 60e3],
@@ -200,6 +227,15 @@ const TFS: [string, number][] = [
  * that cannot reach the start (or fails) gives no chart, and the card is drawn without one.
  */
 export async function chartLine(mint: string, postAt: number | null, buyAt: number, sellAt: number): Promise<ChartLine | null> {
+  const line = await chartFrom(mint, postAt, buyAt, sellAt)
+  /* A post made long before its coin (days, for $TWO) asks for candles from before the coin
+     traded, and no read reaches that far: the run is then drawn from the buy, without the post's
+     marker, rather than no chart at all. */
+  if (line === null && postAt !== null && postAt < buyAt) return chartFrom(mint, null, buyAt, sellAt)
+  return line
+}
+
+async function chartFrom(mint: string, postAt: number | null, buyAt: number, sellAt: number): Promise<ChartLine | null> {
   const first = Math.min(buyAt, postAt ?? buyAt)
   const span = Math.max(sellAt - first, 10 * 60e3)
   const from = first - span * 0.06

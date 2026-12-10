@@ -19,6 +19,12 @@
  * found leaves the row `sent`, because a lookup that came back empty says nothing about the
  * trade.
  *
+ * ★ A CONFIRMED TRADE CARRIES WHAT LANDED (0220). The quote said 282.39M coins and 10.4525 SOL on
+ * the owner's $TWO trade; the chain moved 276.24M and 10.3399. So once a buy or sell is seen
+ * confirmed, what the transaction moved per owner goes to `filled`, and the database writes the
+ * row's own wallet's SOL and coin change over the quote (keeping the quote beside it). A fill that
+ * cannot be read leaves the quote, as before: the record is never left without amounts.
+ *
  * Never a key and never the transaction bytes: only the facts the 0062 header lists.
  */
 
@@ -50,10 +56,17 @@ export interface TradeRecords {
   /** `signature` null: the send was refused, and `error` says why. */
   sent(id: string, wallet: string, signature: string | null, error: string | null): Promise<void>;
   settled(id: string, signature: string, ok: boolean, error: string | null): Promise<void>;
+  /** What a confirmed transaction moved, per owner, base units as signed decimal strings. */
+  filled(id: string, signature: string, changes: FillChanges): Promise<void>;
+}
+
+export interface FillChanges {
+  readonly lamports: Readonly<Record<string, string>>;
+  readonly tokens: readonly { readonly owner: string; readonly mint: string; readonly change: string }[];
 }
 
 /** What records nothing: no database configured. */
-export const NO_RECORDS: TradeRecords = { built: async () => undefined, sent: async () => undefined, settled: async () => undefined };
+export const NO_RECORDS: TradeRecords = { built: async () => undefined, sent: async () => undefined, settled: async () => undefined, filled: async () => undefined };
 
 /** The hash of a serialized transaction's message (hex), or null when the bytes are not one. */
 export function messageKey(base64: string): string | null {
@@ -94,6 +107,7 @@ export function pgRecords(db: Query, log: { error(msg: string, f?: Record<string
     ]),
     sent: (id, wallet, signature, error) => run('sent', 'select public.record_trade_sent($1,$2,$3,$4)', [id, wallet, signature, error]),
     settled: (id, signature, ok, error) => run('settled', 'select public.record_trade_settled($1,$2,$3,$4)', [id, signature, ok, error]),
+    filled: (id, signature, changes) => run('filled', 'select public.record_trade_filled($1,$2,$3::jsonb)', [id, signature, JSON.stringify(changes)]),
   };
 }
 
@@ -112,7 +126,7 @@ export async function watchSettlement(
   id: string,
   signature: string,
   deps: {
-    readonly landed: (signature: string) => Promise<{ readonly ok: boolean } | null>;
+    readonly landed: (signature: string) => Promise<{ readonly ok: boolean; readonly changes?: FillChanges | null } | null>;
     readonly records: TradeRecords;
     readonly sleep: (ms: number) => Promise<void>;
     readonly checksMs?: readonly number[];
@@ -122,7 +136,7 @@ export async function watchSettlement(
   for (const at of deps.checksMs ?? SETTLE_CHECKS_MS) {
     await deps.sleep(Math.max(0, at - waited));
     waited = at;
-    let tx: { readonly ok: boolean } | null = null;
+    let tx: { readonly ok: boolean; readonly changes?: FillChanges | null } | null = null;
     try {
       tx = await deps.landed(signature);
     } catch {
@@ -130,6 +144,8 @@ export async function watchSettlement(
     }
     if (tx !== null) {
       await deps.records.settled(id, signature, tx.ok, tx.ok ? null : 'The transaction landed and failed on the chain.');
+      /* After settled, which is what makes the row `confirmed`: the fill is written only on a confirmed row. */
+      if (tx.ok && tx.changes) await deps.records.filled(id, signature, tx.changes);
       return tx.ok ? 'confirmed' : 'failed';
     }
   }

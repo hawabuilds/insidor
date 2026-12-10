@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_POLICY } from '@insidor/contracts';
 
 import { handle, type TradeDeps } from './routes.ts';
-import { messageKey, pgRecords, watchSettlement, type BuiltRecord, type TradeRecords } from './records.ts';
+import { messageKey, pgRecords, watchSettlement, type BuiltRecord, type FillChanges, type TradeRecords } from './records.ts';
 
 const ME = 'Me11111111111111111111111111111111111111111';
 const COIN = 'szicVgykSZSQHvtuxxjQ9FsSorr2YPwcVVxYj5dMNAP';
@@ -29,6 +29,7 @@ function recorder() {
     built: async (r) => { built.push(r); log.push(`built:${r.kind}:${r.simulatedOk ? 'ok' : 'refused'}`); },
     sent: async (_id, _w, signature, error) => { log.push(signature === null ? `send_fail:${error}` : `sent:${signature}`); },
     settled: async (_id, _s, ok) => { log.push(ok ? 'confirmed' : 'failed'); },
+    filled: async (_id, _s, changes) => { log.push(`filled:${Object.values(changes.lamports).join(',')}`); },
   };
   return { records, log, built };
 }
@@ -107,7 +108,7 @@ test('★ a record that cannot be written is logged and the trade goes on', asyn
 
 test('★ landed and succeeded is confirmed, landed and failed is failed, never found stays sent', async () => {
   const sleep = async () => undefined;
-  const run = (answers: ({ ok: boolean } | null | 'throw')[]) => {
+  const run = (answers: ({ ok: boolean; changes?: FillChanges | null } | null | 'throw')[]) => {
     const { records, log } = recorder();
     let i = 0;
     const landed = async () => { const a = answers[i++] ?? null; if (a === 'throw') throw new Error('rpc down'); return a; };
@@ -116,4 +117,24 @@ test('★ landed and succeeded is confirmed, landed and failed is failed, never 
   assert.deepEqual(await run([null, { ok: true }]), { out: 'confirmed', log: ['confirmed'] });
   assert.deepEqual(await run(['throw', { ok: false }]), { out: 'failed', log: ['failed'] });
   assert.deepEqual(await run([null, null, null]), { out: 'unseen', log: [] });
+});
+
+test('★ a confirmed trade records what landed, after it is confirmed; a failed one or an unread fill does not', async () => {
+  const sleep = async () => undefined;
+  const changes: FillChanges = { lamports: { [ME]: '-276519060' }, tokens: [{ owner: ME, mint: COIN, change: '276242604220' }] };
+  const run = (answer: { ok: boolean; changes?: FillChanges | null }) => {
+    const { records, log } = recorder();
+    return watchSettlement('a'.repeat(64), SIG, { landed: async () => answer, records, sleep, checksMs: [1] }).then(() => log);
+  };
+  assert.deepEqual(await run({ ok: true, changes }), ['confirmed', 'filled:-276519060']);
+  assert.deepEqual(await run({ ok: false, changes }), ['failed']);
+  assert.deepEqual(await run({ ok: true, changes: null }), ['confirmed']);
+});
+
+test('the fill goes to the database as one JSON change set, through 0220\'s function', async () => {
+  const calls: { sql: string; params: readonly unknown[] }[] = [];
+  const records = pgRecords({ query: async (sql, params) => { calls.push({ sql, params }); } }, { error: () => undefined });
+  await records.filled('a'.repeat(64), SIG, { lamports: { [ME]: '10339876427' }, tokens: [] });
+  assert.equal(calls[0]?.sql, 'select public.record_trade_filled($1,$2,$3::jsonb)');
+  assert.deepEqual(JSON.parse(String(calls[0]?.params[2])), { lamports: { [ME]: '10339876427' }, tokens: [] });
 });

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import { getAppHomePathname, resolveTopView } from '@/lib/domains'
+import { getAppHomePathname, parseExternalProfileHandle, resolveTopView } from '@/lib/domains'
 import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
@@ -18,6 +18,13 @@ export type RouteState = {
   autoBuy: { scope: AutoBuyScope; id: string } | null
   chooseCoin: string | null
   search: boolean
+  /**
+   * Another member's profile, opened inside the app: the address it lives at (/@handle or /u/id).
+   * Null on every other page and on the member's own profile. A member who taps someone in a
+   * follow list stays in the app with its bars (the owner, 2026-12-10: the share page "doesn't
+   * match the design"); a visitor who is not signed in still gets the share page (App.tsx).
+   */
+  person: string | null
 }
 
 export type Router = {
@@ -47,6 +54,7 @@ const DEFAULT_ROUTE: RouteState = {
   autoBuy: null,
   chooseCoin: null,
   search: false,
+  person: null,
 }
 
 function parsePathname(pathname: string): { route: RouteState; known: boolean } {
@@ -54,6 +62,9 @@ function parsePathname(pathname: string): { route: RouteState; known: boolean } 
   const segs = rawSegs[0] === 'app' ? rawSegs.slice(1) : rawSegs
   if (segs.length === 0 || (segs.length === 1 && segs[0] === 'posts')) {
     return { route: DEFAULT_ROUTE, known: true }
+  }
+  if (parseExternalProfileHandle(pathname) !== null) {
+    return { route: { ...DEFAULT_ROUTE, page: 'profile', person: pathname.replace(/\/+$/, '') }, known: true }
   }
   const [first, second] = segs
   if (first === 'post' && second && postService.getById(second)) {
@@ -112,7 +123,7 @@ function toPathname(r: RouteState): string {
     case 'activity':
       return '/activity'
     case 'profile':
-      return '/profile'
+      return r.person ?? '/profile'
     case 'settings':
       return '/settings'
   }
@@ -141,7 +152,8 @@ export function useRouter(): Router {
 
   useEffect(() => {
     const onPopState = () => {
-      if (resolveTopView(window.location.pathname, window.location.hostname).kind !== 'app') return
+      const top = resolveTopView(window.location.pathname, window.location.hostname).kind
+      if (top !== 'app' && top !== 'public-profile') return
       const { route: parsed, known } = parsePathname(window.location.pathname)
       if (!known) window.history.replaceState(null, '', toPathname(parsed))
       setRoute((prev) => ({
@@ -185,6 +197,7 @@ export function useRouter(): Router {
           postId: null,
           returnPostId: null,
           search: false,
+          person: null,
         })),
       setBoardView: (boardView) => update({ boardView }),
       setWalletTab: (walletTab) => update({ walletTab }),

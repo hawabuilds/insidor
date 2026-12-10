@@ -97,7 +97,7 @@ import { createQuotePrices } from './quote-prices.ts';
 import { dexscreenerQuotes } from '@insidor/market-dexscreener';
 import { MainPools } from './main-pool.ts';
 import { createLaunchArchive, type LaunchArchive } from './launch-archive.ts';
-import { archiveGet, archivePut, readArchiveConfig } from '@insidor/storage-supabase/r2-archive.ts';
+import { archiveGet, archiveList, archivePut, readArchiveConfig } from '@insidor/storage-supabase/r2-archive.ts';
 
 export interface Runtime {
   readonly feed: MintFeed;
@@ -455,7 +455,7 @@ function buildRuntime(cfg: ChainwatchConfig, db: Db, log: Logger): Runtime {
   const archiveLog = log.child({ part: 'launch-archive' });
   const bucket = readArchiveConfig(process.env);
   const archive = createLaunchArchive({
-    archive: bucket === null ? null : { put: (path, body) => archivePut(bucket, fetch, path, body, 'application/gzip'), get: (path) => archiveGet(bucket, fetch, path) },
+    archive: bucket === null ? null : { put: (path, body) => archivePut(bucket, fetch, path, body, 'application/gzip'), get: (path) => archiveGet(bucket, fetch, path), list: (prefix) => archiveList(bucket, fetch, prefix) },
     solUsd: () => live.solUsdNow(),
     now: () => Date.now(),
     note: (level, msg, fields) => archiveLog[level](msg, fields),

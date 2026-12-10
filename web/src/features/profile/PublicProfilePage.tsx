@@ -61,9 +61,6 @@ export function PublicProfilePage({
   onNavigateApp: (path: string) => void
 }) {
   const { signedIn, authPrompt, setAuthPrompt } = useStore()
-  const [loaded, reload] = useLoad(`profile:${handle}:${signedIn ? 'member' : 'visitor'}`, () => fetchProfile(handle))
-  const card = loaded.state === 'ready' ? loaded.value.profile : null
-  const missing = loaded.state === 'failed' && loaded.error instanceof SocialError && loaded.error.status === 404
 
   return (
     <div className="scrollbar-thin min-h-dvh w-full bg-canvas text-fg">
@@ -108,28 +105,7 @@ export function PublicProfilePage({
       </header>
 
       <main className="mx-auto flex w-full max-w-[760px] flex-col gap-5 px-4 pt-4 pb-[max(40px,env(safe-area-inset-bottom))] lg:px-6 lg:py-6">
-        {card !== null ? (
-          <Profile key={card.userId} card={card} reload={reload} onNavigateApp={onNavigateApp} />
-        ) : (
-          <section className="flex flex-col items-center gap-3 rounded-panel border border-line px-6 py-16 text-center">
-            {loaded.state === 'loading' && <p className="text-12 leading-4 text-fg-3">Reading this profile</p>}
-            {missing && (
-              <>
-                <p className="text-14 leading-5 text-fg">{/^[A-Za-z0-9_]{1,15}$/.test(handle) ? `There is no member called @${handle}.` : 'There is no member at this address.'}</p>
-                <p className="max-w-72 text-12 leading-4 text-fg-3">The name may have been typed wrong, or the member may have changed it.</p>
-              </>
-            )}
-            {loaded.state === 'failed' && !missing && (
-              <>
-                <p className="text-14 leading-5 text-fg">This profile couldn&rsquo;t be read just now.</p>
-                <p className="max-w-72 text-12 leading-4 text-fg-3">That is a problem reaching Insidor, not a sign the member is gone.</p>
-                <button type="button" onClick={reload} className="mt-2 inline-flex h-9 items-center rounded-pill bg-raised px-4 text-12 leading-4 text-fg transition-colors hover:bg-raised-hover">
-                  Try again
-                </button>
-              </>
-            )}
-          </section>
-        )}
+        <PersonProfile handle={handle} onNavigateApp={onNavigateApp} />
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5 text-12 text-fg-4 lg:border-t-0 lg:px-1 lg:pt-0">
           <div className="flex items-center gap-2.5">
@@ -154,6 +130,40 @@ export function PublicProfilePage({
         <AuthPromptBody />
       </Dialog>
     </div>
+  )
+}
+
+/**
+ * The member named in the address, read and drawn, with its own loading, missing and failed
+ * screens: the body of the share page above, and of the same profile opened inside the app
+ * (PersonProfileView.tsx), so the two never drift apart.
+ */
+export function PersonProfile({ handle, onNavigateApp }: { handle: string; onNavigateApp: (path: string) => void }) {
+  const { signedIn } = useStore()
+  const [loaded, reload] = useLoad(`profile:${handle}:${signedIn ? 'member' : 'visitor'}`, () => fetchProfile(handle))
+  const card = loaded.state === 'ready' ? loaded.value.profile : null
+  const missing = loaded.state === 'failed' && loaded.error instanceof SocialError && loaded.error.status === 404
+  return card !== null ? (
+    <Profile key={card.userId} card={card} reload={reload} onNavigateApp={onNavigateApp} />
+  ) : (
+    <section className="flex flex-col items-center gap-3 rounded-panel border border-line px-6 py-16 text-center">
+      {loaded.state === 'loading' && <p className="text-12 leading-4 text-fg-3">Reading this profile</p>}
+      {missing && (
+        <>
+          <p className="text-14 leading-5 text-fg">{/^[A-Za-z0-9_]{1,15}$/.test(handle) ? `There is no member called @${handle}.` : 'There is no member at this address.'}</p>
+          <p className="max-w-72 text-12 leading-4 text-fg-3">The name may have been typed wrong, or the member may have changed it.</p>
+        </>
+      )}
+      {loaded.state === 'failed' && !missing && (
+        <>
+          <p className="text-14 leading-5 text-fg">This profile couldn&rsquo;t be read just now.</p>
+          <p className="max-w-72 text-12 leading-4 text-fg-3">That is a problem reaching Insidor, not a sign the member is gone.</p>
+          <button type="button" onClick={reload} className="mt-2 inline-flex h-9 items-center rounded-pill bg-raised px-4 text-12 leading-4 text-fg transition-colors hover:bg-raised-hover">
+            Try again
+          </button>
+        </>
+      )}
+    </section>
   )
 }
 
@@ -262,11 +272,12 @@ function Profile({ card, reload, onNavigateApp }: { card: ProfileCard; reload: (
           {card.bio !== '' && <p className="ios-subhead text-pretty text-fg-2 lg:text-14 lg:leading-5 lg:tracking-normal">{card.bio}</p>}
 
           <div className="ios-footnote flex flex-wrap items-center gap-x-4 gap-y-1.5 text-fg-3 lg:text-12 lg:leading-4 lg:tracking-normal">
-            <button type="button" className={countButton} onClick={() => setListOpen('followers')}>
-              <span className="text-fg">{countWords(card.followers)}</span> followers
-            </button>
+            {/* Following before followers, as on X (the owner, 2026-12-10). */}
             <button type="button" className={countButton} onClick={() => setListOpen('following')}>
               <span className="text-fg">{countWords(card.following)}</span> following
+            </button>
+            <button type="button" className={countButton} onClick={() => setListOpen('followers')}>
+              <span className="text-fg">{countWords(card.followers)}</span> followers
             </button>
             {card.followsMe && !card.isMe && <span className="rounded-pill bg-raised px-2 py-0.5 text-fg-3">Follows you</span>}
           </div>

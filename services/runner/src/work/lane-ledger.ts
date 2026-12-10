@@ -33,7 +33,7 @@ import { errorText, type Logger } from '../log.ts';
  * work/account-watch.ts), and the linked-post re-read ('linked_reread', work/linked-reread.ts). The
  * table holds any lane name.
  */
-export type CappedLane = 'middle' | 'learned_tag' | 'judge_shadow' | 'readings' | 'judge_early' | 'narrative_name' | 'narrative_back' | 'quote' | 'account' | 'quoted' | 'viral' | 'resurface' | 'linked_reread' | 'key_people' | `search:${string}`;
+export type CappedLane = 'middle' | 'learned_tag' | 'judge_shadow' | 'readings' | 'judge_early' | 'narrative_name' | 'narrative_back' | 'quote' | 'account' | 'quoted' | 'viral' | 'resurface' | 'linked_reread' | 'key_people' | 'maker_watch' | `search:${string}`;
 
 export interface LaneLedger {
   /** Dollars the lane has recorded today, or null when that cannot be read (do not ask). */

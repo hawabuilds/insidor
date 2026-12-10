@@ -10,7 +10,7 @@
  * together; by the third kick the chart has reached the sell. A still is a frame long after that.
  *
  * ★ OUR OWN CHART, NOT A COPY: a faint white thread for the whole run, only the held stretch glows,
- *   the post's author at the start, you at the buy, a white "Sold" tag. No +/− circles (Phantom),
+ *   the post's author at the start, you at the buy, a white "Sold" tag ("Now" on a bag still held). No +/− circles (Phantom),
  *   no solid result box (Axiom) — the owner turned both down.
  * ★ A HIDDEN PERSON IS A PLAIN DOT. With "Me" off, the buy marker loses the face too, not only the
  *   name: a picture is as identifying as a handle.
@@ -21,7 +21,7 @@
  * phone preview and the 1920-wide video are the same picture. A bare pixel number here shows up
  * as a misplaced line in one of them only.
  */
-import { capWords, headline, profitPct, soldWords, solWords, type ChartLine, type FlexTrade } from './flexTrade'
+import { capWords, headline, profitPct, sideWords, solWords, type ChartLine, type FlexTrade } from './flexTrade'
 
 export type Background = 'coin' | 'smoke' | 'edit'
 export type Hide = { amounts: boolean; mc: boolean; me: boolean }
@@ -45,6 +45,8 @@ export type CardInput = {
   kicks: number[]
   /** When the edit's part ends (the last 0.35 s fade to black); null for a still. */
   end: number | null
+  /** The edit turns black and white on the drop. The trader's switch, on unless they turn it off. */
+  grey: boolean
 }
 
 export const FONT = `'Suisse Intl', 'Helvetica Neue', Arial, sans-serif`
@@ -69,7 +71,7 @@ const sizeOf = (im: CanvasImageSource): [number, number] => {
 /** The rows under the number, from what the trader chose to show. */
 export function cardRows(t: FlexTrade, hide: Hide): [string, string, 'result' | 'plain'][] {
   const rows: [string, string, 'result' | 'plain'][] = []
-  rows.push(['Profit', hide.amounts ? profitPct(t) : `${t.profitSol >= 0 ? '+' : '−'}${solWords(t.profitSol)} SOL`, 'result'])
+  rows.push(['Profit', hide.amounts ? profitPct(t) : `${t.profitSol >= 0 ? '+' : '−'}${solWords(t.profitSol, t.profitSol >= 0)} SOL`, 'result'])
   const side = (label: string, amount: number, cap: number | null) => {
     const a = hide.amounts ? null : `${solWords(amount)} SOL`
     const c = hide.mc || cap === null ? null : `${capWords(cap)} MC`
@@ -77,7 +79,7 @@ export function cardRows(t: FlexTrade, hide: Hide): [string, string, 'result' | 
     if (v) rows.push([label, v, 'plain'])
   }
   side('Bought', t.boughtSol, t.boughtCapUsd)
-  side(soldWords(t.soldShare), t.soldSol, t.soldCapUsd)
+  side(sideWords(t), t.soldSol, t.soldCapUsd)
   return rows
 }
 
@@ -106,6 +108,18 @@ export function makeSmoke(w: number, h: number): HTMLCanvasElement {
     g.fillRect(0, 0, w, h)
   }
   return c
+}
+
+/** One scratch canvas for the grey, kept between frames so a video does not make one per frame. */
+let greyCtx: CanvasRenderingContext2D | null = null
+function greyLayer(w: number, h: number): CanvasRenderingContext2D {
+  if (!greyCtx) greyCtx = document.createElement('canvas').getContext('2d')!
+  const cv = greyCtx.canvas
+  if (cv.width !== w || cv.height !== h) {
+    cv.width = w
+    cv.height = h
+  } else greyCtx.clearRect(0, 0, w, h)
+  return greyCtx
 }
 
 export function drawCard(x: CanvasRenderingContext2D, s: number, c: CardInput) {
@@ -160,18 +174,48 @@ export function drawCard(x: CanvasRenderingContext2D, s: number, c: CardInput) {
   x.fillStyle = '#000'
   x.fillRect(0, 0, W, H)
 
-  /* background: the edit in colour until the drop, black and white from it; the coin's picture always black and white */
+  /*
+   * background: the edit in colour until the drop, black and white from it unless the trader turned
+   * that off (`grey`); the coin's picture always black and white. ★ NOT WITH ctx.filter: Safari (Mac and iPhone) ignores it, so the edit stayed in
+   * colour after the drop (the owner, 2026-12-10). The grey is laid on with the 'saturation' blend and
+   * the dimming with a black wash, which every browser draws the same; the contrast lift is a
+   * 'soft-light' pass of the picture's own grey over itself.
+   * ★ THE GREY IS MADE AT HALF SIZE, then stretched. At full HD the blends took an iPhone so long that
+   *   the recorded video fell from 28 to 13 frames a second at the drop and the card landed a frame or
+   *   two behind the beat (the owner's insidor-two.mp4, 10 Dec). Half size is quicker than even the
+   *   colour picture at full size; the card's text and chart are still drawn at full size over it, and
+   *   a still (the coin picture) keeps the full size.
+   */
   const after = s >= c.drop
   const im = c.bg === 'smoke' ? c.smoke : c.source
   if (im) {
     const silent = s > c.drop - 0.35 && s < c.drop
-    x.filter = c.bg === 'smoke' ? 'none' : after ? 'grayscale(1) contrast(1.25) brightness(.82)' : `saturate(1.05) brightness(${silent ? 0.45 : 0.85})`
     const [iw, ih] = sizeOf(im)
+    const grey = c.bg !== 'smoke' && after && c.grey
+    /* half size only while a video plays; a still has time to be drawn sharp */
+    const q = c.end === null ? 1 : 0.5
+    const g = grey ? greyLayer(Math.round(W * q), Math.round(H * q)) : null
     if (iw && ih) {
       const k = Math.max(W / iw, H / ih) * (c.bg === 'coin' ? 1.15 : 1)
-      x.drawImage(im, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k)
+      if (g) {
+        const gw = g.canvas.width
+        const gh = g.canvas.height
+        g.drawImage(im, ((W - iw * k) / 2) * q, ((H - ih * k) / 2) * q, iw * k * q, ih * k * q)
+        g.globalCompositeOperation = 'saturation'
+        g.fillStyle = '#808080'
+        g.fillRect(0, 0, gw, gh)
+        g.globalCompositeOperation = 'soft-light'
+        g.globalAlpha = 0.6
+        g.drawImage(g.canvas, 0, 0)
+        g.globalAlpha = 1
+        g.globalCompositeOperation = 'source-over'
+        x.drawImage(g.canvas, 0, 0, W, H)
+      } else x.drawImage(im, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k)
     }
-    x.filter = 'none'
+    if (c.bg !== 'smoke') {
+      x.fillStyle = `rgba(0,0,0,${after ? 0.18 : silent ? 0.55 : 0.15})`
+      x.fillRect(0, 0, W, H)
+    }
   }
   const shade = x.createLinearGradient(0, 0, W, 0)
   shade.addColorStop(0, 'rgba(6,5,10,.86)')
@@ -236,7 +280,7 @@ export function drawCard(x: CanvasRenderingContext2D, s: number, c: CardInput) {
     const final = headline(t)
     const isMultiple = final.endsWith('×')
     const f = ease(e / land)
-    const shown = f >= 1 ? final : isMultiple ? `${(1 + (t.multiple - 1) * f).toFixed(1)}×` : final
+    const shown = f >= 1 ? final : isMultiple ? `${(Math.floor((1 + (t.multiple - 1) * f) * 10 + 1e-9) / 10).toFixed(1)}×` : final
     const sc = 1 + 0.12 * Math.exp(-e * 10)
     x.save()
     x.translate(46 * u, 178 * u)
@@ -412,7 +456,8 @@ function drawChart(x: CanvasRenderingContext2D, u: number, ch: ChartLine, f: num
     x.fillStyle = '#fff'
     x.fill()
     x.font = `700 ${15 * u}px ${FONT}`
-    const tw = x.measureText('Sold').width
+    const tag = c.trade.live ? 'Now' : 'Sold'
+    const tw = x.measureText(tag).width
     const ph = 26 * u
     const pw = tw + 22 * u
     const bx = sx * u - pw / 2
@@ -424,7 +469,7 @@ function drawChart(x: CanvasRenderingContext2D, u: number, ch: ChartLine, f: num
     x.fillStyle = '#0b0912'
     x.textAlign = 'center'
     x.textBaseline = 'middle'
-    x.fillText('Sold', sx * u, by + ph / 2 + 1)
+    x.fillText(tag, sx * u, by + ph / 2 + 1)
     x.globalAlpha = 1
   }
 }

@@ -106,7 +106,9 @@ export async function storySurgePass(deps: StorySurgeDeps, state: StorySurgeStat
     /* The earliest burst minute of each coin first: that is the surge's own minute. */
     for (const b of [...fresh].sort((x, y) => x.bucketMs - y.bucketMs)) {
       const own = tiesOf.get(b.address) ?? [];
-      const coin: SurgeCoin = { address: b.address, launchedAtMs: b.launchedAtMs, posts: new Set(own.map((t) => t.itemId)).size, story: storyOf(own.map((t) => t.name)) };
+      /* ★ A coin whose posts carry no judge's name (a link alone, policy.v308) is its own story, under its ticker. */
+      const named = storyOf(own.map((t) => t.name));
+      const coin: SurgeCoin = { address: b.address, launchedAtMs: b.launchedAtMs, posts: new Set(own.map((t) => t.itemId)).size, story: named ?? (b.symbol === null || storyKey(b.symbol) === '' ? null : storyKey(b.symbol)) };
       const subject = surgeSubject(b.address, b.bucketMs);
       if (state.told.has(subject) || coin.story === null) continue;
       const baseline = baselineOf(hours.get(b.address) ?? [], b.bucketMs, P.baselineMs);

@@ -72,14 +72,31 @@ export class PgStorySurgeRepo {
     return rows.map((r) => ({ address: r.address, bucketMs: Number(r.at), buys: Number(r.buys), capUsd: Number(r.c) * LAUNCHPAD_SUPPLY, launchedAtMs: r.minted === null ? null : Number(r.minted), symbol: r.symbol, name: r.name }));
   }
 
-  /** The posts tied to these coins found since `sinceMs`, each with the judge's newest name for it. */
+  /**
+   * The posts tied to these coins since `sinceMs`, each with the judge's newest name for it. ★ EVERY TIE, NOT ONLY
+   * THE MATCHER'S (policy.v308, the owner, 2026-12-10, $LAURA): a coin's own link to a post, a pick and a push count
+   * as the matcher's candidates do. $LAURA's only tie was its link to Saylor's 6 Nov post — never a candidate — so
+   * its 6 Dec run had no story and nobody was told.
+   */
   async ties(addresses: readonly string[], sinceMs: number): Promise<readonly StoryTie[]> {
     if (addresses.length === 0) return [];
     const rows = await this.#db.query<{ address: string; item_id: string; name: string | null }>(
-      `select oc.address, oc.item_id,
-              (select j.proposed_name from internal.post_judgement j where j.item_id = oc.item_id and j.proposed_name is not null order by j.judged_at desc limit 1) as name
-         from internal.one_coin_candidate oc
-        where oc.address = any($1::text[]) and oc.found_at >= $2`,
+      `with t as (
+         select oc.address, oc.item_id from internal.one_coin_candidate oc where oc.address = any($1::text[]) and oc.found_at >= $2
+         union
+         select a.address, i.item_id
+           from public.asset a
+           join internal.coin_post_link l on l.asset_key = a.asset_key
+           join public.item i on i.source = l.source and i.source_item_id = l.source_item_id
+          where a.chain = 'solana' and a.address = any($1::text[]) and l.found_at >= $2
+         union
+         select p.address, p.item_id from internal.post_coin_pick p where p.address = any($1::text[]) and p.outcome = 'picked' and p.decided_at >= $2
+         union
+         select x.address, x.item_id from public.coin_call_alert x where x.address = any($1::text[]) and x.item_id is not null and x.notified_at >= $2
+       )
+       select t.address, t.item_id,
+              (select j.proposed_name from internal.post_judgement j where j.item_id = t.item_id and j.proposed_name is not null order by j.judged_at desc limit 1) as name
+         from t`,
       [[...new Set(addresses)], new Date(sinceMs).toISOString()],
     );
     return rows.map((r) => ({ address: r.address, itemId: r.item_id, name: r.name }));

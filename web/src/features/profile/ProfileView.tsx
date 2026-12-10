@@ -319,11 +319,12 @@ function IdentitySection({
       {profile.bio && <p className="ios-subhead text-pretty text-fg-2 lg:text-14 lg:leading-5 lg:tracking-normal">{profile.bio}</p>}
 
       <div className="ios-footnote flex flex-wrap items-center gap-x-4 gap-y-1.5 text-fg-3 lg:text-12 lg:leading-4 lg:tracking-normal">
-        <button type="button" className={countButton} disabled={card === null} onClick={() => onOpenList('followers')}>
-          <span className="text-fg">{countWords(card?.followers ?? null)}</span> followers
-        </button>
+        {/* Following before followers, as on X (the owner, 2026-12-10). */}
         <button type="button" className={countButton} disabled={card === null} onClick={() => onOpenList('following')}>
           <span className="text-fg">{countWords(card?.following ?? null)}</span> following
+        </button>
+        <button type="button" className={countButton} disabled={card === null} onClick={() => onOpenList('followers')}>
+          <span className="text-fg">{countWords(card?.followers ?? null)}</span> followers
         </button>
         {profile.website && (
           <a

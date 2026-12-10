@@ -13,6 +13,7 @@ import { ActivityView } from '@/features/notifications/ActivityView'
 import { ChooseCoin } from '@/features/posts/ChooseCoin'
 import { PostDetail } from '@/features/posts/PostDetail'
 import { PostsDesktop } from '@/features/posts/PostsView'
+import { PersonProfileView } from '@/features/profile/PersonProfileView'
 import { ProfileView } from '@/features/profile/ProfileView'
 import { SettingsView } from '@/features/settings/SettingsView'
 import { TokenDetailDesktop } from '@/features/tokens/TokenDetail'
@@ -78,7 +79,7 @@ export function DesktopShell() {
           )}
           {r.page === 'profile' && (
             <div className="h-full animate-view-in">
-              <ProfileView />
+              {r.person !== null ? <PersonProfileView key={r.person} path={r.person} /> : <ProfileView />}
             </div>
           )}
           {r.page === 'settings' && (

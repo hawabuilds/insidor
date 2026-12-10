@@ -27,7 +27,7 @@
  *
  * ★ ITS MEMORY IS THE HOLDERS (2026-12-02, looking for the out-of-memory crashes). Replayed at the relay's
  * rate the book held some 5 million wallet balances ten hours in and 1.1 GB a day in, most of it busy coins
- * at `MAX_HOLDERS`, and its save outgrew one string at about 16 hours (`CHECKPOINT_TOO_BIG_RETRY_MS`). It is
+ * at `MAX_HOLDERS`, and its save outgrew one string at about 16 hours (now saved in parts). It is
  * bounded by the day and the cap, not by the heap. A lower cap, or a save without the balances, would bound
  * it; both change what the files say, so neither is made here.
  *
@@ -63,16 +63,23 @@ const MINUTE_MS = 60_000;
 const SETTLE_MS = 3 * MINUTE_MS;
 const HORIZONS = { '1h': HOUR_MS, '24h': 24 * HOUR_MS, '7d': 7 * 24 * HOUR_MS } as const;
 type Horizon = keyof typeof HORIZONS;
-/* Every 3 minutes: a redeploy's own save on the way out did not land in time (9 Nov), so a restart loses at most this. */
-const CHECKPOINT_EVERY_MS = 3 * MINUTE_MS;
 /**
- * ★ A SAVE THAT CANNOT FIT IS NOT TRIED EVERY 3 MINUTES (2026-12-02). The state is one JSON string, and V8
- * refuses a string past about 512 million characters ("Invalid string length") only after building that
- * much: replayed at the relay's rate the book passed it about 16 hours in, and from then on each attempt
- * put half a gigabyte or more on a heap already near its limit. Past it the save is tried again this much
- * later, said each time; the boot after a restart reads the last save that fit, as it already did.
+ * ★ EVERY HOUR, NOT EVERY 3 MINUTES (2026-12-10, the owner's call after the Railway bill). Each save is the whole
+ * book sent to the bucket — 321 MB gzipped on 8 Dec, nearly all of it wallet addresses that do not compress — and
+ * Railway charges for every byte that leaves it: at 3 minutes the saves were ~150 GB a day, about half of the whole
+ * Railway bill (~$190 a month). Hourly is ~8 GB a day (~$12 a month). The price: a restart's gap — outcomes over it
+ * written `complete: false` — is up to an hour instead of 3 minutes. (3 minutes came from 9 Nov, when a redeploy's
+ * save on the way out did not land in time; it is still tried on the way out.)
  */
-const CHECKPOINT_TOO_BIG_RETRY_MS = 60 * MINUTE_MS;
+const CHECKPOINT_EVERY_MS = HOUR_MS;
+/**
+ * ★ SAVED IN PARTS (2026-12-10). The book was one JSON string, and V8 refuses a string past about 512 million
+ * characters ("Invalid string length"): from 19:54 UTC on 8 Dec no save fit, and nothing was saved for 38 hours.
+ * Now the coins go in parts of about this many characters (gzip each, put each), then a small head naming them.
+ * Only one part's string is alive at a time, so a save also no longer puts half a gigabyte on the heap at once.
+ */
+const STATE_PART_MAX_CHARS = 32_000_000;
+const STATE_PARTS_PREFIX = 'state/chainwatch-tracker/';
 /* Compressed on the thread pool, not the event loop. Replayed, a save four hours into the book held the loop
    about 3.7 s, 3.2 s of it compressing (the JSON 0.5 s), and 20 s fifteen hours in — every 3 minutes, with
    the relay's frames waiting behind it. */
@@ -102,6 +109,8 @@ const SIGNALS = DEFAULT_POLICY.launchSignals;
 export interface ArchivePort {
   put(path: string, body: Uint8Array): Promise<void>;
   get(path: string): Promise<Uint8Array | null>;
+  /** The keys under a prefix: what `keepStoredFiles` checks at boot. */
+  list?(prefix: string): Promise<readonly string[]>;
 }
 
 export interface LaunchMeta { readonly name: string | null; readonly symbol: string | null; readonly creator: string | null; readonly metadataUri: string | null }
@@ -413,29 +422,54 @@ export class LaunchBook {
     if (l === undefined) this.grads.set(h, [g]); else l.push(g);
   }
 
+  /** The whole book as one file: the old layout, which `restore` still reads. Tests use it; the bucket gets `partJsons` + `headJson`. */
   save(now: number): Uint8Array {
-    return gzipSync(Buffer.from(this.stateJson(now)));
+    return gzipSync(Buffer.from(JSON.stringify({ ...this.head(now), coins: [...this.coins.values()] })));
   }
 
-  /** The same bytes as `save`, compressed off the event loop. */
-  async saveAsync(now: number): Promise<Uint8Array> {
-    return gzipAsync(Buffer.from(this.stateJson(now)));
+  /**
+   * The coins as JSON arrays of at most about `maxChars` each (one coin over it is a part of its own). Lazy, so
+   * only one part's string is alive at a time; a coin added between parts is picked up by the map's iterator.
+   */
+  *partJsons(maxChars: number): Generator<string> {
+    let buf: string[] = [];
+    let chars = 0;
+    for (const c of this.coins.values()) {
+      const j = JSON.stringify(c);
+      if (buf.length > 0 && chars + j.length > maxChars) { yield `[${buf.join(',')}]`; buf = []; chars = 0; }
+      buf.push(j);
+      chars += j.length + 1;
+    }
+    if (buf.length > 0) yield `[${buf.join(',')}]`;
   }
 
-  private stateJson(now: number): string {
-    return JSON.stringify({ savedAt: now, gaps: this.gaps, written: [...this.written].map(([h, s]) => [h, [...s]]), grads: [...this.grads], coins: [...this.coins.values()] });
+  /** Everything but the coins, plus where the coins were put: written LAST, so it only ever names parts that landed. */
+  headJson(now: number, parts: { readonly slot: string; readonly count: number }): string {
+    return JSON.stringify({ ...this.head(now), parts });
   }
 
-  /** Restores a saved book; the time since it was saved becomes a gap. False when there was nothing usable. */
-  restore(bytes: Uint8Array, now: number): boolean {
-    const o = JSON.parse(gunzipSync(bytes).toString('utf8')) as { savedAt: number; gaps: Gap[]; written: [number, string[]][]; grads: [number, GraduationRecord[]][]; coins: Coin[] };
-    if (typeof o.savedAt !== 'number' || now - o.savedAt > HORIZONS['7d']) return false;
+  private head(now: number): { savedAt: number; gaps: Gap[]; written: [number, string[]][]; grads: [number, GraduationRecord[]][] } {
+    return { savedAt: now, gaps: this.gaps, written: [...this.written].map(([h, s]) => [h, [...s]]), grads: [...this.grads] };
+  }
+
+  /**
+   * Restores a saved head (or a whole old-layout file); the time since it was saved becomes a gap. Null when
+   * there was nothing usable; otherwise the parts still to read with `restoreCoins` (none for the old layout).
+   */
+  restore(bytes: Uint8Array, now: number): { readonly slot: string; readonly count: number } | null {
+    const o = JSON.parse(gunzipSync(bytes).toString('utf8')) as { savedAt: number; gaps: Gap[]; written: [number, string[]][]; grads: [number, GraduationRecord[]][]; coins?: Coin[]; parts?: { slot: string; count: number } };
+    if (typeof o.savedAt !== 'number' || now - o.savedAt > HORIZONS['7d']) return null;
     for (const g of o.gaps ?? []) this.gaps.push(g);
     this.gaps.push({ from: o.savedAt, to: now });
     for (const [h, s] of o.written ?? []) this.written.set(h, new Set(s));
     for (const [h, l] of o.grads ?? []) this.grads.set(h, l);
     for (const c of o.coins ?? []) if (!this.coins.has(c.a)) this.coins.set(c.a, c);
-    return true;
+    return o.parts ?? { slot: '', count: 0 };
+  }
+
+  /** One saved part's coins, added to the book. */
+  restoreCoins(bytes: Uint8Array): void {
+    for (const c of JSON.parse(gunzipSync(bytes).toString('utf8')) as Coin[]) if (!this.coins.has(c.a)) this.coins.set(c.a, c);
   }
 }
 
@@ -502,16 +536,37 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
     async run(signal) {
       const archive = deps.archive;
       if (archive === null) { deps.note('info', 'launch archive: off (no archive bucket configured)', {}); return; }
+      let slot = '';
       try {
         const saved = await archive.get(TRACKER_STATE_PATH);
-        const restored = saved !== null && book.restore(saved, startedAt);
-        deps.note('info', 'launch archive: started', { restored, coins: book.coins.size });
+        const parts = saved === null ? null : book.restore(saved, startedAt);
+        if (parts !== null) {
+          for (let i = 0; i < parts.count; i += 1) {
+            const bytes = await archive.get(statePartPath(parts.slot, i));
+            if (bytes === null) throw new Error(`saved part ${i} of ${parts.count} is missing`);
+            book.restoreCoins(bytes);
+          }
+          slot = parts.slot;
+        }
+        const kept = await keepStoredFiles(archive, book, startedAt);
+        deps.note('info', 'launch archive: started', { restored: parts !== null, coins: book.coins.size, parts: parts?.count ?? 0, alreadyStored: kept });
       } catch (e) {
-        deps.note('warn', 'launch archive: saved follow state not read; starting fresh', { err: e instanceof Error ? e.message : String(e) });
+        deps.note('warn', 'launch archive: saved follow state not read whole; going on with what was read', { err: e instanceof Error ? e.message : String(e), coins: book.coins.size });
       }
       ready = true;
+      /** Parts first, into the slot the head does not name, then the head: a save cut short leaves the last one whole. */
+      const checkpoint = async (now: number): Promise<number> => {
+        const next = slot === 'a' ? 'b' : 'a';
+        let count = 0;
+        for (const json of book.partJsons(STATE_PART_MAX_CHARS)) {
+          await archive.put(statePartPath(next, count), await gzipAsync(Buffer.from(json)));
+          count += 1;
+        }
+        await archive.put(TRACKER_STATE_PATH, await gzipAsync(Buffer.from(book.headJson(now, { slot: next, count }))));
+        slot = next;
+        return count;
+      };
       let savedAt = deps.now();
-      let saveAgainAt = Number.NEGATIVE_INFINITY;
       let reportAt = deps.now();
       let filesWritten = 0;
       while (!signal.aborted) {
@@ -521,11 +576,15 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
             deps.note('warn', 'launch archive: file not stored; tried again next pass', { path: f.path, err: e instanceof Error ? e.message : String(e) });
           }
         }
-        if (now - savedAt >= CHECKPOINT_EVERY_MS && now >= saveAgainAt) {
-          try { await archive.put(TRACKER_STATE_PATH, await book.saveAsync(now)); savedAt = now; } catch (e) {
-            const tooBig = e instanceof RangeError;
-            if (tooBig) saveAgainAt = now + CHECKPOINT_TOO_BIG_RETRY_MS;
-            deps.note('warn', tooBig ? 'launch archive: follow state too big to save as one file; tried again in an hour' : 'launch archive: follow state not saved', { err: e instanceof Error ? e.message : String(e), coins: book.coins.size });
+        if (now - savedAt >= CHECKPOINT_EVERY_MS) {
+          const started = deps.now();
+          try {
+            const parts = await checkpoint(now);
+            savedAt = now;
+            deps.note('info', 'launch archive: follow state saved', { coins: book.coins.size, parts, ms: deps.now() - started });
+          } catch (e) {
+            savedAt = now;
+            deps.note('warn', 'launch archive: follow state not saved; tried again next save', { err: e instanceof Error ? e.message : String(e), coins: book.coins.size });
           }
         }
         if (now - reportAt >= HOUR_MS) {
@@ -535,7 +594,28 @@ export function createLaunchArchive(deps: LaunchArchiveDeps): LaunchArchive {
         }
         await deps.sleep(PASS_EVERY_MS, signal);
       }
-      try { await archive.put(TRACKER_STATE_PATH, await book.saveAsync(deps.now())); } catch { /* the next boot records the gap */ }
+      try { await checkpoint(deps.now()); } catch { /* the next boot reads the last whole save and records the gap */ }
     },
   };
+}
+
+/** Where part `i` of a saved follow state goes: two slots, used in turn, so the head always names a whole set. */
+export const statePartPath = (slot: string, i: number): string => `${STATE_PARTS_PREFIX}${slot}/${String(i).padStart(3, '0')}.json.gz`;
+
+/**
+ * ★ A RESTORED BOOK NEVER WRITES OVER A FILE ALREADY STORED (2026-12-10). A save is up to `CHECKPOINT_EVERY_MS`
+ * old at a restart (and the one read on 10 Dec was 38 hours old): the book it brings back has not marked the
+ * files the last process wrote after it, and writing them again would replace a whole hour's true outcome with
+ * one frozen at the save and marked `complete: false`. So at boot every file now due is looked for in the bucket
+ * first; one already there is taken as written (its `done` runs, so quiet coins are still dropped) and kept.
+ * Returns how many were kept. Without `list` on the port nothing is checked, as before.
+ */
+export async function keepStoredFiles(archive: ArchivePort, book: LaunchBook, now: number): Promise<number> {
+  if (archive.list === undefined) return 0;
+  const due = book.due(now);
+  const stored = new Set<string>();
+  for (const dir of new Set(due.map((f) => f.path.slice(0, f.path.lastIndexOf('/') + 1)))) for (const k of await archive.list(dir)) stored.add(k);
+  let kept = 0;
+  for (const f of due) if (stored.has(f.path)) { f.done(); kept += 1; }
+  return kept;
 }

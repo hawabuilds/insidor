@@ -182,6 +182,16 @@ function CandlePlot({
   const [hover, setHover] = useState<HoverState | null>(null)
   const plotRef = useRef<HTMLDivElement>(null)
   const callRef = useRef<HTMLDivElement>(null)
+  /* A phone has no hover: a tap on the pin opens its card (and its glow), a tap anywhere else closes it. */
+  const [callOpen, setCallOpen] = useState(false)
+  useEffect(() => {
+    if (!callOpen) return
+    const away = (e: PointerEvent) => {
+      if (!callRef.current?.contains(e.target as Node)) setCallOpen(false)
+    }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [callOpen])
   const latest = useRef({ stream, mode })
   latest.current = { stream, mode }
 
@@ -357,24 +367,28 @@ function CandlePlot({
         {callAt !== null && (
           <div
             ref={callRef}
+            data-open={callOpen || undefined}
             className="group/call absolute top-0 left-0 z-[2] flex flex-col items-center"
             style={{ width: CALL_PX, visibility: 'hidden' }}
           >
-            <span
-              role="img"
+            <button
+              type="button"
+              aria-expanded={callOpen}
               aria-label={`Insidor notified this coin at ${callMoment(callAt)}`}
-              className="relative z-[1] block overflow-hidden rounded-full shadow-[0_0_0_1px_var(--color-canvas),0_0_0_2.5px_var(--color-accent-text),0_4px_14px_2px_rgba(0,0,0,0.7)] transition-shadow duration-200 ease-[var(--ease-out-quint)] group-hover/call:shadow-[0_0_0_0px_var(--color-canvas),0_0_0_1.5px_var(--color-accent-text),0_0_12px_3px_rgb(185_138_255/0.6)]"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => (e.stopPropagation(), setCallOpen((o) => !o))}
+              className="relative z-[1] block cursor-pointer rounded-full p-0 before:absolute before:-inset-2.5 before:content-[''] shadow-[0_0_0_1px_var(--color-canvas),0_0_0_2.5px_var(--color-accent-text),0_4px_14px_2px_rgba(0,0,0,0.7)] transition-shadow duration-200 ease-[var(--ease-out-quint)] group-hover/call:shadow-[0_0_0_0px_var(--color-canvas),0_0_0_1.5px_var(--color-accent-text),0_0_12px_3px_rgb(185_138_255/0.6)] group-data-[open]/call:shadow-[0_0_0_0px_var(--color-canvas),0_0_0_1.5px_var(--color-accent-text),0_0_12px_3px_rgb(185_138_255/0.6)]"
               style={{ width: CALL_PX, height: CALL_PX }}
             >
-              <img src={CALL_ICON} alt="" draggable={false} className="size-full object-cover" />
-            </span>
+              <img src={CALL_ICON} alt="" draggable={false} className="size-full rounded-full object-cover" />
+            </button>
             {/* The stem runs from under the ring down to the wick, so the pin reads as one piece. */}
             <span aria-hidden className="w-[2px] rounded-full bg-accent-text" style={{ height: CALL_STEM }} />
             {/* The card (the owner, 2026-12-09, option 2 of four): the app's tooltip surface on two lines,
                 worded as the Board words it ("Notified 7h ago"), then the cap at that moment and the
                 Board's peak multiple, only the multiple in colour. Opens toward the chart's middle so the
                 card's edge never cuts it. */}
-            <span className="pointer-events-none absolute bottom-full mb-2 w-max rounded-[10px] bg-surface px-2.5 py-2 opacity-0 ring-1 ring-line shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75),0_4px_12px_-2px_rgba(0,0,0,0.45)] transition-[opacity,transform] duration-150 translate-y-1 group-hover/call:translate-y-0 group-hover/call:opacity-100 group-data-[side=left]/call:left-0 group-data-[side=right]/call:right-0">
+            <span className="pointer-events-none absolute bottom-full mb-2 w-max rounded-[10px] bg-surface px-2.5 py-2 opacity-0 ring-1 ring-line shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75),0_4px_12px_-2px_rgba(0,0,0,0.45)] transition-[opacity,transform] duration-150 translate-y-1 group-hover/call:translate-y-0 group-hover/call:opacity-100 group-data-[open]/call:translate-y-0 group-data-[open]/call:opacity-100 group-data-[side=left]/call:left-0 group-data-[side=right]/call:right-0">
               <span className="block text-12 leading-4 text-fg-3">Notified {ago((Date.now() / 1000 - callAt) / 60)} ago</span>
               <span className="mt-1 flex items-baseline gap-2.5 text-[13px] leading-4 tabular-nums">
                 <span className="text-fg">{callMcap !== null ? usd(callMcap) : '—'}</span>

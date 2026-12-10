@@ -30,6 +30,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
 import { ChartBook, type ChartTake } from './chart-book.ts';
+import { BundleFollows, type BundleFollowRow } from './bundle-follow.ts';
 import { LaunchOpens, type LaunchOpenRow } from './launch-open.ts';
 import { WashMeter } from './wash-meter.ts';
 import type { QuotePrices } from './quote-prices.ts';
@@ -92,6 +93,8 @@ export interface ChartStorePort {
   prune(beforeMs: number, limit: number): Promise<number>;
   /** Each launch's first second (0150, launch-open.ts); absent: not recorded. */
   writeOpens?(rows: readonly LaunchOpenRow[]): Promise<void>;
+  /** Each bundled launch's follow (0221, bundle-follow.ts); absent: not recorded. */
+  writeBundleFollows?(rows: readonly BundleFollowRow[]): Promise<void>;
   /** Deletes the first-minute rows of launches before `beforeMs`, a graduate's only before `graduatesBeforeMs`. */
   pruneOpens?(beforeMs: number, graduatesBeforeMs: number): Promise<number>;
 }
@@ -120,6 +123,9 @@ export function createCharts(deps: ChartDeps): Charts {
   const book = new ChartBook();
   /* ★ Each launch's first second, from the same trades the candles take (launch-open.ts, 0150). */
   const opens = new LaunchOpens();
+  /* ★ What a bundled launch's block wallets sell and buy back over its first hours (bundle-follow.ts, 0221). */
+  const follows = new BundleFollows();
+  let followsFailed = 0;
   /* Each coin's last hour of volume, round trips and repeat-size trades counted apart (wash-meter.ts), for the Info tab. */
   const meter = new WashMeter(deps.now());
   let meterPrunedAt = deps.now();
@@ -154,6 +160,7 @@ export function createCharts(deps: ChartDeps): Charts {
         /* A launch's coin is a key kept for minutes (the first-second book) to days (a charted coin asleep). */
         const coin = launch ? ownCopy(frameCoin) : frameCoin;
         if (launch) opens.launched(coin, ticks[0]?.atMs ?? seenAtMs, now);
+        if (launch) follows.launched(coin, ticks[0]?.atMs ?? seenAtMs, now);
         if (ticks.length === 0) {
           if (launch) book.launched(coin, seenAtMs, now);
           return;
@@ -166,6 +173,7 @@ export function createCharts(deps: ChartDeps): Charts {
           book.apply({ coin: t.coin, tx: t.signature, side: t.side, tokens: t.tokens, usd, priceUsd, maker: t.trader, atMs: t.atMs, pool: t.pool, poolAddress: t.poolAddress, quoteMint: t.quoteMint }, launch, now);
           opens.trade({ coin: t.coin, side: t.side, maker: t.trader, usd, sol: t.quoteMint === WRAPPED_SOL ? t.quoteAmount : null, tokens: t.tokens, pool: t.pool, atMs: t.atMs }, now);
           meter.trade(t.coin, t.trader, t.side === 'buy', t.tokens, usd, t.atMs);
+          follows.trade({ coin: t.coin, side: t.side, maker: t.trader, sol: t.quoteMint === WRAPPED_SOL ? t.quoteAmount : null, tokens: t.tokens, atMs: t.atMs });
         }
       },
     },
@@ -246,8 +254,19 @@ export function createCharts(deps: ChartDeps): Charts {
             if (opensFailed === 1 || opensFailed % 100 === 0) deps.note('warn', 'charts: launch first seconds not written (is 0150 applied?)', { rows: opened.length, failures: opensFailed, err: e instanceof Error ? e.message : String(e) });
           }
         }
+        /* The same for the bundle follows: research rows, dropped (noted) rather than retried; the follow's
+           memory is let go either way, so a database away cannot grow it. */
+        const followed = follows.take(now);
+        if (followed.length > 0 && deps.store.writeBundleFollows !== undefined) {
+          try {
+            await deps.store.writeBundleFollows(followed);
+          } catch (e) {
+            followsFailed += 1;
+            if (followsFailed === 1 || followsFailed % 100 === 0) deps.note('warn', 'charts: bundle follows not written (is 0221 applied?)', { rows: followed.length, failures: followsFailed, err: e instanceof Error ? e.message : String(e) });
+          }
+        }
         if (now - reportAt >= 15 * 60_000) {
-          deps.note('info', 'charts: the last quarter hour', { ...book.stats(), ...writes, msPerWrite: writes.statements === 0 ? null : Math.round((writes.ms * 3) / writes.statements) });
+          deps.note('info', 'charts: the last quarter hour', { ...book.stats(), ...writes, bundleFollows: follows.size(), msPerWrite: writes.statements === 0 ? null : Math.round((writes.ms * 3) / writes.statements) });
           writes = { rows: 0, statements: 0, ms: 0, legs: 0 };
           reportAt = now;
         }

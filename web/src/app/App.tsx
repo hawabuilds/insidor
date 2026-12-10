@@ -93,7 +93,8 @@ export function App() {
           onBack={openLanding}
           onComplete={() => openPlatform('/app')}
         />
-      ) : topView.kind === 'public-profile' ? (
+      ) : topView.kind === 'public-profile' && !(configured && gate === 'member') ? (
+        /* A visitor gets the share page; a member sees the profile inside the app (router.tsx `person`). */
         <PublicProfilePage handle={topView.handle} onNavigateApp={openPlatform} />
       ) : isDesktop ? (
         <DesktopShell />

@@ -27,6 +27,8 @@ import { ALARM_LOOP_MS, alarmMemory, checkAlarms, JUDGE_VENDOR_OF_ROLE } from '.
 import { checkHealth, HEALTH_LOOP_MS, healthMemory } from './health-alarm.ts';
 import { checkJunk, JUNK_LOOP_MS, junkMemory } from './junk.ts';
 import { checkLaunches, queuePicks } from './launch.ts';
+import { queueComebacks } from './comeback-push.ts';
+import { queueRaces } from './pvp-race-push.ts';
 import { claimPotBuys, NO_POT, runPotBuys, runPotSells, type PotEnv } from './pot.ts';
 import { loadNotifyConfig } from './config.ts';
 import { checkBlowingUp } from './blowing-up.ts';
@@ -159,6 +161,9 @@ if (cfg.notifyOn) {
   every(P.deliverLoopMs, 'grouped pushes', async () => (await deliverGroups(deps)).length);
   /* THE ONE PUSH (2026-10-20, launch.ts): a coin just launched and picked for a For You post, to everyone. Every other kind below is listed only. */
   every(P.pipelineLoopMs, 'launch alerts', () => checkLaunches(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f), onPushed }));
+  /* ★ An older coin that woke when its poster posted again (comeback-push.ts, Policy.runnerLink.comeback): pushed once per post and coin. */
+  every(P.pipelineLoopMs, 'comeback alerts', () => queueComebacks(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
+  every(P.pipelineLoopMs, 'pvp race alerts', () => queueRaces(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
   /* Every pick (launch.ts queuePicks), only to the people who switched it on. */
   every(P.pipelineLoopMs, 'every pick alerts', () => queuePicks(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f), onPushed }));
   /* The pot (pot.ts): claimed buys sent at once, held coins measured against their take-profit rules. */

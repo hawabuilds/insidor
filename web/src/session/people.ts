@@ -132,6 +132,20 @@ export async function fetchProfile(key: string): Promise<{ profile: ProfileCard;
 /** My own card with its rank and rep: the door's `Me` (social.ts) carries only the words and counts. */
 export const fetchMyCard = async (): Promise<ProfileCard> => cardOf(await social('GET', '/me'))
 
+/**
+ * Members whose handle, name or X handle matches, from the member service's own search (GET
+ * /people/search: exact handle first, then most followed; never the one asking). Under two
+ * characters there is nothing to ask, and the answer is an empty list, not a failure.
+ */
+export async function searchMembers(q: string): Promise<(Person & { followers: number })[]> {
+  const term = q.trim().replace(/^@+/, '')
+  if (term.length < 2 || term.length > 40) return []
+  return list(obj(await social('GET', `/people/search?q=${encodeURIComponent(term)}`)).people).flatMap((p) => {
+    const person = personOf(p)
+    return person === null ? [] : [{ ...person, followers: num(obj(p).followers) ?? 0 }]
+  })
+}
+
 export const fetchFollows = async (key: string, which: 'followers' | 'following'): Promise<Person[]> =>
   list(obj(await social('GET', `/profile/${encodeURIComponent(key)}/${which}`)).people).flatMap((p) => personOf(p) ?? [])
 
@@ -339,4 +353,70 @@ export async function fetchCatches(address: string): Promise<Catches> {
     hitRate: catchStat(o.hitRate),
     early: new Set(list(o.early).flatMap((e) => str(obj(e).address) ?? [])),
   }
+}
+
+/**
+ * Coins this wallet bought in Insidor and has since sold all of, newest sale first, from its trade
+ * record (GET /wallet/:address/trades, the same record the share card reads).
+ *
+ * ★ A SOLD CATCH STAYS A CATCH (the owner, 2026-12-10: the post left her profile when she sold).
+ *   The wallet read lists only what is held, so a sold coin is found here instead. Its gain is the
+ *   SOL the sells returned against the cost of the coins sold, from confirmed trades only.
+ * ★ ONLY TRADES MADE IN INSIDOR ARE IN THIS RECORD, so every coin here was bought here: there is
+ *   no "not bought here" case to show.
+ *
+ * ★ ONLY SALES FROM 10 DEC 2026 ON (the owner's choice that day): a catch now stays after it is
+ *   sold, but coins sold before this existed do not come back. Their buys are still read, older
+ *   than the cutoff, so a coin bought before it and sold after has its cost.
+ *
+ * Read at most `pages` pages; a record longer than that lists its newest sales. A failed read is
+ * thrown, so the caller can say the list could not be read rather than show nothing as a fact.
+ */
+export type SoldCatch = { address: string; ticker: string | null; name: string | null; soldAt: number; gain: Extract<Gain, { kind: 'known' }> }
+
+const SOLD_FROM = Date.UTC(2026, 11, 10)
+
+export async function fetchSold(address: string, pages = 5): Promise<SoldCatch[]> {
+  type Book = { ticker: string | null; name: string | null; solIn: number; coinsIn: number; solOut: number; coinsOut: number; lastSell: number }
+  const books = new Map<string, Book>()
+  let before: number | null = null
+  for (let page = 0; page < pages; page++) {
+    const o = obj(await read(`/wallet/${encodeURIComponent(address)}/trades${before === null ? '' : `?before=${before}`}`))
+    if (o.kind !== 'read' || !Array.isArray(o.trades)) throw new Error('trade record unavailable')
+    for (const t of o.trades) {
+      const x = obj(t)
+      const mint = str(x.mint)
+      const kind = x.kind
+      const at = num(x.at)
+      const inAmount = Number(str(x.inAmount) ?? NaN)
+      const outAmount = Number(str(x.outAmount) ?? NaN)
+      if (mint === null || x.status !== 'confirmed' || (kind !== 'buy' && kind !== 'sell') || at === null || !Number.isFinite(inAmount) || !Number.isFinite(outAmount)) continue
+      const b = books.get(mint) ?? { ticker: str(x.ticker), name: str(x.name), solIn: 0, coinsIn: 0, solOut: 0, coinsOut: 0, lastSell: 0 }
+      if (kind === 'buy') {
+        b.solIn += inAmount / 1e9
+        b.coinsIn += outAmount
+      } else {
+        b.coinsOut += inAmount
+        b.solOut += outAmount / 1e9
+        b.lastSell = Math.max(b.lastSell, at)
+      }
+      books.set(mint, b)
+    }
+    before = num(o.next) !== null && (o.next as number) > 0 ? (o.next as number) : null
+    if (before === null) break
+  }
+  const sold: SoldCatch[] = []
+  for (const [mint, b] of books) {
+    if (b.coinsIn <= 0 || b.coinsOut <= 0 || b.solIn <= 0 || b.lastSell < SOLD_FROM) continue
+    const costSol = b.solIn * Math.min(1, b.coinsOut / b.coinsIn)
+    const gainSol = b.solOut - costSol
+    sold.push({
+      address: mint,
+      ticker: b.ticker,
+      name: b.name,
+      soldAt: b.lastSell,
+      gain: { kind: 'known', sol: gainSol, costSol, pct: (gainSol / costSol) * 100, usd: { known: false, why: 'not_read_yet' }, partial: false },
+    })
+  }
+  return sold.sort((a, b) => b.soldAt - a.soldAt)
 }

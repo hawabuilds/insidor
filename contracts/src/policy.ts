@@ -2545,8 +2545,8 @@ export interface FeedPolicy {
    *
    * Replayed on 21 days of stored posts to 2 Dec: 1,472 posts by a coined post's author named an address;
    * with the maker and about rules 5, with the views floor 2 (@chanchan_mr's $PAW, 15 Nov, 3 minutes after
-   * posting; @AbhinavXJ's $Jellykit, 11 minutes). Found only as fast as a search finds the post: the
-   * makers are not watched by name (that costs; not switched on).
+   * posting; @AbhinavXJ's $Jellykit, 11 minutes). Found only as fast as a search finds the post, so
+   * from v306 the makers of the posts being coined now are also watched by name (`watch`, below).
    *
    * What breaks if changed carelessly: dropping the `about` rule pushes every coin a big account shills;
    * dropping `one` pushes the callers. Off: nothing is read.
@@ -2563,6 +2563,37 @@ export interface FeedPolicy {
     readonly minTrades1h: number;
     readonly maxPostsPerPass: number;
     readonly push: boolean;
+    /**
+     * ★ THE MAKERS, WATCHED BY NAME (policy.v306; the owner, 2026-12-10, after $TWO: "it shouldnt take 30
+     * mins for us to find the post after he posted"). @imadvay posted $TWO's address at 12:09 UTC on 9 Dec;
+     * the open search stored it at 12:39 and the push went at 12:40, at a $47.8K cap ($18.0K at 12:10;
+     * the coin peaked at $3.13M). The rules above were right; the post was late.
+     *
+     * Every key-people pass (services/runner work/maker-watch.ts), just before the maker step: the
+     * authors of a post read at `minReach` views or more that `minCoins` coins or more linked in the last
+     * `withinMs`, most coins first, at most `max` (the list read again every `listEveryMs`), are asked by
+     * name in groups of `accountsPerAsk`, all at once, from the minute each was last answered
+     * (`maxWindowMs` back at most, `maxPagesPerAsk` pages, stopped at `passDeadlineMs`). What comes back is
+     * stored with no lane, so it is never judged for this; the maker step reads it the same minute.
+     *
+     * Measured on 10 Dec: 110 to 127 such authors at any time (imadvay among them when $TWO launched;
+     * most are news and big names, which the maker step's own rules keep from a push). Cost: the asks
+     * only, about $1.50-2.50 a day, held by `cap` (lane 'maker_watch', paced over the UTC day, failing
+     * closed); `judgedShare` 0 because nothing here is judged. Off: the makers are found by search alone.
+     */
+    readonly watch: {
+      readonly on: boolean;
+      readonly listEveryMs: number;
+      readonly withinMs: number;
+      readonly minReach: number;
+      readonly minCoins: number;
+      readonly max: number;
+      readonly accountsPerAsk: number;
+      readonly maxWindowMs: number;
+      readonly maxPagesPerAsk: number;
+      readonly passDeadlineMs: number;
+      readonly cap: LaneCapPolicy;
+    };
   };
   /**
    * ★ THE POST A COIN LINKS, READ AGAIN WHILE PEOPLE LOOK AT THE COIN (the owner, 2026-11-24: the token
@@ -2966,6 +2997,22 @@ export interface OneCoinPolicy {
    * field of 30 under $15k; the real one, second, ran to $657k.
    */
   readonly race: { readonly on: boolean; readonly windowMs: number; readonly minCapUsd: number; readonly gapRatio: number; readonly size: number };
+  /**
+   * ★ ONE COIN FOR A STORY (policy.v310; the owner, 2026-12-10: "when a coin is for a narrative … surely it should match
+   * to all posts for that narrative"; core match/narrative-coin.ts, services/runner work/one-coin.ts). Measured 3-9 Dec: of
+   * 273 posts in the 49 narratives with a picked coin, 161 showed no coin and 29 another coin, and the same mistake was
+   * made post by post ($SUZY on 6 posts, $GOAT on 4). Every pass that judges a narrative, its coin is the one worth most
+   * now among the narrative's own pick and its posts' picks — money moving now, not the first coin found — held unless
+   * another is worth `switchRatio` times it; and every member post takes that coin, except a post a coin links or names
+   * outright (its own made-for-it coin), the owner's call, and a post the PvP race moved (that coin joins the pool).
+   *
+   * Only a narrative about one subject: a coin counts only if it is tied to at least `minPosts` of the narrative's posts
+   * and `minShare` of those with any coin tied. A loose bucket ("SpongeBob Face Edits") ties no coin that widely, so its
+   * posts keep their own coins; and a post whose own coin is worth at least the narrative's keeps it. Replayed 3-9 Dec
+   * (484 narratives): Baby Hippo Suzy's $583K $Suzy on its posts in place of the $130K SUZY, 16 posts moved to a bigger
+   * coin, none to a smaller one. Off: the narrative is judged as before and no post pick is touched.
+   */
+  readonly narrativeCoin: { readonly on: boolean; readonly minShare: number; readonly minPosts: number; readonly switchRatio: number };
   /** Without trade data: the cap a coin opens at, so its climb is the cap over it (the replay's rule). */
   readonly openingCapUsd: number;
   /**
@@ -4562,6 +4609,38 @@ export interface NotifyPolicy {
      * nothing is said of the switch; the hand-over's own picks are pushed as ever.
      */
     readonly switchPush: { readonly on: boolean; readonly minCapUsd: number };
+    /**
+     * ★ ONE PUSH PER STORY, SHOWING THE POST THAT STARTED IT (policy.v310; the owner, 2026-12-10: "one notification
+     * is enough, and then the post sends a notification about should be the post That started that narrative";
+     * services/notify launch.ts, 0224).
+     *
+     *   oneCoin   once a narrative has had a coin pushed, no post of it pushes another coin OF THE SAME NAME: last
+     *             week Thesis, Orion and Thanos copycats each pushed again. A coin of another name still goes —
+     *             holding every different coin held $ELON ($33K, then $160K) behind $NORESTOCK in a loose bucket; a
+     *             copycat that runs past the pushed coin is the PvP race's to tell. The maker's coin, key people and
+     *             the comeback push are their own pushes and are not held by it.
+     *   root      a coin push shows the post the story started from, not the post the coin happened to link: the
+     *             quote or reply it answers, up to `maxHops` steps back ($BOB linked @lilbruhfish quoting @sw3pe
+     *             quoting @gus__souza18), never a post carrying the coin's address, its $ticker or a launch link
+     *             (that is the coin's promotion, not its story); and the first post of a one-subject narrative
+     *             (`oneCoin.narrativeCoin` chose its coin) when that is older.
+     *
+     * Off: every post pushes its own coin and shows its own post, as before.
+     */
+    readonly story: { readonly oneCoin: boolean; readonly root: boolean; readonly maxHops: number };
+    /**
+     * ★ THE OWN MODEL'S PUSH (policy.v311; the owner, 2026-12-10: "lets do the whole plan without the filter").
+     * A post the judge said no to, which our own model rates memeable at `minMemeable` or more (internal
+     * .coin_model_score, target 'memeable'), is pushed like a For You post once a coin tied to it — its pick,
+     * a coin linking it, or a coin linking a quote or repost of it — launched after we first held it: rule 2
+     * counts from the post's first sight, and every other rule and screen is the one push's own. One push per
+     * story (the post it quotes or reposts, else itself). Pushed, the post is on For You for `fypForMs` (0225)
+     * so the tap lands on a feed post. Replayed 26 Nov-10 Dec: about 11-16 pushes a day more, with $Jesus at
+     * $8.5K, $QEPE $10.6K, $POLYBEAR $15.9K, $GRILLBILL $20.6K, $BOB $35K and $PQC ~$47K that nothing pushed.
+     * No views bar: the owner chose not to lose $QEPE, $POLYBEAR and $PQC, whose posts were small. Off:
+     * nothing of the model reaches a push.
+     */
+    readonly modelPush: { readonly on: boolean; readonly minMemeable: number; readonly fypForMs: number };
     readonly perDay: number;
     readonly dayMs: number;
     readonly maxLaunchAgeMs: number;
@@ -6571,6 +6650,12 @@ export interface LaunchOddsPolicy {
  *                    and 7.2% of supply against its 12 and 7.3%, MANDY 3 and 1.3% against 3 and 1.3%);
  *                    the first second (openWindowMs) counted none of SOLACE's or MANDY's.
  *   devSellWindowMs  whether the dev sold within this of the launch; the row is written when it ends.
+ *   bundleFollow     (policy.v307, 0221; chainwatch bundle-follow.ts) a launch whose block buyers other than the
+ *                    creator took `minShare`+ of the supply has those wallets' sells and buys counted minute by
+ *                    minute for `windowMs`, one row when it ends. 10% keeps every band a screen might be cut
+ *                    at (60%+ was 616 launches in 14 days; 10%+ a few thousand a day) while letting the
+ *                    unbundled majority go at once; three hours covers the young hold and the team-bundle
+ *                    hold. Recorded only: nothing decides on it until a replay against runners.
  *   keepMs           a launch's row is kept this long, and `keepGraduatesMs` once it was seen graduating,
  *                    so the smart list can look back over its whole `smart.withinMs`.
  *   smart            the nightly list: a wallet among the first buyers of `minGraduates`+ launches that
@@ -6588,6 +6673,11 @@ export interface LaunchSignalsPolicy {
   readonly devSellWindowMs: number;
   readonly keepMs: number;
   readonly keepGraduatesMs: number;
+  readonly bundleFollow: {
+    readonly on: boolean;
+    readonly minShare: number;
+    readonly windowMs: number;
+  };
   readonly smart: {
     readonly withinMs: number;
     readonly minGraduates: number;
@@ -6660,9 +6750,13 @@ export interface RunnerLinkPolicy {
    * `minBuys` buys, a close at `minCapUsd` or more and `riseRatio` times its baseline (the highest hourly
    * close of the `baselineMs` before), is a surge: the owner is told once a coin a UTC day, with the
    * story's other coins that traded in the last `freshMs` at `minCapUsd` or more. For `pvpWithinMs` after
-   * a surge, each time a different coin of that story becomes the one worth most, he is told again, once
-   * a coin a UTC day ("passed"). Told to the owner only (kind 'outage', as his other alarms), as the early
+   * a surge, each time a different coin of that story becomes the one worth most, she is told again, once
+   * a coin a UTC day ("passed"). Told to the owner only (kind 'outage', as her other alarms), as the early
    * pick began; widening it to everyone is a change of its own.
+   *
+   * policy.v308 (the owner, 2026-12-10, $LAURA): every coin we ever tied — a candidate, the coin's own link,
+   * a pick or a push — with no two-day limit and one post enough; a coin whose posts carry no judge's name
+   * is its own story, under its ticker.
    */
   readonly surge: {
     readonly on: boolean;
@@ -6677,6 +6771,71 @@ export interface RunnerLinkPolicy {
     readonly baselineMs: number;
     readonly freshMs: number;
     readonly pvpWithinMs: number;
+  };
+  /**
+   * ★ A COIN THAT COMES BACK WHEN ITS POSTER POSTS AGAIN (policy.v308; the owner, 2026-12-10, $LAURA; core
+   * match/comeback.ts, services/runner work/comeback.ts). Every `everyMs` the runner takes each post we stored
+   * in the last `withinMs` whose author has an earlier post — at least `earlierThanMs` older, of any age — that
+   * a coin is tied to (the coin's own link, a pick, or a push). Such a coin whose minute candle after the new
+   * post has `minBuys` buys, a close at `minCapUsd` or more and `riseRatio` times its close at the post (its
+   * newest within `baselineMs`; none: we did not watch it, and it is not a comeback), having had at most
+   * `maxQuietBuys` buys in the `quietMs` before the post (a coin already moving did not wake), has come back:
+   *
+   *   tie     the coin is the new post's coin (internal.comeback_coin, 0222): its card shows it where the post
+   *           has no picked coin of its own, and For You takes the post while the coin woke within `fypForMs`
+   *           — the judge's "no" included: the market saying it is the same meme is the evidence
+   *   push    one push per new post and coin to everyone (services/notify comeback-push.ts), through every
+   *           screen of the launch push and its daily cap, showing the author's new post with the coin, while
+   *           the wake is at most `pushWithinMs` old (held longer for chainwatch or the cap floor: dropped)
+   *
+   * At most `postsPerPass` new posts a pass, newest first. Off: nothing is read, tied or pushed.
+   */
+  readonly comeback: {
+    readonly on: boolean;
+    readonly everyMs: number;
+    readonly withinMs: number;
+    readonly earlierThanMs: number;
+    readonly baselineMs: number;
+    readonly minBuys: number;
+    readonly minCapUsd: number;
+    readonly riseRatio: number;
+    readonly quietMs: number;
+    readonly maxQuietBuys: number;
+    readonly fypForMs: number;
+    readonly postsPerPass: number;
+    readonly push: boolean;
+    readonly pushWithinMs: number;
+  };
+  /**
+   * ★ THE PVP RACE AFTER A PUSH (policy.v309; the owner, 2026-12-10: "you want to get the switch as early as
+   * possible … we can get notified before it surpasses it and then be notified again when it surpasses it"; core
+   * match/pvp-race.ts, services/runner work/pvp-race.ts, 0223). For `withinMs` after a post's first push, every
+   * `everyMs` the runner reads on our minute candles the coin we pushed and every coin tied to the post (its
+   * candidates, any tie, past the judge's "no" and the bundle screen), from the push on, with no clock:
+   *
+   *   heads-up  a rival minute with `headsUp.minBuys` buys, a close at `headsUp.minCapUsd` or more and at least
+   *             `headsUp.shareOfOurs` of the leading coin's close, not above it — once per post and coin, never
+   *             for a coin that has led
+   *   passed    `passed.minutes` minutes in a row each above the leading coin's close and at `passed.minCapUsd`
+   *             or more — once per post and coin; the passer leads from then on. With `switchPick` the post's
+   *             pick moves to it (never over the owner's call, never to a coin the bundle screen holds back)
+   *
+   * A minute counts only when its neighbour closes within `printBand` of it (a one-minute misread is never a
+   * cap). Each moment is written once (internal.pvp_race); with `push`, notify tells the people the post's
+   * first push reached (services/notify pvp-race-push.ts) while the moment is at most `pushWithinMs` old. Thirty
+   * minutes from v310: the runner's one-coin pass, which runs this step, comes round every 6-13 minutes (37 for the
+   * first after a restart), so v309's fifteen let a moment go stale before notify ever read it.
+   */
+  readonly pvpRace: {
+    readonly on: boolean;
+    readonly everyMs: number;
+    readonly withinMs: number;
+    readonly headsUp: { readonly minBuys: number; readonly minCapUsd: number; readonly shareOfOurs: number };
+    readonly passed: { readonly minCapUsd: number; readonly minutes: number };
+    readonly printBand: { readonly low: number; readonly high: number };
+    readonly switchPick: boolean;
+    readonly push: boolean;
+    readonly pushWithinMs: number;
   };
 }
 
@@ -7450,8 +7609,30 @@ const POLICY_V1: Policy = {
      v305 (2026-12-09, the owner: get rid of the low-cap coin rows, "increase floor to like 5k") adds
      `notify.coinRowHold.minCapUsd`: a row is written once its coin has real buying and a $5K cap, held under it.
      None of the 314 coins of 2-9 Dec held $100K for ten minutes; $DOOM (row $2.9K, best close $47.2K) is written
-     later or not at all, and the $Jesus of v304's note was a copycat of the real one (4nudep46…). */
-  version: 'policy.v305',
+     later or not at all, and the $Jesus of v304's note was a copycat of the real one (4nudep46…).
+     v306 (2026-12-10, the owner, after $TWO's address post was found 30 minutes late: "build it") adds
+     `feed.makerCoin.watch`: the authors of a post coins are linking right now are asked by name every minute,
+     so the maker step has their address post within the minute. About $1.50-2.50 a day, capped at $3.
+     v307 (2026-12-10, the owner, after $SHIBAGETTI's bundle sold into buyers through the young hold: "dont ship
+     these just start recording") adds `launchSignals.bundleFollow`: a launch whose block took 10%+ of the supply
+     has its bundle wallets' sells and buys recorded minute by minute for three hours (0221). Recorded only.
+     v308 (2026-12-10, the owner, $LAURA: Saylor posted again and the coin made for his post a month earlier
+     woke from $6K, and nobody was told) adds `runnerLink.comeback`: an older coin tied to an author's earlier
+     post that wakes within two hours of that author's new post is tied to the new post (0222), lets it into
+     For You and is pushed to everyone once. And the owner's story surge watches every coin we ever tied, one
+     post enough, at 50 buys and 4x (from 100 and 3x).
+     v309 (2026-12-10, the owner: the PvP switch came too late — "notified before it surpasses it and then … when
+     it surpasses it") adds `runnerLink.pvpRace`: for two days after a post's first push, a rival coin being bought
+     toward the leader is a heads-up and one above it two minutes running is a pass (0223); the pass moves the
+     post's pick, and both are told to the people the first push reached.
+     v310 (2026-12-10, the owner: "one notification is enough … the post that started that narrative") adds
+     `oneCoin.narrativeCoin` — one coin for a one-subject narrative, the one worth most now, on every member post — and
+     `notify.launch.story`: no second push of a coin of the same name per narrative (the copycat), and every coin push
+     shows the post that started the story, never a promotional post (0224). `runnerLink.pvpRace.pushWithinMs` 15 → 30 minutes.
+     v311 (2026-12-10, the owner: "lets do the whole plan without the filter") adds `notify.launch.modelPush`: a
+     judge-no post our own model rates memeable 0.85+ is pushed once a coin tied to it launches after we held it,
+     every screen applied, and is on For You while it is news (0225); `launch.perDay` 15 to 30. */
+  version: 'policy.v311',
 
   admit: {
     maxAgeMin: 240,
@@ -8767,6 +8948,19 @@ const POLICY_V1: Policy = {
       minTrades1h: 20, // the saved-post running bar's trades
       maxPostsPerPass: 60, // ~2-4 such posts arrive in ten minutes (2 Dec); the cap only bounds a flood
       push: true,
+      watch: {
+        on: true,
+        listEveryMs: 600_000, // the list read again every 10 minutes (a 1.4 s read)
+        withinMs: 86_400_000, // coins that linked the post in the last day
+        minReach: 100_000, // views on the coined post, as last read
+        minCoins: 3, // coins that linked it
+        max: 140, // 110-127 on 10 Dec; room for a busy day
+        accountsPerAsk: 20, // the text source's most in one ask
+        maxWindowMs: 900_000, // a quarter-hour back at most, after a restart
+        maxPagesPerAsk: 2,
+        passDeadlineMs: 40_000, // inside the minute, before the maker step
+        cap: { dailyUsd: 3, judgeUsdPerPost: 0.00046, judgedShare: 0 }, // a ceiling: ~$1.50-2.50 a day expected
+      },
     },
     linkedReread: {
       on: true,
@@ -9231,7 +9425,12 @@ const POLICY_V1: Policy = {
     launch: {
       /* Replayed 19-31 Oct: about 2 pushes a day more; 9 runners never pushed before (Peekhole, ZI among them). */
       switchPush: { on: true, minCapUsd: 25_000 },
-      perDay: 15,
+      story: { oneCoin: true, root: true, maxHops: 4 },
+      /* policy.v311: the own model's push (the type's ★). 0.85 is where the replay's judge-no posts still found the
+         runners above; six hours on For You is the comeback's own (runnerLink.comeback.fypForMs). */
+      modelPush: { on: true, minMemeable: 0.85, fypForMs: 21_600_000 },
+      /* policy.v311: 15 to 30 a day, as the own model's push adds about 11-16 a day and the owner wants them all. */
+      perDay: 30,
       dayMs: 86_400_000,
       maxLaunchAgeMs: 10_800_000, // three hours
       lateRunningMs: 86_400_000, // a day, while running (policy.v164)
@@ -9365,6 +9564,7 @@ const POLICY_V1: Policy = {
        $42k), with 40 PvPs of which 9 never held the real coin and 4 were on posts where nothing ran;
        $20k / 3x: 10 posts earlier, 16 PvPs; top three from $5k: 15 earlier, 30 PvPs. */
     race: { on: true, windowMs: 1_800_000, minCapUsd: 10_000, gapRatio: 1.5, size: 2 },
+    narrativeCoin: { on: true, minShare: 0.2, minPosts: 3, switchRatio: 1.5 },
     /* pump's opening cap in 15-19 Oct's first readings, the median. */
     openingCapUsd: 2_900,
     /* 17-19 Oct, readings at $15k or more: 469 readings of 213 coins had a pool under $1 (the most
@@ -10591,8 +10791,31 @@ const POLICY_V1: Policy = {
        within 12 hours; it takes FIONA at 20:53 ($44K, the pick moved at 21:28 at $356K), FOOD ($2.3M,
        ran to $3M) and Lemon ($68K, ran to $254K). 200 buys or 5x halved the alerts and lost Lemon, or
        FIONA's first minute. Six hours old: younger coins are the early pick's and the trade feed's.
-       Twenty seconds: candles land every five, and a minute's surge is said inside it. */
-    surge: { on: true, everyMs: 20_000, recentMs: 180_000, minBuys: 100, minCapUsd: 15_000, riseRatio: 3, olderThanMs: 21_600_000, minPosts: 2, postsWithinMs: 172_800_000, baselineMs: 25_200_000, freshMs: 120_000, pvpWithinMs: 10_800_000 },
+       Twenty seconds: candles land every five, and a minute's surge is said inside it.
+       policy.v308 (the owner, 10 Dec, after $LAURA woke with no alert): every coin we ever tied, one post
+       enough. Replayed on our minute candles of 3-10 Dec: the v247 bars gave 11 alerts in the week (1.6 a
+       day); the owner's 50 buys and 2x gave 154 (22 a day), a flood; 50 buys and 3x 16 a day; 100 buys and
+       2x 15 a day and lost every coin that later went 5x; 50 buys and 4x gives 93 (13 a day) and keeps all
+       three: $Poop (4 Dec 20:32, $15.5K, to $157K), $Ibex (4 Dec 00:17, $18K, to $98K) and a $LAURA copy
+       (6 Dec 21:24, $49K, to $530K). The real $LAURA comes late here (6 Dec 23:52, $324K): its baseline is
+       the highest hour of seven, and at 15:00 it closed $24K. The comeback below is what catches it. */
+    surge: { on: true, everyMs: 20_000, recentMs: 180_000, minBuys: 50, minCapUsd: 15_000, riseRatio: 4, olderThanMs: 21_600_000, minPosts: 1, postsWithinMs: 31_536_000_000, baselineMs: 25_200_000, freshMs: 120_000, pvpWithinMs: 10_800_000 },
+    /* policy.v308. Replayed read-only on our minute candles of 3-10 Dec, from the busy older coins back to
+       their tied posts' authors and those authors' new posts: $LAURA is told 5 Dec 15:40 at $16.5K (ten
+       minutes after Saylor's "Déjà FUD"; ran to $383K) and 6 Dec 19:47 at $29K (49 minutes after his post).
+       Without the quiet hour and a known baseline the week gave 1,152 wakes, 109 pushes once a coin a day
+       (16 a day): news accounts post every hour about coins that are busy anyway (@nypost and $FIONA alone,
+       92). With both: 39 pushes in the week, 5.6 a day; ten doubled after the push, four went 5x ($LAURA
+       twice, $Marvin 5 Dec 23:55 at $199K to $1.1M, $Pnut 9 Dec 18:44 at $15K to $106K). Ten buys: $LAURA's
+       first wake had 13. Two hours: the 6 Dec wake came 49 minutes after the post. */
+    comeback: { on: true, everyMs: 30_000, withinMs: 7_200_000, earlierThanMs: 86_400_000, baselineMs: 21_600_000, minBuys: 10, minCapUsd: 15_000, riseRatio: 2, quietMs: 3_600_000, maxQuietBuys: 10, fypForMs: 21_600_000, postsPerPass: 200, push: true, pushWithinMs: 900_000 },
+    /* policy.v309. Replayed read-only on our minute candles for the 50 posts first pushed 3-10 Dec, every coin tied
+       to them, the push onwards for two days: 23 passes (3.3 a day) on 13 posts, the passer the bigger coin
+       after it in 20 — $ELON past $NORESTOCK's $1K at $49K (to $160K), $Thanos at $30K (to $111K), $Singularity at
+       $49K (to $138K), $NORESTOCK at $31K (to $137K), $UEI back past $Singularity at $62K (to $159K) — and 4
+       heads-ups, 3 followed by the pass ($SI, $Orion, $Hare). Racing every rival against the pushed coin instead
+       gave seven "passes" in fifty minutes on one post; against the leader, one. */
+    pvpRace: { on: true, everyMs: 30_000, withinMs: 172_800_000, headsUp: { minBuys: 30, minCapUsd: 15_000, shareOfOurs: 0.5 }, passed: { minCapUsd: 20_000, minutes: 2 }, printBand: { low: 0.5, high: 2 }, switchPick: true, push: true, pushWithinMs: 1_800_000 },
   },
 
   /* policy.v214, recorded only: the research's own cuts (reports/signals/stage1.md §5). On 29–30 Oct the
@@ -10608,6 +10831,7 @@ const POLICY_V1: Policy = {
     devSellWindowMs: 60_000,
     keepMs: 1_209_600_000,
     keepGraduatesMs: 2_592_000_000,
+    bundleFollow: { on: true, minShare: 0.1, windowMs: 10_800_000 }, // policy.v307 (see the type)
     smart: { withinMs: 2_592_000_000, minGraduates: 2, maxAccounts: 5, keepListsMs: 2_592_000_000 },
   },
   launchOdds: {

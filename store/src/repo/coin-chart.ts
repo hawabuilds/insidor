@@ -34,6 +34,21 @@ export interface LaunchOpenWrite {
   readonly dev?: string | null;
 }
 
+/** A launch's bundle follow (0221), as chainwatch's bundle-follow.ts hands it over; the minute lists are parallel. */
+export interface BundleFollowWrite {
+  readonly address: string;
+  readonly launchedAtMs: number;
+  readonly wallets: number;
+  readonly bundleTokens: number;
+  readonly windowMs: number;
+  readonly minutes: readonly number[];
+  readonly soldTokens: readonly number[];
+  readonly soldSol: readonly number[];
+  readonly boughtTokens: readonly number[];
+  readonly sells: readonly number[];
+  readonly sellers: readonly number[];
+}
+
 /** Postgres's undefined_column: a column a later migration adds is not there yet. */
 const missingColumn = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === '42703';
 
@@ -292,6 +307,22 @@ export class PgChartRepo {
        select * from unnest($1::text[], $2::timestamptz[], $3::int[], $4::int[], $5::float8[])
        on conflict (address) do nothing`,
       first,
+    );
+  }
+
+  /**
+   * Each bundled launch's follow (0221, chainwatch bundle-follow.ts), one row a launch. The minute lists are
+   * ragged across rows, so the batch crosses as JSON, whose arrays Postgres reads into the typed columns. A
+   * launch seen again after a restart keeps its first row (on conflict do nothing).
+   */
+  async writeBundleFollows(rows: readonly BundleFollowWrite[]): Promise<void> {
+    if (rows.length === 0) return;
+    await this.#db.query(
+      `insert into internal.launch_bundle_follow (address, launched_at, wallets, bundle_tokens, window_ms, minutes, sold_tokens, sold_sol, bought_tokens, sells, sellers)
+       select address, to_timestamp(launched_ms / 1000.0), wallets, bundle_tokens, window_ms, minutes, sold_tokens, sold_sol, bought_tokens, sells, sellers
+         from jsonb_to_recordset($1::jsonb) as x(address text, launched_ms double precision, wallets int, bundle_tokens float8, window_ms int, minutes int[], sold_tokens float8[], sold_sol float8[], bought_tokens float8[], sells int[], sellers int[])
+       on conflict (address) do nothing`,
+      [JSON.stringify(rows.map((r) => ({ address: r.address, launched_ms: r.launchedAtMs, wallets: r.wallets, bundle_tokens: r.bundleTokens, window_ms: r.windowMs, minutes: r.minutes, sold_tokens: r.soldTokens, sold_sol: r.soldSol, bought_tokens: r.boughtTokens, sells: r.sells, sellers: r.sellers })))],
     );
   }
 

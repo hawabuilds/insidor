@@ -2,7 +2,8 @@
  * THE SHARE SHEET AFTER A SELL: the card, a background, three switches, then share. On a phone it
  * is the app's Sheet in two steps (choose, then share); on a desktop one Dialog with the card big on
  * the left. The owner settled the layout on 9 Dec 2026: as few choices as possible — Background
- * (coin picture, purple smoke, your edit) and Show (amounts, market cap, me).
+ * (coin picture, purple smoke, your edit) and Show (amounts, market cap, me). An edit adds one more
+ * switch, black and white at the drop, on unless turned off (the owner, 10 Dec: not everyone wants it).
  *
  * The drawing is drawCard.ts, the numbers flexTrade.ts, the drop beat.ts and the video makeVideo.ts;
  * this file holds the choices and the buttons.
@@ -25,14 +26,16 @@ import { Button } from '@/components/ui/Button'
 import { Dialog, Sheet } from '@/components/ui/Overlay'
 import { Pills } from '@/components/ui/Pills'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { canvasFile, download, saveFile, type Saved } from '@/lib/saveFile'
 import { fetchMyInvites } from '@/session/people'
 import { kicksFrom, listen, type Beat } from './beat'
 import { drawCard, makeSmoke, type Background, type CardInput, type Hide } from './drawCard'
-import { capWords, headline, soldWords, solWords } from './flexTrade'
+import { capWords, headline, sideWords, solWords } from './flexTrade'
 import { makeVideo, windowOf, type Made } from './makeVideo'
 import { closeSellShare, picture, useSellShare, type SellShare as Share } from './sellShare'
 
 const HIDE_KEY = 'insidor:flex-hide'
+const GREY_KEY = 'insidor:flex-grey'
 const STILL_S = 1e6
 const STILL_KICKS = [0.8, 1.6, 2.4]
 const PREVIEW_W = 960
@@ -49,25 +52,26 @@ function readHide(): Hide {
   }
 }
 
+function readGrey(): boolean {
+  try {
+    return localStorage.getItem(GREY_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
 export function postWords(s: Share, hide: Hide, code: string | null): string {
   const t = s.trade
   const parts = [`${headline(t)} on $${t.ticker}.`]
-  const sold = soldWords(t.soldShare).toLowerCase()
-  if (!hide.mc && t.boughtCapUsd !== null && t.soldCapUsd !== null) parts.push(`Bought at ${capWords(t.boughtCapUsd)}, ${sold} at ${capWords(t.soldCapUsd)}.`)
+  const sold = sideWords(t).toLowerCase()
+  if (t.live) {
+    /* A bag still held: what it is worth now, never a sale. */
+    if (!hide.mc && t.boughtCapUsd !== null && t.soldCapUsd !== null) parts.push(`Bought at ${capWords(t.boughtCapUsd)}, now at ${capWords(t.soldCapUsd)}.`)
+    else if (!hide.amounts) parts.push(`Bought with ${solWords(t.boughtSol)} SOL, worth ${solWords(t.soldSol)} SOL now.`)
+  } else if (!hide.mc && t.boughtCapUsd !== null && t.soldCapUsd !== null) parts.push(`Bought at ${capWords(t.boughtCapUsd)}, ${sold} at ${capWords(t.soldCapUsd)}.`)
   else if (!hide.amounts) parts.push(`Bought with ${solWords(t.boughtSol)} SOL, ${sold} for ${solWords(t.soldSol)} SOL.`)
   parts.push(!hide.me && code ? `Found it on insidor, join with code ${code}: insidor.app` : 'Found it on insidor: insidor.app')
   return parts.join(' ')
-}
-
-function download(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
 export function SellShareHost() {
@@ -85,6 +89,7 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
   const [step, setStep] = useState<'choose' | 'share'>('choose')
   const [bg, setBg] = useState<Background>(share.pictures.logo ? 'coin' : 'smoke')
   const [hide, setHide] = useState<Hide>(readHide)
+  const [grey, setGrey] = useState(readGrey)
   const [edit, setEdit] = useState<Edit | null>(null)
   const [reading, setReading] = useState(false)
   const [made, setMade] = useState<{ key: string; made: Made } | null>(null)
@@ -116,6 +121,13 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
       /* a convenience only */
     }
   }, [hide])
+  useEffect(() => {
+    try {
+      localStorage.setItem(GREY_KEY, grey ? 'on' : 'off')
+    } catch {
+      /* a convenience only */
+    }
+  }, [grey])
 
   const close = () => {
     stop.current?.abort()
@@ -140,8 +152,9 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
     drop: still ? 0 : (edit?.drop ?? 0),
     kicks: still ? STILL_KICKS : (edit?.kicks ?? STILL_KICKS),
     end: null,
+    grey: bg === 'edit' ? grey : true,
   })
-  const madeKey = edit ? `${edit.name}|${edit.drop}|${JSON.stringify(hide)}|${code}|${me ? 1 : 0}` : ''
+  const madeKey = edit ? `${edit.name}|${edit.drop}|${JSON.stringify(hide)}|${grey ? 1 : 0}|${code}|${me ? 1 : 0}` : ''
   const video = bg === 'edit' && edit !== null
   const ready = video ? made?.key === madeKey ? made.made : null : null
 
@@ -182,7 +195,7 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
       videoRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bg, edit, hide, code, me, step, open])
+  }, [bg, edit, hide, grey, code, me, step, open])
 
   const pick = async (file: File) => {
     setReading(true)
@@ -206,12 +219,13 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
     setEdit({ ...edit, drop: d, kicks: kicksFrom(edit.buf, d) })
   }
 
-  const still = async (): Promise<Blob> => {
+  /* made without waiting, so Save image can open the iPhone's share sheet in the same tap */
+  const still = (name: string): File => {
     const cv = document.createElement('canvas')
     cv.width = 1920
     cv.height = 1080
     drawCard(cv.getContext('2d')!, STILL_S, { ...card(bg === 'coin' ? share.pictures.logo : null, true), bg: bg === 'edit' ? 'smoke' : bg, smoke: makeSmoke(1920, 1080) })
-    return await new Promise<Blob>((resolve, reject) => cv.toBlob((b) => (b ? resolve(b) : reject(new Error('no image'))), 'image/png'))
+    return canvasFile(cv, name)
   }
 
   const makeIt = async (): Promise<Made | null> => {
@@ -219,9 +233,13 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
     if (ready) return ready
     const ac = new AbortController()
     stop.current = ac
+    /* ★ Made here, inside the tap, before anything waits: an iPhone only lets sound start from a tap,
+       and the recorded way in makeVideo needs this to be running long after the tap is over. */
+    const audio = new AudioContext()
+    void audio.resume()
     setMaking(0)
     try {
-      const out = await makeVideo(edit.file, edit.buf, card(null, false), (f) => setMaking(f), ac.signal)
+      const out = await makeVideo(edit.file, edit.buf, card(null, false), (f) => setMaking(f), ac.signal, audio)
       setMade({ key: madeKey, made: out })
       return out
     } catch (e) {
@@ -229,6 +247,7 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
       return null
     } finally {
       setMaking(null)
+      void audio.close()
     }
   }
 
@@ -240,7 +259,7 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
       const m = await makeIt()
       return m ? new File([m.blob], `${fileName}.${m.type.includes('webm') ? 'webm' : 'mp4'}`, { type: m.type }) : null
     }
-    return new File([await still()], `${fileName}.png`, { type: 'image/png' })
+    return still(`${fileName}.png`)
   }
 
   const postToX = async () => {
@@ -254,11 +273,18 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
     window.open(`https://x.com/intent/post?text=${encodeURIComponent(words)}`, '_blank', 'noopener')
     toast.info('Saved', { description: `Attach ${f.name} to your post on X.`, duration: 5000 })
   }
-  const saveVideo = async () => {
-    const m = await makeIt()
-    if (m) download(m.blob, `${fileName}.${m.type.includes('webm') ? 'webm' : 'mp4'}`)
+  /* On an iPhone a save opens the share sheet ("Save Video" / "Save Image"); see lib/saveFile. */
+  const madeFile = (m: Made) => new File([m.blob], `${fileName}.${m.type.includes('webm') ? 'webm' : 'mp4'}`, { type: m.type })
+  const saved = (r: Saved, what: string) => {
+    if (r === 'again') toast.info(`Your ${what} is ready`, { description: `Tap Save ${what} again to put it in Photos.`, duration: 5000 })
   }
-  const saveImage = async () => download(await still(), `${fileName}.png`)
+  const saveVideo = async () => {
+    /* already made (the phone makes it before this step): straight to the sheet, inside the tap */
+    if (ready) return saved(await saveFile(madeFile(ready)), 'video')
+    const m = await makeIt()
+    if (m) saved(await saveFile(madeFile(m)), 'video')
+  }
+  const saveImage = async () => saved(await saveFile(still(`${fileName}.png`)), 'image')
   const copyText = async () => {
     try {
       await navigator.clipboard.writeText(words)
@@ -269,15 +295,15 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
     }
   }
 
-  const sw = soldWords(t.soldShare)
-  const title = /%$/.test(sw) ? `${sw} of your $${t.ticker}` : `${sw} your $${t.ticker}`
+  const sw = sideWords(t)
+  const title = t.live ? `Your $${t.ticker} bag` : /%$/.test(sw) ? `${sw} of your $${t.ticker}` : `${sw} your $${t.ticker}`
   const sub = (
     <>
       <span className={up ? 'text-up' : 'text-down'}>
         {up ? '+' : '−'}
-        {solWords(t.profitSol)} SOL
+        {solWords(t.profitSol, up)} SOL
       </span>{' '}
-      {up ? 'profit' : 'loss'} · {solWords(t.soldSol)} SOL received
+      {up ? 'profit' : 'loss'} · {solWords(t.soldSol)} SOL {t.live ? 'now' : 'received'}
     </>
   )
   const busy = making !== null
@@ -348,6 +374,21 @@ function SellShareView({ share, desktop }: { share: Share; desktop: boolean }) {
         }}
       />
       {bg === 'edit' && edit && <DropStrip edit={edit} onMove={moveDrop} onChange={() => fileRef.current?.click()} />}
+      {bg === 'edit' && edit && (
+        <div className="mt-3 flex justify-center">
+          <button
+            type="button"
+            aria-pressed={grey}
+            onClick={() => setGrey((g) => !g)}
+            className={`px-3.5 ios-footnote inline-flex h-9 items-center justify-center gap-1.5 rounded-pill transition-[background-color,color,transform] duration-150 active:scale-[0.97] lg:h-8 lg:text-12 lg:leading-4 ${
+              grey ? 'bg-line-strong text-fg' : 'text-fg-3 shadow-[inset_0_0_0_1px_var(--color-line-strong)]'
+            }`}
+          >
+            {grey && <Check className="size-3.5" strokeWidth={2} />}
+            Black and white at the drop
+          </button>
+        </div>
+      )}
       <div className="ios-footnote mt-5 mb-2 text-fg-3 lg:text-12 lg:leading-4">Show</div>
       <div className="grid grid-cols-3 gap-2">
         {(
@@ -472,6 +513,9 @@ function MadeVideo({ made }: { made: Made }) {
           const v = ref.current
           if (!v) return
           const next = !muted
+          /* ★ Set on the element itself: React does not pass a changed `muted` prop on to a video
+             already showing, so the button changed its words and the video stayed silent. */
+          v.muted = next
           setMuted(next)
           if (!next) {
             v.currentTime = 0

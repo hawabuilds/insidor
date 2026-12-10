@@ -16,6 +16,7 @@ import { Cancel01Icon, Copy01Icon, Download01Icon, Settings02Icon, Tick01Icon, U
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
+import { shareHolding } from '@/features/flex/sellShare'
 import { useStore } from '@/app/providers/StoreProvider'
 import { useNav } from '@/app/router'
 import { Change, CoinImage } from '@/components/shared/Avatar'
@@ -179,6 +180,25 @@ export function WalletView() {
     setSellingKey(null)
     setQuickSellId(null)
     if (frac === 1) setActiveHoldingId(null)
+  }
+
+  /*
+   * One coin's Share PnL opens the flex card (the owner, 2026-12-10), as a bag still held: what it
+   * cost, what it is worth now, the run since the buy. While the card is gathered a toast says so; if
+   * it cannot be made (no landed buy in the record, a read failed) the old PnL card opens instead.
+   */
+  const shareCoin = (mint: string, costSol: number, valueSol: number, capUsd: number | null, fallback: () => void) => {
+    toast.info('Making your card', { id: 'flex', duration: 15_000 })
+    shareHolding(mint, costSol, valueSol, capUsd).then(
+      (ok) => {
+        toast.dismiss('flex')
+        if (!ok) fallback()
+      },
+      () => {
+        toast.dismiss('flex')
+        fallback()
+      },
+    )
   }
 
   const openPortfolioShare = () => {
@@ -434,7 +454,8 @@ export function WalletView() {
                     const { p, t, v, pnl, pnlPct } = activeHolding
                     setActiveHoldingId(null)
                     if (pnl === null || pnlPct === null) return noGainToShare()
-                    setFlexData({
+                    shareCoin(t.ca, p.costSol ?? 0, v, coinService.getLiveMcap(t, tick), () =>
+                      setFlexData({
                       title: `$${t.ticker}`,
                       subtitle: t.name,
                       pnlSol: pnl,
@@ -444,7 +465,8 @@ export function WalletView() {
                       currentLabel: 'Value',
                       currentValue: `${sol(v, 2)} SOL`,
                       badge: 'Live Position',
-                    })
+                    }),
+                    )
                   }}
                   className="flex h-14 w-full items-center justify-between px-5 text-left ios-callout text-fg active:bg-raised-hover"
                 >
@@ -653,7 +675,7 @@ export function WalletView() {
                   const liveMcap = coinService.getLiveMcap(t, tick)
                   const isQuickSelling = quickSellId === t.id
                   const openShare = () =>
-                    pnl === null || pnlPct === null ? noGainToShare() : setFlexData({
+                    pnl === null || pnlPct === null ? noGainToShare() : shareCoin(t.ca, p.costSol ?? 0, v, liveMcap, () => setFlexData({
                       title: `$${t.ticker}`,
                       subtitle: t.name,
                       pnlSol: pnl,
@@ -663,7 +685,7 @@ export function WalletView() {
                       currentLabel: 'Value',
                       currentValue: `${sol(v, 2)} SOL`,
                       badge: 'Live Position',
-                    })
+                    }))
                   return (
                     <li
                       key={t.id}

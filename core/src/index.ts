@@ -220,8 +220,12 @@ export { dripRun, volumeBot, washRun, type BotMinute, type DripBars, type Volume
 /* The early pick under $20K, on the launch wave's market readings (match/early-pick.ts, Policy.oneCoin.early). */
 export { earlyPick, riseOf, type EarlyBars, type EarlyCoin, type EarlyPick } from './match/early-pick.ts';
 export { baselineOf, leaderOf, rivalsOf, storyKey, storyOf, surges, type StoryCap, type StorySurgeBars, type SurgeCoin, type SurgeHour, type SurgeMinute } from './match/story-surge.ts';
+export { capAtPost, comebackWake, type ComebackBars, type ComebackMinute, type ComebackWake } from './match/comeback.ts';
+export { postRace, trustedMinutes, type PvpRaceBars, type RaceEvent, type RaceMinute, type RaceMoment } from './match/pvp-race.ts';
 export type { Basis as OneCoinBasis, Contender, ExistingCoin, Holder as OneCoinHolder, LaunchMatch, LaunchMatchBars, LaunchSide, MarketFacts, MatchEvidence, MatchPost, OneCoinBars, OneCoinOutcome, OutReason, PriorBars, PriorCoin, Standing as OneCoinStanding, TradeFacts, WaitingReason } from './match/one-coin.ts';
 export { coinAt, contendersAt, replayMerit, replayTimeline, scoreReplay, tradesAt } from './match/one-coin-replay.ts';
+/* One coin for a one-subject narrative, on every member post (match/narrative-coin.ts). */
+export { followsNarrative, oneNarrativeCoin, type NarrativeCoinBars, type NarrativeMember } from './match/narrative-coin.ts';
 /* The race: coins made for one post that broke away together, shown together (match/coin-race.ts). */
 export { racingCoins } from './match/coin-race.ts';
 export type { RaceBars } from './match/coin-race.ts';

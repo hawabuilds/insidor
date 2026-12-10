@@ -6,6 +6,9 @@ import { usePresence } from '@/components/ui/Overlay'
 import { Pills } from '@/components/ui/Pills'
 import { postService } from '@/services/postService'
 import { searchService, type SearchScope } from '@/services/searchService'
+import { Face, nameOf, profilePath } from '@/features/profile/PeopleParts'
+import { countWords } from '@/features/profile/profileMetrics'
+import { searchMembers } from '@/session/people'
 import { RunningNow } from './RunningNow'
 import { flattenSearchResults, SearchResultsList, type SearchItem } from './SearchResults'
 
@@ -26,7 +29,11 @@ export function useSearchSelect(after: () => void, query?: () => string) {
     if (item.kind === 'coin') nav.openToken(item.id)
     else if (item.kind === 'post') nav.openPost(item.id)
     else if (item.kind === 'narrative') nav.openNarrative(item.id)
-    else {
+    else if (item.kind === 'member') {
+      /* The router reads a profile's address (router.tsx `person`): the profile opens inside the app. */
+      window.history.pushState(null, '', item.id)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    } else {
       const topPost = postService.getTopPostByAccount(item.id)
       if (topPost) nav.openPost(topPost.id)
     }
@@ -54,6 +61,7 @@ export function SearchBody({
   const hasQuery = q.trim().length > 0
   const results = searchService.browse(q, scope)
   const items = flattenSearchResults(results)
+  const members = useMembers(q, scope === 'all' || scope === 'people')
 
   const removeRecent = (term: string) => setRecents(searchService.removeRecent(term))
   const clearRecents = () => setRecents(searchService.clearRecents())
@@ -118,7 +126,7 @@ export function SearchBody({
           </div>
           </div>
         )
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && members.length === 0 ? (
         <div className="px-6 py-12 text-center">
           <div className="mx-auto mb-3.5 flex size-10 items-center justify-center rounded-full bg-canvas text-fg-3">
             <Search className="size-4" strokeWidth={1.6} />
@@ -128,11 +136,66 @@ export function SearchBody({
         </div>
       ) : (
         <div className="pt-1">
+          {members.length > 0 && (
+            <div className="pb-3">
+              <div className="px-4 pt-2 pb-1.5 text-12 leading-4 text-fg-3">Members</div>
+              <div className="flex flex-col px-1.5">
+                {members.map((m) => (
+                  <button
+                    key={m.userId}
+                    type="button"
+                    onClick={() => onSelect({ kind: 'member', id: profilePath(m) })}
+                    className="group flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-left transition-colors duration-150 hover:bg-raised"
+                  >
+                    <Face person={m} size={32} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-14 leading-4 font-normal text-fg lg:font-medium">{nameOf(m)}</div>
+                      <div className="mt-1 flex items-center gap-1.5 text-12 leading-4 text-fg-3">
+                        {m.handle !== null && <span className="truncate">@{m.handle}</span>}
+                        {m.handle !== null && (
+                          <span className="text-fg-5" aria-hidden>
+                            ·
+                          </span>
+                        )}
+                        <span className="shrink-0">
+                          {countWords(m.followers)} {m.followers === 1 ? 'follower' : 'followers'}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <SearchResultsList results={results} active={active} onHover={setActive} onSelect={onSelect} />
         </div>
       )}
     </div>
   )
+}
+
+/**
+ * Insidor members matching what is typed (the owner, 2026-12-10: "people in search should be our
+ * users"), asked of the member service a moment after typing stops. A failed ask shows no members
+ * rather than an error: the rest of search still answers, and an empty group says nothing false.
+ */
+function useMembers(q: string, on: boolean) {
+  const [found, setFound] = useState<{ q: string; people: Awaited<ReturnType<typeof searchMembers>> }>({ q: '', people: [] })
+  const term = q.trim()
+  useEffect(() => {
+    if (!on || term.replace(/^@+/, '').length < 2) return
+    let live = true
+    const t = window.setTimeout(() => {
+      searchMembers(term)
+        .then((people) => live && setFound({ q: term, people }))
+        .catch(() => live && setFound({ q: term, people: [] }))
+    }, 200)
+    return () => {
+      live = false
+      window.clearTimeout(t)
+    }
+  }, [term, on])
+  return on && found.q === term ? found.people : []
 }
 
 export function GlobalSearch({ compact }: { compact?: boolean }) {

@@ -17,8 +17,10 @@
  * What breaks if changed carelessly: a hide whose save fails must be undone (`failed`), or the owner
  * sees a post gone that everyone else still sees.
  */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { EyeOff, ShieldCheck, Undo2, X } from 'lucide-react'
+import { useStore } from '@/app/providers/StoreProvider'
+import { CoinImage } from '@/components/shared/Avatar'
 import { Button } from '@/components/ui/Button'
 import { Squircle } from '@/components/ui/Squircle'
 import { read } from '@/data/live/read'
@@ -26,6 +28,7 @@ import { Popup, PopupNote, useLoad } from '@/features/profile/PeopleParts'
 import { compact } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
+import { searchService } from '@/services/searchService'
 import { checkCoin, ownerSaid, saveCall, saveCoinLabel, type CoinCall, type CoinCheckResult, type PostRef } from '@/session/owner'
 import type { Post } from '@/types/domain'
 import { callKey, ownerStore, useOwnerState, type JustHidden } from './ownerStore'
@@ -231,12 +234,25 @@ type Found = Extract<CoinCheckResult, { found: true }>
 type Step = { kind: 'idle' } | { kind: 'checking' } | { kind: 'problem'; text: string } | { kind: 'preview'; result: Found } | { kind: 'saving'; result: Found }
 
 /**
- * "Paste contract address": the field, Paste and Check; then the preview and Confirm. `post` is the
+ * "Search or paste": the field, Paste and Check; then the preview and Confirm. The owner, 2026-12-10:
+ * a coin can be found by its name or ticker too. Typing a name lists coins from the app's own search
+ * (what is loaded plus the read service's /search, which lands a tick later); tapping one puts its
+ * address in the field and checks it, so a searched coin gets the same preview, launch timing and
+ * Confirm as a pasted one and is never saved without that look. `post` is the
  * card's post, or a function giving the pasted link (Add a missed post), read when Check is tapped.
  */
 export function PasteCoin({ post, onSaved }: { post: PostRef | (() => PostRef | string); onSaved: () => void }) {
   const [text, setText] = useState('')
   const [step, setStep] = useState<Step>({ kind: 'idle' })
+  /* The name typed, settled for a moment so the search is asked once per word, not per letter. */
+  const [term, setTerm] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(text.trim()), 250)
+    return () => clearTimeout(t)
+  }, [text])
+  useStore() // re-reads when the service's search answer lands
+  const naming = term.length >= 2 && !ADDRESS.test(term) && step.kind === 'idle'
+  const hits = naming ? searchService.search(term, 'coins').coins.slice(0, 6) : []
   const target = (): PostRef | string => (typeof post === 'function' ? post() : post)
   const field = 'h-10 min-w-0 flex-1 rounded-pill bg-raised px-4 text-14 text-fg outline-none placeholder:text-fg-4'
 
@@ -248,9 +264,9 @@ export function PasteCoin({ post, onSaved }: { post: PostRef | (() => PostRef | 
       setStep({ kind: 'problem', text: "Couldn't read the clipboard. Paste into the field instead." })
     }
   }
-  const check = async () => {
+  const check = async (picked?: string) => {
     if (step.kind === 'checking' || step.kind === 'saving') return
-    const coin = text.trim()
+    const coin = (picked ?? text).trim()
     if (!ADDRESS.test(coin)) return setStep({ kind: 'problem', text: "That isn't a Solana address: 32 to 44 letters and numbers." })
     const ref = target()
     if (typeof ref === 'string') return setStep({ kind: 'problem', text: ref })
@@ -279,13 +295,13 @@ export function PasteCoin({ post, onSaved }: { post: PostRef | (() => PostRef | 
   const shown = step.kind === 'preview' || step.kind === 'saving' ? step.result : null
   return (
     <div className="flex flex-col gap-2.5">
-      <span className="text-12 leading-4 text-fg-3">Paste contract address</span>
+      <span className="text-12 leading-4 text-fg-3">Search a coin name or paste its contract address</span>
       <div className="flex items-center gap-2">
         <input
           className={field}
           value={text}
-          placeholder="Contract address"
-          aria-label="Contract address"
+          placeholder="Coin name, ticker or address"
+          aria-label="Coin name, ticker or contract address"
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
@@ -301,6 +317,34 @@ export function PasteCoin({ post, onSaved }: { post: PostRef | (() => PostRef | 
           {step.kind === 'checking' ? 'Checking' : 'Check'}
         </Button>
       </div>
+      {naming &&
+        (hits.length === 0 ? (
+          <p className="text-12 leading-4 text-fg-3">No coin found with that name yet. Paste its address instead.</p>
+        ) : (
+          <Squircle cornerRadius={24} desktopCornerRadius={16} cornerSmoothing={0.6} className="flex max-h-[32vh] flex-col divide-y divide-line overflow-y-auto bg-raised/60">
+            {hits.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setText(t.ca)
+                  setTerm(t.ca)
+                  void check(t.ca)
+                }}
+                className="flex items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-raised"
+              >
+                <CoinImage token={t} size={28} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-14 leading-5 text-fg">${t.ticker}</span>
+                  <span className="block truncate text-12 leading-4 text-fg-3">
+                    {t.name} · {t.ca.slice(0, 4)}…{t.ca.slice(-4)}
+                  </span>
+                </span>
+                <span className="shrink-0 text-12 leading-4 text-fg-2 tabular-nums">{t.mcap !== null ? `$${compact(t.mcap)}` : '—'}</span>
+              </button>
+            ))}
+          </Squircle>
+        ))}
       {step.kind === 'problem' && <p className="text-12 leading-4 text-down">{step.text}</p>}
       {shown !== null && <Preview result={shown} saving={step.kind === 'saving'} onConfirm={() => void confirm(shown)} />}
     </div>

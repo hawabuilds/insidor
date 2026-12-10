@@ -135,6 +135,8 @@ import { startedTitle, startRows } from './starting-post.ts';
 import { isRunning, lastHours } from './saved-post.ts';
 import { chainDown, newestCandleMs, NO_FACTS, screenFacts, screenPush } from './push-screens.ts';
 import { capMinutes, holdDecision, holdKey, holdOf, type CapMinute } from './young-hold.ts';
+import { notePushed, pushedByStory, shownOf, storyChains, storyHeld, storyKey, storyNarratives, storyRoot, type ChainStep, type StoryNarrative } from './story-root.ts';
+import { loadModelRows, modelPicks, modelStoryKey, recordModelPush } from './model-push.ts';
 
 export const LAUNCH_STREAM = 'launch';
 const SEEDED = '#seeded';
@@ -166,6 +168,11 @@ export interface Picked {
   readonly runningNow?: boolean;
   /** An old original brought back to For You by its promotion's running coin (the header): pushed past rules 1 and 2, once per post. */
   readonly revival?: true;
+  /**
+   * A judge-no post our own model rates memeable (model-push.ts, Policy.notify.launch.modelPush): `onForYouMs` is
+   * when we first held it, and the push spends its story too.
+   */
+  readonly model?: { readonly root: string; readonly probability: number };
 }
 
 /** The timing rule's ages: three hours as launched, and up to `lateRunningMs` while running. */
@@ -565,6 +572,8 @@ async function runnerPicks(db: Db, itemIds: readonly string[]): Promise<Readonly
  * `link` or `name_stated` tie). The caller tells of one only for a post already spent on another coin,
  * launched after the post was on For You, at least `switchPush.minCapUsd` and above the first pushed coin:
  * a PvP alert to whom the first push reached (the header), no longer a hand-over pushed to everyone.
+ * A pick the PvP race after the push moved (`pvp_passed`, services/runner work/pvp-race.ts) is left out: its
+ * pass is told by pvp-race-push.ts the minute it happens, and telling it here too would say it twice.
  */
 async function madeForPostPicks(db: Db, itemIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
   if (itemIds.length === 0) return new Map();
@@ -574,7 +583,8 @@ async function madeForPostPicks(db: Db, itemIds: readonly string[]): Promise<Rea
       `select k.item_id, k.address from internal.post_coin_pick k
          join internal.one_coin_candidate c on c.item_id = k.item_id and c.address = k.address
         where k.item_id = any($1::text[]) and k.outcome = 'picked' and k.address is not null
-          and (c.evidence -> 'ties' ? 'link' or c.evidence -> 'ties' ? 'name_stated')`,
+          and (c.evidence -> 'ties' ? 'link' or c.evidence -> 'ties' ? 'name_stated')
+          and coalesce(k.evidence ->> 'pvp_passed', '') <> 'true'`,
       [[...itemIds]],
     );
   } catch (e) {
@@ -594,7 +604,7 @@ async function firstPushes(db: Db, itemIds: readonly string[]): Promise<Readonly
     `select distinct on (facts ->> 'item') facts ->> 'item' as item, facts ->> 'address' as address, facts ->> 'symbol' as symbol
        from people.alert
       where kind = 'coin_launched' and delivery = 'push' and facts ->> 'item' = any($1::text[])
-        and facts ->> 'address' is not null and coalesce(facts ->> 'pvpSwitch', '') <> 'true'
+        and facts ->> 'address' is not null and coalesce(facts ->> 'pvpSwitch', '') <> 'true' and coalesce(facts ->> 'pvpHeadsUp', '') <> 'true'
       order by facts ->> 'item', at, alert_id`,
     [[...itemIds]],
   );
@@ -658,8 +668,11 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
     const coin = settledCoin(r.coins);
     return coin === null ? [] : [{ r, coin }];
   });
+  /* ★ The own model's posts (model-push.ts, v311): judge-no posts rated memeable, each coin tied after we held it. */
+  const M = L.modelPush;
+  const modelRows = M?.on === true ? await loadModelRows(db, L.postsWithinMs, M.minMemeable, L.lateRunningMs, ports.log) : [];
   /* A narrative page's coin carries no launch time or cap: read them as every coin push does. */
-  const facts = await coinFacts(db, undefined, [...narrativeCoins.map((n) => n.coin.address), ...posts.filter((p) => p.launchedMs === null).map((p) => p.address)]);
+  const facts = await coinFacts(db, undefined, [...new Set([...narrativeCoins.map((n) => n.coin.address), ...posts.filter((p) => p.launchedMs === null).map((p) => p.address), ...modelRows.map((r) => r.address)])]);
   /* ★ Coin-first posts: the route's record of each, for the first-coin exception to rule 2. */
   const coinFirst = await coinFirstOf(db, posts.map((p) => p.itemId));
   const withLaunch = posts.flatMap((p) => {
@@ -686,6 +699,7 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
     await remember([...[...withLaunch, ...narratives].flatMap((p) => [p.key, `c:${p.address}`]), SEEDED]);
     return 0;
   }
+  const modelPosts: Picked[] = modelPicks(modelRows, (a) => facts.get(a)?.mcUsd ?? null, seen, new Set([...withLaunch.map((p) => p.itemId), ...fromWindow]));
   const handovers = (ports.runnerPush ?? (DEFAULT_POLICY.runnerLink.handover.on && DEFAULT_POLICY.runnerLink.handover.push)) ? await runnerPicks(db, withLaunch.map((p) => p.itemId)) : new Map<string, string>();
   const runners = handovers;
   /* ★ A PvP on a post already pushed (the header, madeForPostPicks): a post already spent, the card's coin
@@ -697,10 +711,10 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
   const switches = spent.filter((p) => made.get(p.itemId) === p.address);
   /* ★ Late picks (past maxLaunchAgeMs, inside lateRunningMs): each coin's last hour, read only for these. */
   const nowMs = ports.now();
-  const late = [...withLaunch, ...narratives].filter((p) => p.launchedMs !== null && (p.revival === true || nowMs - p.launchedMs > L.maxLaunchAgeMs) && nowMs - p.launchedMs <= L.lateRunningMs);
+  const late = [...withLaunch, ...modelPosts, ...narratives].filter((p) => p.launchedMs !== null && (p.revival === true || nowMs - p.launchedMs > L.maxLaunchAgeMs) && nowMs - p.launchedMs <= L.lateRunningMs);
   const hours = late.length === 0 ? new Map() : await lastHours(db, [...new Set(late.map((p) => p.address))], nowMs, DEFAULT_POLICY.market.readingFreshnessMs);
   const mark = (p: Picked): Picked => (late.includes(p) ? { ...p, runningNow: isRunning(hours.get(p.address), ports.policy.savedPost) } : p);
-  const events = launchEvents(withLaunch.map(mark), narratives.map(mark), seen, nowMs, L, runners);
+  const events = launchEvents([...withLaunch, ...modelPosts].map(mark), narratives.map(mark), seen, nowMs, L, runners);
   const keys = [...events.keys];
   /* ★ A launchpad coin only (coin-gate.ts). Rule 2 already keeps the timing; the coin is spent either way. */
   const gate = await coinGateFacts(db, events.due);
@@ -724,12 +738,25 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
     const rivalFacts = await coinFacts(db, ports.quotes, [...new Set([...rivals.values()].flat())]);
     /* ★ The three screens (push-screens.ts), read once for the pass's coins. */
     const screened = await screenFacts(db, due.map((d) => d.address), nowMs, L.screens, ports.log);
+    /* ★ The story (story-root.ts): each post's one-subject narratives, the coins they already pushed, and the post
+       the push shows — where the story started, never the coin's own promotion. */
+    const ST = L.story;
+    const storiesOf = ST.oneCoin || ST.root ? await storyNarratives(db, due.map((d) => d.itemId), ports.log) : new Map<string, StoryNarrative[]>();
+    const byStory = pushedByStory(seen);
+    const chains = ST.root ? await storyChains(db, [...due.map((d) => d.itemId), ...[...storiesOf.values()].flat().filter((w) => w.wide).map((w) => w.firstItemId)], ports.log) : new Map<string, ChainStep[]>();
     /* ★ A very young coin waits a few minutes and goes only if it held up (young-hold.ts): its holds, and its trade minutes since. */
     const holds = new Map(due.map((d) => [d.address, holdOf(seen, d.address)] as const));
     const heldSince = [...holds.values()].flatMap((h) => (h === null ? [] : [h.atMs]));
     const sinceHold = heldSince.length === 0 ? new Map<string, CapMinute[]>() : await capMinutes(db, due.filter((d) => holds.get(d.address) !== null).map((d) => d.address), Math.min(...heldSince) - 120_000, ports.log);
     for (const d of due) {
+      const stories = (storiesOf.get(d.itemId) ?? []).map((w) => w.narrativeId);
       const c = caps.get(d.address);
+      const symbol = d.ticker !== '' ? d.ticker : (c?.symbol ?? '');
+      if (ST.oneCoin && storyHeld(stories, symbol, d.address, byStory)) {
+        /* Spent unpushed: its story already told everyone of a coin of this name (a copycat). */
+        ports.log?.('launch push held: its story already pushed a coin of this name', { address: d.address, symbol, item: d.itemId, narratives: stories });
+        continue;
+      }
       const card = d.capUsd ?? c?.mcUsd ?? null;
       const screen = screenPush(screened.get(d.address) ?? NO_FACTS, card, nowMs, L.screens);
       if (screen.refused !== null) {
@@ -761,15 +788,19 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
         ports.log?.('launch push dropped: the young coin fell while held', { address: d.address, symbol: d.ticker, item: d.itemId, heldCapSol: noted?.capSol ?? null, capSol: young.capSol, highSol: young.highSol });
         continue;
       }
+      const firstId = (storiesOf.get(d.itemId) ?? []).filter((w) => w.wide).map((w) => w.firstItemId)[0];
+      const firstStep = firstId === undefined ? null : (chains.get(firstId) ?? []).find((x) => x.hop === 0) ?? null;
+      const root = ST.root ? storyRoot(chains.get(d.itemId) ?? [], firstStep, d.address, symbol, ST.maxHops) : null;
+      const shown = root === null || root.itemId === d.itemId ? null : shownOf(root, d.image);
       const f: Record<string, unknown> = {
-        symbol: d.ticker !== '' ? d.ticker : (c?.symbol ?? ''),
+        symbol,
         address: d.address,
-        excerpt: d.excerpt,
-        author: d.author,
+        excerpt: shown?.excerpt ?? d.excerpt,
+        author: shown?.author ?? d.author,
         mcUsd: capUsd,
-        image: d.image,
+        image: shown?.image ?? d.image,
         logo: d.logo ?? c?.logo ?? null,
-        item: d.itemId,
+        item: shown?.itemId ?? d.itemId,
       };
       const started = startedTitle(starts.get(d.itemId), d.launchedMs);
       const pvp = d.runner === true ? undefined : rivals.get(d.itemId);
@@ -783,6 +814,14 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
         [d.runner === true ? runnerSubject(d.itemId, d.address) : d.address, JSON.stringify(f), pvp !== undefined ? `/#/post/${encodeURIComponent(d.itemId)}` : launchHref(d)],
       );
       queued += rows[0]?.n ?? 0;
+      /* ★ The story remembers the coin it pushed (story-root.ts), this pass's later pushes included. */
+      if (symbol !== '') for (const n of stories) keys.push(storyKey(n, symbol, d.address));
+      notePushed(byStory, stories, symbol, d.address);
+      /* ★ A model push spends its story and keeps its post on For You while it is news (0225). */
+      if (d.model !== undefined) {
+        keys.push(modelStoryKey(d.model.root));
+        await recordModelPush(db, d.itemId, d.address, d.model.probability);
+      }
       /* ★ The pot buys what was just pushed, screened exactly as the push was. */
       await ports.onPushed?.({ address: d.address, symbol: String(f['symbol'] ?? ''), itemId: d.itemId, capUsd, everyPickOnly: false });
     }

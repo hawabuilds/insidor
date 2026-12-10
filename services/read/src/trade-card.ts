@@ -22,9 +22,10 @@
  *                    card's cap is on the same basis (circulating or diluted) as the cap shown
  *                    everywhere else in the app. No reading: a launchpad coin (address ending
  *                    `pump`) is minted at exactly 1e9 coins of 6 decimals; anything else is unknown.
- * The amounts are the QUOTES the trade service recorded (`in_amount`/`out_amount`, 0062) — the side
- * the person typed is exact, the other side is the quote before slippage (at most `slippage_bps`
- * worse; a buy usually lands with a few more coins than quoted). Settled amounts are not stored.
+ * The amounts are `in_amount`/`out_amount` (0062): what LANDED for a trade confirmed from 10 Dec 2026
+ * on (0220 writes the wallet's own change over the quote, `filled_at` set), and the quote before
+ * slippage for older rows — there the side the person typed is exact and the other side is at most
+ * `slippage_bps` worse.
  * The recorded `market_cap_usd` is used only for a trade whose amounts are missing.
  *   bought     the person's average entry: each landed buy's own cap before the sell, weighted by
  *              the coins each bought (the cap at the average price paid). One buy unknown makes the
@@ -34,8 +35,8 @@
  *              trades. Without SOL's dollar price it is still the price ratio, which needs none.
  *              Below 1 is a loss and is said as one.
  *   profit     the sell's SOL minus what the coins it sold cost at the average cost of the buys
- *              (Trador's average-cost rule, wallet.ts). From the quotes, so slippage can move the
- *              real figure a little; never invented when a side is missing. A sell of more coins
+ *              (Trador's average-cost rule, wallet.ts). On an older, unfilled row slippage can move
+ *              the real figure a little; never invented when a side is missing. A sell of more coins
  *              than the buys here left (bought elsewhere too) has no profit: the cost of the rest is
  *              not ours to know.
  * Each unknown is a reason, not a zero; the phone leaves that element off the card. A reply missing
@@ -159,7 +160,7 @@ export interface CardNumbers {
 }
 
 /** A sell may give this much more than the buys here left before it is "bought elsewhere too":
-    the buys' coin amounts are quotes, and the coins that landed can be a little more. */
+    an older buy's coin amount is a quote, and the coins that landed can be a little more. */
 const OVER_HELD_PCT = 105n;
 const LAMPORTS_PER_SOL = 1e9;
 /** What the launchpad mints every coin with: exactly this many coins, of this many decimals. */

@@ -46,8 +46,35 @@ const BALANCE_LABEL = 'POST rpc getTokenAccountsByOwner';
 /** A picture link longer than this is not one an honest issuer wrote. */
 const IMAGE_URI_MAX = 512;
 
-/** A getTransaction reply → landed or not, its payer, the accounts it named. Null when not found yet. */
-export function readLanded(raw: unknown): { readonly ok: boolean; readonly payer: string | null; readonly accounts: readonly string[] } | null {
+/**
+ * What a landed transaction moved, per owner, in base units as signed decimal strings: `lamports`
+ * is each wallet's SOL change and `tokens` each owner's change in each coin. What the person's
+ * balance did, never a quote.
+ *
+ * ★ A WALLET'S SOL IS ITS OWN ACCOUNT PLUS EVERY COIN ACCOUNT IT OWNS. Two things follow, both
+ * measured on the owner's $TWO trade (10 Dec 2026): a pool trade pays and is paid in wrapped SOL,
+ * which sits in a coin account; and a first buy opens the wallet's coin account, moving 0.0015 SOL
+ * of rent into it that the sell did not take back. That rent is still the person's (closing the
+ * account returns it), so counted from the wallet's account alone it read as 0.5% more spent on the
+ * coin than was. The network fee does leave the wallet and is counted.
+ */
+export interface LandedChanges {
+  readonly lamports: Readonly<Record<string, string>>;
+  readonly tokens: readonly { readonly owner: string; readonly mint: string; readonly change: string }[];
+}
+
+export interface Landed {
+  readonly ok: boolean;
+  readonly payer: string | null;
+  readonly accounts: readonly string[];
+  /** Null when the reply carried no balances to read. */
+  readonly changes: LandedChanges | null;
+}
+
+const WRAPPED_SOL = 'So11111111111111111111111111111111111111112';
+
+/** A getTransaction reply → landed or not, its payer, the accounts it named, what it moved. Null when not found yet. */
+export function readLanded(raw: unknown): Landed | null {
   const result = rec(raw).result;
   if (result === null || result === undefined) return null;
   const r = rec(result);
@@ -55,8 +82,67 @@ export function readLanded(raw: unknown): { readonly ok: boolean; readonly payer
     const v = typeof k === 'string' ? k : str(rec(k).pubkey);
     return v === null ? [] : [v];
   });
-  const err = rec(r.meta).err;
-  return { ok: err === null || err === undefined, payer: keys[0] ?? null, accounts: keys };
+  const meta = rec(r.meta);
+  const err = meta.err;
+  return { ok: err === null || err === undefined, payer: keys[0] ?? null, accounts: keys, changes: readChanges(meta, keys) };
+}
+
+const whole = (v: unknown): bigint | null => {
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return BigInt(v);
+  return typeof v === 'string' && /^\d+$/.test(v) ? BigInt(v) : null;
+};
+
+function readChanges(meta: Record<string, unknown>, keys: readonly string[]): LandedChanges | null {
+  const pre = arr(meta.preBalances);
+  const post = arr(meta.postBalances);
+  if (pre.length !== keys.length || post.length !== keys.length) return null;
+  const lamports = new Map<string, bigint>();
+  const add = (owner: string, by: bigint) => lamports.set(owner, (lamports.get(owner) ?? 0n) + by);
+  keys.forEach((key, i) => {
+    const a = whole(pre[i]);
+    const b = whole(post[i]);
+    if (a !== null && b !== null && a !== b) add(key, b - a);
+  });
+  /* Each coin account's SOL belongs to its owner: wrapped SOL, and rent. An account is listed on
+     either side or both, so it is counted once, by its index. */
+  const held = new Map<number, string>();
+  for (const entry of [...arr(meta.preTokenBalances), ...arr(meta.postTokenBalances)]) {
+    const index = num(rec(entry).accountIndex);
+    const owner = str(rec(entry).owner);
+    if (index !== null && owner !== null) held.set(index, owner);
+  }
+  for (const [index, owner] of held) {
+    const key = keys[index];
+    const a = whole(pre[index]);
+    const b = whole(post[index]);
+    if (key === undefined || a === null || b === null || a === b) continue;
+    add(key, a - b);
+    add(owner, b - a);
+  }
+  /* A coin account is keyed by owner and coin, so an account opened or closed by this transaction
+     (present on one side only) counts from or to zero. */
+  const coins = new Map<string, bigint>();
+  const tally = (side: unknown, sign: bigint) => {
+    for (const entry of arr(side)) {
+      const e = rec(entry);
+      const owner = str(e.owner);
+      const mint = str(e.mint);
+      const amount = whole(rec(e.uiTokenAmount).amount);
+      if (owner === null || mint === null || amount === null) continue;
+      const k = `${owner} ${mint}`;
+      coins.set(k, (coins.get(k) ?? 0n) + sign * amount);
+    }
+  };
+  tally(meta.preTokenBalances, -1n);
+  tally(meta.postTokenBalances, 1n);
+  const tokens: { owner: string; mint: string; change: string }[] = [];
+  for (const [k, change] of coins) {
+    if (change === 0n) continue;
+    const [owner = '', mint = ''] = k.split(' ');
+    /* Wrapped SOL is already in its owner's SOL, as that account's lamports. */
+    if (mint !== WRAPPED_SOL) tokens.push({ owner, mint, change: change.toString() });
+  }
+  return { lamports: Object.fromEntries([...lamports].filter(([, v]) => v !== 0n).map(([o, v]) => [o, v.toString()])), tokens };
 }
 
 /**
@@ -188,7 +274,7 @@ export interface ChainClient {
   /** Send a transaction the person already signed. Returns its signature. */
   send(signedBase64: string): Promise<string>;
   /** A landed transaction: whether it succeeded, who paid for it, and the accounts it named. Null: not found. */
-  landed(signature: string): Promise<{ readonly ok: boolean; readonly payer: string | null; readonly accounts: readonly string[] } | null>;
+  landed(signature: string): Promise<Landed | null>;
   /** How much of a coin a wallet holds, in base units, with the coin's decimals (null: no account to read them from). None held is zero. */
   tokenBalance(owner: string, mint: string): Promise<{ readonly amount: string; readonly decimals: number | null }>;
 }

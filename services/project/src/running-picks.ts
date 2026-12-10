@@ -54,6 +54,10 @@ export interface RunningPickRow {
   readonly volume1hUsd: number | null;
   readonly trades1h: number | null;
   readonly readAtMs: number | null;
+  /** Tied by the comeback (0222): an older coin that woke when the post's author posted again (the header). */
+  readonly comeback?: true;
+  /** Pushed on our own model's score (0225, Policy.notify.launch.modelPush): the push is the evidence (the header). */
+  readonly modelPush?: true;
 }
 
 /** Whether the coin is running now: the strip's last-hour test on a fresh reading, or the cap bar. */
@@ -73,7 +77,9 @@ export interface RunningPost {
 /** Whether the running pick lets this post onto For You now. */
 export function runningLets(row: RunningPickRow | undefined, p: RunningPost, nowMs: number, policy: Policy = DEFAULT_POLICY): boolean {
   if (row === undefined || !row.judgedYes || p.ownerNotMeme || p.ownerNone || p.wrong.has(row.address)) return false;
-  return isRunning(row, nowMs, policy);
+  /* ★ A comeback row is loaded only while its wake is within `comeback.fypForMs`: the wake is the running. */
+  /* ★ A model-push row is loaded only while its push is within `modelPush.fypForMs`: the push is the news. */
+  return row.comeback === true || row.modelPush === true || isRunning(row, nowMs, policy);
 }
 
 /** Whether the route is in force. */
@@ -138,7 +144,68 @@ export async function loadRunningPicks(
     const had = best.get(row.address);
     if (had === undefined || reach > had.reach || (reach === had.reach && (at < had.at || (at === had.at && row.itemId < had.row.itemId)))) best.set(row.address, { row, reach, at });
   }
+  /* ★ THE COMEBACK (0222, Policy.runnerLink.comeback): an older coin that woke within `fypForMs` after the post's
+     author posted again pulls the new post in — the judge's "no" included, and whatever the coin's last hour
+     says on a market reading hours old: the wake on our own minute candles is the evidence. It competes for
+     its coin as any pick does, most seen first. */
+  for (const c of await loadComebacks(db, nowMs, policy, asked)) {
+    const row: RunningPickRow = { itemId: c.item_id, address: c.address, judgedYes: true, capUsd: num(c.cap), volume1hUsd: null, trades1h: null, readAtMs: new Date(c.woke).getTime(), comeback: true };
+    const reach = num(c.reach) ?? Number.NEGATIVE_INFINITY;
+    const at = c.posted === null ? Number.POSITIVE_INFINITY : new Date(c.posted).getTime();
+    const had = best.get(row.address);
+    if (had === undefined || reach > had.reach || (reach === had.reach && (at < had.at || (at === had.at && row.itemId < had.row.itemId)))) best.set(row.address, { row, reach, at });
+  }
+  /* ★ THE OWN MODEL'S PUSH (0225, Policy.notify.launch.modelPush): a judge-no post pushed on our own model's score
+     is on For You for `fypForMs` after its push, so the push opens a post that is in the feed — the judge's "no"
+     included, as the push itself already stood on the model and every screen. It competes for its coin as any pick does. */
+  for (const m of await loadModelPushes(db, nowMs, policy, asked)) {
+    const row: RunningPickRow = { itemId: m.item_id, address: m.address, judgedYes: true, capUsd: null, volume1hUsd: null, trades1h: null, readAtMs: new Date(m.pushed).getTime(), modelPush: true };
+    const reach = num(m.reach) ?? Number.NEGATIVE_INFINITY;
+    const at = m.posted === null ? Number.POSITIVE_INFINITY : new Date(m.posted).getTime();
+    const had = best.get(row.address);
+    if (had === undefined || reach > had.reach || (reach === had.reach && (at < had.at || (at === had.at && row.itemId < had.row.itemId)))) best.set(row.address, { row, reach, at });
+  }
   /* Chosen over every recent pick, then narrowed: a frame over a few posts must pull back the same post the full frame does. */
   const keep = only === null ? null : new Set(only);
   return new Map([...best.values()].filter(({ row }) => keep === null || keep.has(row.itemId)).map(({ row }) => [row.itemId, row] as const));
+}
+
+/**
+ * The comeback rows (0222) whose coin woke within `comeback.fypForMs`, with the post's views and time; none
+ * while the comeback is off or before 0222 (looked up first, never found missing by a failed statement — the
+ * projector reads this inside its frame's transaction).
+ */
+async function loadComebacks(db: Db, nowMs: number, policy: Policy, asked: readonly string[] | null): Promise<readonly { item_id: string; address: string; cap: unknown; woke: string | Date; reach: unknown; posted: string | Date | null }[]> {
+  const C = policy.runnerLink.comeback;
+  if (!C.on) return [];
+  const [t] = await db.query<{ ok: boolean | null }>(`select to_regclass('internal.comeback_coin') is not null as ok`);
+  if (t?.ok !== true) return [];
+  return db.query(
+    `select c.item_id, c.address, c.cap_usd as cap, c.woke_at as woke,
+            (select max(o.value) from public.observation o where o.item_id = c.item_id and o.kind = 'reach') as reach,
+            (select coalesce(i.posted_at, i.first_seen_at) from public.item i where i.item_id = c.item_id) as posted
+       from internal.comeback_coin c
+      where c.woke_at >= $1 and ($2::text[] is null or c.address in (select q.address from internal.comeback_coin q where q.item_id = any($2::text[]) and q.woke_at >= $1))`,
+    [new Date(nowMs - C.fypForMs).toISOString(), asked],
+  );
+}
+
+/**
+ * The model-push rows (0225) pushed within `modelPush.fypForMs`, with the post's views and time; none while the
+ * model's push is off or before 0225 (looked up first, never found missing by a failed statement — the projector
+ * reads this inside its frame's transaction).
+ */
+async function loadModelPushes(db: Db, nowMs: number, policy: Policy, asked: readonly string[] | null): Promise<readonly { item_id: string; address: string; pushed: string | Date; reach: unknown; posted: string | Date | null }[]> {
+  const M = policy.notify.launch.modelPush;
+  if (M === undefined || !M.on) return [];
+  const [t] = await db.query<{ ok: boolean | null }>(`select to_regclass('internal.model_push') is not null as ok`);
+  if (t?.ok !== true) return [];
+  return db.query(
+    `select m.item_id, m.address, m.pushed_at as pushed,
+            (select max(o.value) from public.observation o where o.item_id = m.item_id and o.kind = 'reach') as reach,
+            (select coalesce(i.posted_at, i.first_seen_at) from public.item i where i.item_id = m.item_id) as posted
+       from internal.model_push m
+      where m.pushed_at >= $1 and ($2::text[] is null or m.address in (select q.address from internal.model_push q where q.item_id = any($2::text[]) and q.pushed_at >= $1))`,
+    [new Date(nowMs - M.fypForMs).toISOString(), asked],
+  );
 }

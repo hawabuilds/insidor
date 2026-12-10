@@ -21,7 +21,7 @@
  * market reading nearest the landing within social.tradeCapWindowMs; none that close is null,
  * never a guess), and a sell says whether it was above or below the seller's own average buy
  * (Trador's sellOutcomes), from the SOL and coin amounts of their landed buys before it. Those
- * amounts are the quotes the trade service recorded (0062), the only per-trade figures we hold;
+ * amounts are what landed from 10 Dec 2026 on (0220) and the recorded quotes before that (0062);
  * either side missing is null, and the app says nothing. People to follow says how many trades
  * and how many holders' likes, which are counts anyone could make, and never a return.
  *

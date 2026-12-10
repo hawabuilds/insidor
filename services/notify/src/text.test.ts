@@ -359,3 +359,10 @@ test('★ the story surge and its PvP, as the owner reads them ($FIONA, 19 Nov)'
   const pvp = alertText('outage', { what: 'story-pvp', story: 'FIONA', ticker: 'FIONA', name: 'Fiona the Hippo', capUsd: 169_038, passed: { ticker: 'Fiona', name: 'Hippowifhat', capUsd: 157_974 } });
   assert.deepEqual(pvp, { title: 'PvP on FIONA: $FIONA passed $Fiona', body: '$FIONA (Fiona the Hippo) $169K is now worth more than $Fiona (Hippowifhat) $158K.' });
 });
+
+test('★ a comeback names who posted again, the coin, and its cap now and when they posted', () => {
+  const { title, body } = alertText('coin_launched', { comeback: true, symbol: 'LAURA', author: '@saylor', excerpt: 'Déjà FUD', mcUsd: 16_526, baselineUsd: 6_410 });
+  assert.equal(title, '@saylor posted again, and $LAURA is moving');
+  assert.equal(body, '"Déjà FUD". $16.5K cap, $6.4K when they posted.');
+  assert.equal(alertText('coin_launched', { comeback: true, symbol: 'LAURA' }).body, 'A new post.', 'a missing fact is left out, never a 0');
+});

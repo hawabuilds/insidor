@@ -305,7 +305,7 @@ export function BoardView() {
                 const author = post ? postService.getAccountById(post.accountId) : undefined
                 const spotted =
                   call.leadMin === undefined
-                    ? 'Launch time not known'
+                    ? 'When we saw it not known'
                     : `${duration(call.leadMin)} ${call.catch === 'pre' ? 'before' : 'after'} launch`
                 return (
                   <li

@@ -88,7 +88,7 @@ test('★ a coin older than the original is never carried to it (the owner, 2026
 
 test('★ a frame over a few posts reads only their coins\' picks, and a promotion moving to one of them is asked too', async () => {
   const asked: unknown[] = [];
-  const spy = (rows: readonly unknown[]): Db => ({ query: async (_sql: string, params: readonly unknown[]) => { asked.push(params[1]); return rows; } }) as unknown as Db;
+  const spy = (rows: readonly unknown[]): Db => ({ query: async (_sql: string, params?: readonly unknown[]) => { /* the comeback table's lookup (0222) carries no params */ if (params !== undefined) asked.push(params[1]); return rows; } }) as unknown as Db;
   const promos = new Map([[INFINITIDIGITS, promoted()]]);
   const one = await loadRunningPicks(spy([pickRow(INFINITIDIGITS)]), NOW, undefined, [LIGHT_BABY], promos);
   assert.deepEqual([...one.keys()], [LIGHT_BABY], 'the original still comes back in its promotion\'s place');

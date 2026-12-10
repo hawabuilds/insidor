@@ -120,6 +120,59 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
     publish(ready)
     return ready === null ? 'no card' : 'open'
   }
+  ;(window as unknown as Record<string, unknown>).__openHoldingShare = holdingShare
+}
+
+/**
+ * A bag still held, shared from the wallet (the owner, 2026-12-10: the coin's Share PnL opens this card
+ * too). The cost and value are the wallet's own numbers, the ones the row shows; the buy's moment and
+ * cap come from the trade record's first landed buy. No landed buy in the record: false, and the
+ * caller says so rather than drawing a card with a made-up start.
+ */
+export async function shareHolding(mint: string, costSol: number, valueSol: number, capUsd: number | null): Promise<boolean> {
+  const s = wallet.state()
+  if (s.kind !== 'connected') return false
+  return holdingShare(s.account, mint, costSol, valueSol, capUsd)
+}
+
+async function holdingShare(owner: string, mint: string, costSol: number, valueSol: number, capUsd: number | null): Promise<boolean> {
+  if (!(costSol > 0)) return false
+  const me = ++waiting
+  const rows = (await history(owner, mint)).rows
+  const buys = rows.filter((r) => r.kind === 'buy' && r.status === 'confirmed').sort((a, b) => a.at - b.at)
+  const first = buys[0]
+  if (first === undefined || me !== waiting) return false
+  await ensureCoin(mint).catch(() => {})
+  const token = tokenById.get(mint)
+  const now = Date.now()
+  const trade: FlexTrade = {
+    mint,
+    ticker: token?.ticker || mint.slice(0, 4),
+    boughtSol: costSol,
+    boughtCapUsd: first.capUsd,
+    boughtAt: first.at,
+    soldSol: valueSol,
+    soldCapUsd: capUsd,
+    soldAt: now,
+    soldShare: 1,
+    costOfSold: costSol,
+    profitSol: valueSol - costSol,
+    multiple: valueSol / costSol,
+    signature: `live:${mint}:${now}`,
+    live: true,
+  }
+  if (token?.postId && !postById.get(token.postId)) await ensurePost(token.postId).catch(() => {})
+  const post = token?.postId ? postById.get(token.postId) : undefined
+  const account = post ? accountById.get(post.accountId) : undefined
+  const postAt = post ? now - post.postedMin * 60_000 : null
+  const [chart, logo, author] = await Promise.all([
+    chartLine(mint, postAt, trade.boughtAt, now).catch(() => null),
+    picture(coinLogoSources(mint, token?.logo, token?.logoAlt)),
+    picture([account?.avatar]),
+  ])
+  if (me !== waiting) return false
+  publish({ trade, chart, authorHandle: account?.handle ?? null, pictures: { logo, author } })
+  return true
 }
 
 export const closeSellShare = () => publish(null)

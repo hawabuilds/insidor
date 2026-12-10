@@ -21,6 +21,7 @@ import { ActivityView } from '@/features/notifications/ActivityView'
 import { ChooseCoin } from '@/features/posts/ChooseCoin'
 import { PostDetail } from '@/features/posts/PostDetail'
 import { PostsMobile } from '@/features/posts/PostsView'
+import { PersonProfileView } from '@/features/profile/PersonProfileView'
 import { ProfileView } from '@/features/profile/ProfileView'
 import { SearchBody, useSearchSelect } from '@/features/search/GlobalSearch'
 import { flattenSearchResults } from '@/features/search/SearchResults'
@@ -50,7 +51,10 @@ export function MobileShell() {
   const choosePost = r.chooseCoin ? postService.getById(r.chooseCoin) : undefined
   /* Every unread notification as the alert service counts them; not yet said (null) shows no dot. */
   const unread = useInbox().unread ?? 0
-  const secondary = !r.search && (r.page === 'wallet' || r.page === 'activity' || r.page === 'settings' || r.page === 'watchlist')
+  /* Someone else's profile is a page you go into, as Wallet is: Back, not the Profile tab. */
+  const person = !r.search && r.page === 'profile' && r.person !== null
+  const ownProfile = !r.search && r.page === 'profile' && r.person === null
+  const secondary = !r.search && (r.page === 'wallet' || r.page === 'activity' || r.page === 'settings' || r.page === 'watchlist' || person)
   /*
    * ONE SLIM TOP BAR ON EVERY MAIN PAGE (the owner, 2026-12-08): the wallet, the bell and settings
    * top right wherever you are, as trading apps keep money and alerts one tap away. On the left the
@@ -84,7 +88,7 @@ export function MobileShell() {
         ) : (
           <header className="relative z-30 flex min-h-[54px] shrink-0 items-center justify-between gap-2 px-4 pt-[max(10px,env(safe-area-inset-top))] pb-2 sm:px-6 sm:pt-4 sm:pb-3">
             {secondary ? (
-              <IconButton label="Back" size={44} className="-ml-2.5 shrink-0 text-fg" onClick={() => nav.go(r.page === 'watchlist' ? 'profile' : 'posts')}>
+              <IconButton label="Back" size={44} className="-ml-2.5 shrink-0 text-fg" onClick={() => (person && window.history.length > 1 ? window.history.back() : nav.go(r.page === 'watchlist' ? 'profile' : 'posts'))}>
                 <ArrowLeft className="size-5" strokeWidth={1.75} />
               </IconButton>
             ) : home ? (
@@ -186,7 +190,7 @@ export function MobileShell() {
           )}
           {!r.search && r.page === 'profile' && (
             <div className="h-full animate-view-in">
-              <ProfileView />
+              {r.person !== null ? <PersonProfileView key={r.person} path={r.person} /> : <ProfileView />}
             </div>
           )}
           {!r.search && r.page === 'settings' && (
@@ -273,18 +277,18 @@ export function MobileShell() {
             <button
               type="button"
               onClick={() => {
-                if (!r.search && r.page === 'profile') window.dispatchEvent(new CustomEvent('insidor:scroll-top'))
+                if (ownProfile) window.dispatchEvent(new CustomEvent('insidor:scroll-top'))
                 else nav.go('profile')
               }}
               aria-label="Profile"
-              aria-current={!r.search && r.page === 'profile' ? 'page' : undefined}
+              aria-current={ownProfile ? 'page' : undefined}
               className="flex h-12 flex-1 items-center justify-center transition-transform duration-100 active:scale-[0.90]"
             >
               <img
                 src={store.profile.avatar}
                 alt=""
                 className={`size-6 rounded-full bg-surface object-cover transition-opacity duration-150 ${
-                  !r.search && r.page === 'profile' ? 'opacity-100' : 'opacity-55'
+                  ownProfile ? 'opacity-100' : 'opacity-55'
                 }`}
                 draggable={false}
               />

@@ -77,13 +77,16 @@ test('★ $FIONA: the owner hears of both Fiona coins surging at 20:53, each nam
   assert.equal(still.queued.length, 0);
 });
 
-test('a coin in its launch hours, or tied to one post, is never a story surge', async () => {
+test('a coin in its launch hours, or tied to no post, is never a story surge; one tied post is enough since v308', async () => {
   const w = world('2026-11-19T20:53:30Z', 44_151, 266_485);
   const young = { ...w.deps, bursts: async () => (await w.deps.bursts(0, 0, 0)).map((b) => ({ ...b, launchedAtMs: at('2026-11-19T19:00:00Z') })) };
   assert.equal((await storySurgePass(young, newStorySurgeState())).surges.length, 0);
-  const lone = { ...w.deps, ties: async (addresses: readonly string[]) => (await w.deps.ties(addresses, 0)).slice(0, 1) };
-  assert.equal((await storySurgePass(lone, newStorySurgeState())).surges.length, 0);
+  const none = { ...w.deps, ties: async () => [] };
+  assert.equal((await storySurgePass(none, newStorySurgeState())).surges.length, 0);
   assert.equal(w.queued.length, 0);
+  /* $LAURA had one Saylor post behind it: v308 watches every coin we ever tied, so one post is a story. */
+  const lone = { ...w.deps, ties: async (addresses: readonly string[]) => (await w.deps.ties(addresses, 0)).filter((t) => t.address === FIONA).slice(0, 1) };
+  assert.deepEqual((await storySurgePass(lone, newStorySurgeState())).surges.map((s) => s.address), [FIONA]);
 });
 
 test('a queue that fails is tried again on the next pass', async () => {

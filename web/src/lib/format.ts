@@ -73,7 +73,13 @@ export function formatTime(dateOrMinAgo: Date | number, withTz = true): string {
   return withTz ? `${hm} ${localTz()}` : hm
 }
 
+/** 45m, 3h 20m, and from a day on days and hours (2d 4h): minutes stop meaning anything past a day (the owner, 2026-12-10). */
 export function duration(minutes: number): string {
+  if (minutes >= 1440) {
+    const d = Math.floor(minutes / 1440)
+    const dh = Math.floor((minutes % 1440) / 60)
+    return dh === 0 ? `${d}d` : `${d}d ${dh}h`
+  }
   const h = Math.floor(minutes / 60)
   const m = Math.round(minutes % 60)
   if (h === 0) return m + 'm'
@@ -89,6 +95,23 @@ export function multiple(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return DASH
   if (n >= 1000) return Math.round(n).toLocaleString('en-US') + '×'
   return (n >= 10 ? n.toFixed(0) : n.toFixed(1)) + '×'
+}
+
+/**
+ * A result's multiple, cut down and never rounded up (the owner, 2026-12-10): 37.59× is "37.5×",
+ * not "38×". One decimal below 100, as the share card writes it, so a catch and its card agree.
+ */
+export function multipleDown(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return DASH
+  if (n >= 100) return Math.floor(n).toLocaleString('en-US') + '×'
+  return (Math.floor(n * 10 + 1e-9) / 10).toFixed(1) + '×'
+}
+
+/** A SOL result to two decimals: a gain cut down (10.0649 is "10.06"), a loss to the nearest, so neither looks better than it was. */
+export function solResult(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return DASH
+  const a = Math.abs(n)
+  return sol(n >= 0 ? Math.floor(a * 100 + 1e-9) / 100 : a, 2)
 }
 
 export function age(minutes: number | null | undefined): string {
