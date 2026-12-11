@@ -771,6 +771,24 @@ export class PgOneCoinRepo {
     }
   }
 
+  /** These narratives' posts, the open ones only: a narrative whose coin a rule fixes is read by its id (policy.v316). */
+  async narrativePosts(narrativeIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    if (narrativeIds.length === 0) return new Map();
+    try {
+      const rows = await this.#db.query<{ narrative_id: string; members: string[] }>(
+        `select n.narrative_id, array_agg(m.item_id order by m.item_id) as members
+           from internal.narrative n join internal.narrative_member m on m.narrative_id = n.narrative_id
+          where n.state = 'open' and n.narrative_id = any($1::text[])
+          group by n.narrative_id`,
+        [[...narrativeIds]],
+      );
+      return new Map(rows.map((r) => [r.narrative_id, r.members] as const));
+    } catch (e) {
+      if (missingTable(e)) return new Map();
+      throw e;
+    }
+  }
+
   /**
    * When the trade feed last vouched for its coins: the newest heartbeat on the watch list (0114's
    * measured_to, moved on every flush while its socket is live, trades or not) or the newest state

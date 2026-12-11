@@ -36,6 +36,7 @@ import { runnerHandover, type CoinHour, type HandoverBars, type HandoverCoin, ty
 import type { CandidateRow, PickWrite, StoredPick } from '@insidor/store';
 
 import type { Logger } from '../log.ts';
+import { APP_SCREENSHOT } from './app-screenshot.ts';
 import { PVP_PASSED } from './pvp-race.ts';
 
 /** The held picks looked at a pass, at most: about a thousand are held over two days (24 Oct). */
@@ -67,8 +68,11 @@ export interface Handover {
 /**
  * Whether this rule — or a pass in the PvP race after a push (work/pvp-race.ts, `pvp_passed`) — put the stored pick
  * where it is. Both moved it on what the coins did after the one-coin rule's hour, so that rule must not take it back.
+ * So did the app-screenshot step (work/app-screenshot.ts, `app_screenshot`), on what the post's picture is: no rule
+ * of trading may take an app's coin off a screenshot of that app.
  */
-export const heldByRunner = (p: StoredPick | undefined): boolean => p?.outcome === 'picked' && (p.evidence[RUNNER_HANDOVER] === true || p.evidence[PVP_PASSED] === true);
+export const heldByRunner = (p: StoredPick | undefined): boolean =>
+  p?.outcome === 'picked' && (p.evidence[RUNNER_HANDOVER] === true || p.evidence[PVP_PASSED] === true || typeof p.evidence[APP_SCREENSHOT] === 'string');
 
 const tiesOf = (r: CandidateRow): MatchEvidence[] => {
   const t = r.evidence['ties'];
@@ -94,7 +98,8 @@ export async function runnerHandoverPass(deps: RunnerHandoverDeps): Promise<read
   const byPost = new Map<string, CandidateRow[]>();
   for (const r of rows) byPost.set(r.itemId, [...(byPost.get(r.itemId) ?? []), r]);
   /* Only a post with a later coin made for it is worth an hour read. */
-  const subjects = held.filter((p) => (byPost.get(p.subjectId) ?? []).some((r) => r.address !== p.address && tiesOf(r).some((t) => t === 'link' || t === 'name_stated')));
+  /* A post holding an app's coin by its screenshot (app-screenshot.ts) keeps it: no later coin made for one chat is that app's. */
+  const subjects = held.filter((p) => typeof p.evidence[APP_SCREENSHOT] !== 'string' && (byPost.get(p.subjectId) ?? []).some((r) => r.address !== p.address && tiesOf(r).some((t) => t === 'link' || t === 'name_stated')));
   if (subjects.length === 0) return [];
   const called = deps.ownerCalled === undefined ? new Set<string>() : await deps.ownerCalled(subjects.map((p) => p.subjectId));
   const open = subjects.filter((p) => !called.has(p.subjectId));

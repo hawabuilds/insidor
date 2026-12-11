@@ -33,6 +33,7 @@
  * wipes the member's quiet hours.
  */
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { keepValue, keptValue } from '@/data/live/kept'
 import { session } from './session'
 import { COULD_NOT_ASK, SocialError, call } from './social'
 
@@ -169,6 +170,7 @@ async function load() {
     if (mine !== run) return
     cursor = page.cursor
     set({ state: 'ready', alerts: page.alerts, unread: page.unread ?? inbox.unread, refreshFailed: false, more: page.cursor === null ? 'none' : 'idle' })
+    if (account !== null) keepValue(`inbox:${account}`, { alerts: page.alerts, unread: inbox.unread, cursor })
   } catch {
     if (mine !== run) return
     set(inbox.state === 'ready' ? { refreshFailed: true } : { state: 'failed' })
@@ -190,17 +192,36 @@ async function check() {
   }
 }
 
+/*
+ * ★ THE LAST LIST, AT ONCE, FOR THE SAME ACCOUNT (the owner, 2026-12-11: "loading information
+ * instantly"). The first page as last read is kept in this browser under the account it belongs to
+ * (data/live/kept.ts) and drawn as soon as the session says who is coming back (`readAs`), before the
+ * sign-in is back and can ask; the real read replaces it then. Another account never sees it.
+ */
+let shownFor: string | null = null
+function keptInbox(who: string): Inbox | null {
+  const o = obj(keptValue(`inbox:${who}`)?.body)
+  if (!Array.isArray(o.alerts)) return null
+  cursor = str(o.cursor)
+  return { state: 'ready', alerts: o.alerts.flatMap((a) => (alertOf(a) === null ? [] : [a as Alert])), unread: count(o.unread), refreshFailed: false, more: cursor === null ? 'none' : 'idle' }
+}
+
 function onSession() {
   const s = session.get()
   /* Only once the sign-in is truly back: a member shown as in while it loads has no token to send yet. */
   const who = s.gate === 'member' && s.wallet.kind === 'connected' ? s.address : null
+  const shown = s.gate === 'member' ? s.readAs : null
+  if (who === account && shown === shownFor) return
+  if (shown !== shownFor) {
+    shownFor = shown
+    run++
+    cursor = null
+    inbox = (shown === null ? null : keptInbox(shown)) ?? OFF
+    set({})
+  }
   if (who === account) return
   account = who
-  run++
-  cursor = null
-  inbox = OFF
-  if (who === null) set({})
-  else void load()
+  if (who !== null) void load()
 }
 
 session.subscribe(onSession)

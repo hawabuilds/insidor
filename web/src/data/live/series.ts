@@ -9,7 +9,7 @@
  * Where there are fewer than two readings there is no line, and the caller says so instead
  * of drawing one. A reading that was withheld (null) is skipped, never drawn as zero.
  */
-import type { CandlePoint, LivelinePoint, ReferenceLine } from 'liveline'
+import type { LivelinePoint, ReferenceLine } from 'liveline'
 import { formatTime } from '@/lib/format'
 import type { Narrative, Post, Token, ViewsPoint } from '@/types/domain'
 import { getMarket, supplyOf, type Fill, type MarketTf } from './store'
@@ -61,17 +61,21 @@ export function fetchTimeframe(view: ChartView, ageMin: number | null, step = 0)
 /** A bad print: a price more than this many times off its neighbour (mobile chart-data.ts). */
 const OUTLIER = 100
 /** One-second candles from fills alone, oldest first; a print 100x off its neighbour is left out. */
-export function secondCandles(fills: readonly Fill[]): { t: number; o: number; h: number; l: number; c: number }[] {
-  const out: { t: number; o: number; h: number; l: number; c: number }[] = []
+export function secondCandles(fills: readonly Fill[]): { t: number; o: number; h: number; l: number; c: number; v?: number }[] {
+  const out: { t: number; o: number; h: number; l: number; c: number; v?: number }[] = []
   for (const f of fills) {
     if (!(f.p > 0) || !Number.isFinite(f.p)) continue
     const t = Math.floor(f.t / 1000) * 1000
     const last = out[out.length - 1]
     if (last !== undefined && (f.p / last.c > OUTLIER || last.c / f.p > OUTLIER)) continue
-    if (last !== undefined && last.t === t) out[out.length - 1] = { ...last, h: Math.max(last.h, f.p), l: Math.min(last.l, f.p), c: f.p }
+    /* Each fill carries its dollars, so a second's volume is the sum of its fills; one fill without them and that second has none. */
+    if (last !== undefined && last.t === t) {
+      const bar = { t, o: last.o, h: Math.max(last.h, f.p), l: Math.min(last.l, f.p), c: f.p }
+      out[out.length - 1] = last.v === undefined || f.u === undefined ? bar : { ...bar, v: last.v + f.u }
+    }
     else if (last === undefined || t > last.t) {
       const o = last?.c ?? f.p
-      out.push({ t, o, h: Math.max(o, f.p), l: Math.min(o, f.p), c: f.p })
+      out.push({ t, o, h: Math.max(o, f.p), l: Math.min(o, f.p), c: f.p, ...(f.u === undefined ? {} : { v: f.u }) })
     }
   }
   return out
@@ -145,49 +149,38 @@ export function matchedReferenceLine(
   return { value: matchedRef.value, label: 'Matched' }
 }
 
-export type CandleStream = {
-  candles: CandlePoint[]
-  liveCandle: CandlePoint
-  lineData: LivelinePoint[]
-  candleWidth: number
-  windowSecs: number
-  /** What the values are: market cap when the coin's cap is known, else its price. */
-  unit: 'mcap' | 'price'
-}
+/** One bar of a coin's chart: its start (ms) and its open, high, low and close in the chart's unit; `v` the dollars traded in it, only where they were recorded. */
+export type CoinBar = { t: number; o: number; h: number; l: number; c: number; v?: number }
 
 /**
- * A coin's candles for a chart view, in market cap when the coin's supply is known (a launchpad coin's
+ * A coin's bars for a chart view, in market cap when the coin's supply is known (a launchpad coin's
  * billion, else its cap over its price), else in price. Null while they are being read or when there
  * are none; `why` then says which, in words a person can read. `readCandles` is how many the read
- * itself returned, for All's step.
+ * itself returned, for All's step. The whole history the read holds is given, not a window of it:
+ * the chart opens on the last stretch and the rest is a drag away.
+ *
+ * ★ VOLUME ONLY WHERE IT WAS RECORDED. `hasVolume` is true only when every bar carries the dollars
+ * traded in it (our own candles, read coin-candle `volume_usd`); one bar without it (the market
+ * source's history in front of ours) and the view draws no volume at all, because a missing bar would
+ * read as nothing traded.
  */
-export function tokenCandles(
+export function coinBars(
   token: Token,
   view: ChartView,
-  nowSec: number,
   step = 0,
-  maxCount = 96,
-): { stream: CandleStream | null; why: string | null; readCandles: number | null } {
+): { bars: CoinBar[] | null; barSecs: number; unit: 'mcap' | 'price'; hasVolume: boolean; why: string | null; readCandles: number | null } {
   const tf = fetchTimeframe(view, token.ageMin, step)
+  const barSecs = view === '1s' ? 1 : TF_SECS[tf]
+  const supply = supplyOf(token.id)
+  const unit = supply !== null ? 'mcap' : 'price'
   const market = getMarket(token.id, tf)
-  if (!market) return { stream: null, why: 'Reading the chart…', readCandles: null }
-  const source = view === '1s' ? secondCandles(market.fills) : view === 'all' ? market.candles : market.candles.slice(-maxCount)
+  if (!market) return { bars: null, barSecs, unit, hasVolume: false, why: 'Reading the chart…', readCandles: null }
+  const source = view === '1s' ? secondCandles(market.fills) : market.candles
   if (source.length < 2) {
     const why = view === '1s' ? 'Not enough recent trades for 1s candles' : market.why ? 'No chart for this coin yet' : 'Not enough trades to draw a chart yet'
-    return { stream: null, why, readCandles: market.readCandles }
+    return { bars: null, barSecs, unit, hasVolume: false, why, readCandles: market.readCandles }
   }
-  const supply = supplyOf(token.id)
   const k = supply ?? 1
-  const candleWidth = view === '1s' ? 1 : TF_SECS[tf]
-  const all: CandlePoint[] = source.map((c) => ({ time: c.t / 1000, open: c.o * k, high: c.h * k, low: c.l * k, close: c.c * k }))
-  const lineData: LivelinePoint[] = all.map((c) => ({ time: c.time + candleWidth, value: c.close }))
-  lineData.unshift({ time: all[0].time, value: all[0].open })
-  lineData[lineData.length - 1].time = Math.max(all[all.length - 1].time + 1, nowSec)
-  const minBars = view === '1s' ? 120 : 20
-  const windowSecs = Math.max(minBars * candleWidth, nowSec - all[0].time + candleWidth)
-  return {
-    stream: { candles: all.slice(0, -1), liveCandle: all[all.length - 1], lineData, candleWidth, windowSecs, unit: supply !== null ? 'mcap' : 'price' },
-    why: null,
-    readCandles: market.readCandles,
-  }
+  const bars: CoinBar[] = source.map((c) => ({ t: c.t, o: c.o * k, h: c.h * k, l: c.l * k, c: c.c * k, ...(c.v === undefined ? {} : { v: c.v }) }))
+  return { bars, barSecs, unit, hasVolume: bars.every((b) => b.v !== undefined), why: null, readCandles: market.readCandles }
 }

@@ -79,6 +79,7 @@ import { HASH_VERSION } from './picture-hash.ts';
 import { decideEarly, EARLY_PICK, holdEarly, tellEarly, type EarlyDecision, type EarlyPickDeps, type EarlyRecord } from './early-pick.ts';
 import { heldByRunner, RUNNER_HANDOVER, runnerHandoverPass, type Handover, type RunnerHandoverDeps } from './runner-handover.ts';
 import { newPvpRaceState, PVP_PASSED, pvpRacePass, type PvpRaceDeps, type PvpRaceState } from './pvp-race.ts';
+import { APP_NARRATIVE, APP_SCREENSHOT, appNarrativeCoins, appScreenshotPass, newAppScreenshotState, type AppCoin, type AppScreenshotDeps, type AppScreenshotState } from './app-screenshot.ts';
 import { isOwnerCoin, ownerCoinFor, ownerCoinOf, ownerRow, withOwnerCoin } from './owner-name-coin.ts';
 
 /** The recent posts are read again this often, not every pass: a launch is rematched for minutes, so a post judged since is still met. */
@@ -108,7 +109,7 @@ const wordsOf = (text: string | null): string[] =>
   text === null ? [] : [...new Set(text.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2))].slice(0, WORDS_READ);
 
 export interface OneCoinDeps {
-  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'> & Partial<Pick<PgOneCoinRepo, 'heldPostPicks' | 'waitingPostPicks' | 'lastHours' | 'launchesLinking' | 'coinFacts' | 'frozenPrices' | 'heldFrozenNarrativePicks' | 'heldOffLaunchpadPicks' | 'heldPicksOn' | 'heldPickCoins' | 'botMinutes' | 'launchTimes' | 'markScams' | 'scamCoins' | 'measuringNow'>>;
+  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'> & Partial<Pick<PgOneCoinRepo, 'narrativePosts' | 'heldPostPicks' | 'waitingPostPicks' | 'lastHours' | 'launchesLinking' | 'coinFacts' | 'frozenPrices' | 'heldFrozenNarrativePicks' | 'heldOffLaunchpadPicks' | 'heldPicksOn' | 'heldPickCoins' | 'botMinutes' | 'launchTimes' | 'markScams' | 'scamCoins' | 'measuringNow'>>;
   /**
    * The coin-first route's launches (store `coinFirstLaunches`): coins tying a post the route recorded,
    * looked at for the whole watch rather than `rematchMs`, since such a post is judged only once its
@@ -130,6 +131,11 @@ export interface OneCoinDeps {
    * race is read, nothing is written.
    */
   readonly pvpRace?: PvpRaceDeps;
+  /**
+   * An app's own screenshots (work/app-screenshot.ts, Policy.runnerLink.appScreenshot): the pictures near its
+   * references, their record (0226) and the fetch. Absent: no post takes an app's coin by its screenshot.
+   */
+  readonly appScreenshot?: AppScreenshotDeps;
   /**
    * The early pick's reads and its push (work/early-pick.ts, Policy.oneCoin.early). Absent: no early
    * pick is made, as before policy.v163 — an early pick already held is still kept by its discipline.
@@ -173,6 +179,7 @@ export interface OneCoinState {
   handoverAt: number;
   /** The PvP race's kept pushes and minutes (work/pvp-race.ts). Lost on restart, and read again from each push. */
   readonly pvpRace: PvpRaceState;
+  readonly appScreenshot: AppScreenshotState;
   /** When every post of the window last met the coins linking it (`LINK_RECHECK_MS`). */
   linkingAt: number;
   /** When the last pass that wrote its launches' candidates began (`launchesSinceMs`); 0 before this process's first. */
@@ -200,7 +207,7 @@ export interface OneCoinState {
   bundleHeldAt: number;
 }
 
-export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, pvpRace: newPvpRaceState(), linkingAt: 0, matchedAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
+export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, pvpRace: newPvpRaceState(), appScreenshot: newAppScreenshotState(), linkingAt: 0, matchedAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
 
 /**
  * How often every post of the window meets the coins linking it (a post new to the pass meets them at
@@ -680,7 +687,12 @@ export const NARRATIVE_COIN = 'narrativeCoin';
  * posts, so a loose bucket gets none and is left as judged), marked `narrativeWide` for the push's one-push-per-story
  * rule; and every member post that does not hold its own proof takes it, written as a pick marked with the
  * narrative. A post this pass already judged is replaced by its follower write, so the two never fight over a card.
- * Off: the judged narratives and no followers, exactly as before.
+ * A post that followed and no longer does is handed back the coin it held before (or none), so a narrative that
+ * stops qualifying leaves no card on its coin. Off: the judged narratives and no followers, exactly as before.
+ *
+ * ★ AN APP'S ONE NARRATIVE CARRIES THE APP'S COIN (`fixed`, Policy.runnerLink.appScreenshot.apps[].narrative, v316).
+ * Its coin is not chosen here: it is the coin the owner named for the app, whatever its cap reads, and the posts
+ * that are not screenshots follow it by the same `followsNarrative` — never over their own proof or his call.
  */
 async function withNarrativeCoins(
   deps: OneCoinDeps,
@@ -695,6 +707,7 @@ async function withNarrativeCoins(
   earlyIds: ReadonlySet<string>,
   capOf: (address: string) => number | null,
   now: number,
+  fixed: ReadonlyMap<string, AppCoin> = new Map(),
 ): Promise<{ narrativePicks: PickWrite[]; followers: PickWrite[]; prevFollowers: ReadonlyMap<string, StoredPick> }> {
   const P = deps.policy.oneCoin;
   const NC = P.narrativeCoin;
@@ -706,6 +719,8 @@ async function withNarrativeCoins(
   const thisPass = new Map(ownPicks.map((w) => [w.subjectId, w] as const));
   const narrativePicks: PickWrite[] = [];
   const followers = new Map<string, PickWrite>();
+  const left = new Map<string, PickWrite>();
+  const still = new Set<string>();
   for (const w of judged) {
     const ids = narratives.get(w.subjectId) ?? [];
     const members: NarrativeMember[] = ids.map((itemId) => {
@@ -727,7 +742,18 @@ async function withNarrativeCoins(
       };
     });
     const before = prevNarratives.get(w.subjectId);
-    const coin = oneNarrativeCoin(members, w.outcome === 'picked' ? w.address : null, before?.outcome === 'picked' && before.evidence['narrativeWide'] === true ? before.address : null, capOf, NC);
+    const app = fixed.get(w.subjectId);
+    const coin = app !== undefined ? app.address : oneNarrativeCoin(members, w.outcome === 'picked' ? w.address : null, before?.outcome === 'picked' && before.evidence['narrativeWide'] === true ? before.address : null, capOf, NC);
+    /* A post that followed this narrative and no longer does (the narrative stopped qualifying, or the post earned its
+       own proof) goes back to the coin it held before; a post this pass judged is already written from its own. */
+    for (const m of members) {
+      const prev = prevPosts.get(m.itemId) ?? prevOthers.get(m.itemId);
+      if (thisPass.has(m.itemId) || prev?.evidence[NARRATIVE_COIN] !== w.subjectId) continue;
+      if (coin !== null && followsNarrative(m, coin, capOf)) continue;
+      left.set(m.itemId, m.own === null
+        ? { subjectId: m.itemId, address: null, outcome: 'none', decidedAtMs: now, evidence: { mode: P.mode, reason: 'narrative_left' }, basis: null }
+        : { subjectId: m.itemId, address: m.own, outcome: 'picked', decidedAtMs: now, evidence: { mode: P.mode, basis: w.basis, reason: 'narrative_left', standings: [] }, basis: w.basis });
+    }
     if (coin === null) {
       narrativePicks.push(w);
       continue;
@@ -736,19 +762,28 @@ async function withNarrativeCoins(
       ? { ...w, evidence: { ...w.evidence, narrativeWide: true } }
       : { subjectId: w.subjectId, address: coin, outcome: 'picked', decidedAtMs: before?.address === coin ? before.decidedAtMs : now, evidence: { mode: P.mode, basis: w.basis, reason: 'narrative_coin', narrativeWide: true, handedOverFrom: w.address, capUsd: capOf(coin), standings: [] }, basis: w.basis });
     for (const m of members) {
-      if (followers.has(m.itemId) || !followsNarrative(m, coin, capOf)) continue;
+      if (followers.has(m.itemId) || still.has(m.itemId) || !followsNarrative(m, coin, capOf)) continue;
       const prev = prevPosts.get(m.itemId) ?? prevOthers.get(m.itemId);
+      /* ★ A FOLLOWER ALREADY STORED AS IT WOULD BE WRITTEN IS NOT WRITTEN (v313). A write stamps `updated_at`, and
+         the rug sweep (its 200 newest), the hand-over and the waiting sweep select held picks by it: on 10 Dec the
+         526 GTA followers, stamped every pass, crowded the real picks out of them. A post this pass judged is
+         still written, or its own judged pick would replace the narrative's. */
+      if (!thisPass.has(m.itemId) && prev?.outcome === 'picked' && prev.address === coin && prev.evidence[NARRATIVE_COIN] === w.subjectId && (prev.evidence['handedOverFrom'] ?? null) === m.own) {
+        still.add(m.itemId);
+        continue;
+      }
       followers.set(m.itemId, {
         subjectId: m.itemId,
         address: coin,
         outcome: 'picked',
         decidedAtMs: prev?.outcome === 'picked' && prev.address === coin ? prev.decidedAtMs : now,
-        evidence: { mode: P.mode, basis: w.basis, reason: 'narrative_coin', [NARRATIVE_COIN]: w.subjectId, handedOverFrom: m.own, standings: [] },
+        evidence: { mode: P.mode, basis: w.basis, reason: 'narrative_coin', [NARRATIVE_COIN]: w.subjectId, handedOverFrom: m.own, standings: [], ...(app === undefined ? {} : { [APP_NARRATIVE]: app.name }) },
         basis: w.basis,
       });
     }
   }
-  return { narrativePicks, followers: [...followers.values()], prevFollowers: prevOthers };
+  /* A post in two narratives that still follows one of them is not handed back. */
+  return { narrativePicks, followers: [...followers.values(), ...[...left.values()].filter((w) => !followers.has(w.subjectId) && !still.has(w.subjectId))], prevFollowers: prevOthers };
 }
 
 function ownerHeld(rows: readonly CandidateRow[]): Set<string> {
@@ -950,8 +985,12 @@ export function gateWrite(p: PickWrite, prev: StoredPick | undefined, state: One
   const a = w.address;
   /* A coin found unbought (Policy.oneCoin.unbought), due to be read again or not: no pick stands on it, held before or not. */
   const off = readBundled(state, a) ? undefined : state.unbought.get(a);
-  /* The owner's coin for a name is his word: no screen holds it back. */
-  if (isOwnerCoin(a) || (!readBundled(state, a) && off === undefined && (readClean(state, a, now, B) || prev?.address === a))) return w;
+  /* The owner's coin for a name is his word: no screen holds it back. ★ So is the coin of an app whose own
+     screenshot is the post's picture (Policy.runnerLink.appScreenshot, v312): the owner named that coin for
+     those pictures (10 Dec, $TWO), and a coin days old is rarely read clean in a pass, so the screen held
+     every such tie as waiting — 112 posts on the tie's first live pass. Only the tie's own write passes, and the
+     write of that coin on a post of the app's one narrative (`APP_NARRATIVE`, v316): the same coin by the same word. */
+  if (isOwnerCoin(a) || typeof w.evidence[APP_SCREENSHOT] === 'string' || typeof w.evidence[APP_NARRATIVE] === 'string' || (!readBundled(state, a) && off === undefined && (readClean(state, a, now, B) || prev?.address === a))) return w;
   heldBack.add(w.subjectId);
   /* ★ An unbought coin never takes a pick from the coin that holds it: that coin keeps its pick exactly as
      stored, and the next pass judges it without the coin held off. Written as waiting instead, the card
@@ -1292,12 +1331,24 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
   /* ── the narratives: judged over all their posts' candidates, then one coin for each (narrative-coin.ts) ── */
   const rowsByItem = new Map<string, CandidateRow[]>();
   for (const r of allRows) rowsByItem.set(r.itemId, [...(rowsByItem.get(r.itemId) ?? []), r]);
-  const prevNarratives = await repo.picks('narrative', [...narratives.keys()]);
-  const judgedNarratives = [...narratives].map(([id, members]) => {
+  /* ★ An app's one narrative (v316) is read every pass, by its id, whether or not a post of it has an open candidate:
+     its coin is the app's, not the rule's — judged over its posts' candidates it took whatever copy of the coin was
+     launched last (11 Dec: the TwoStrangers narrative stood `waiting` on a copy under the bars while 114 of its
+     posts held $TWO). Its posts' candidates are read for their own proof only; no trade is read for them. */
+  const appCoins = appNarrativeCoins(deps.policy);
+  const appOnly = appCoins.size === 0 || repo.narrativePosts === undefined ? new Map<string, readonly string[]>() : await repo.narrativePosts([...appCoins.keys()].filter((id) => !narratives.has(id)));
+  const appRows = appOnly.size === 0 ? [] : await repo.candidatesOf([...new Set([...appOnly.values()].flat())].filter((m) => !rowsByItem.has(m)));
+  for (const r of appRows) rowsByItem.set(r.itemId, [...(rowsByItem.get(r.itemId) ?? []), r]);
+  const judgedOver = appOnly.size === 0 ? narratives : new Map([...narratives, ...appOnly]);
+  const prevNarratives = await repo.picks('narrative', [...judgedOver.keys()]);
+  const judgedNarratives = [...judgedOver].map(([id, members]): PickWrite => {
+    const prev = prevNarratives.get(id);
+    const app = appCoins.get(id);
+    if (app !== undefined) return { subjectId: id, address: app.address, outcome: 'picked', decidedAtMs: prev?.outcome === 'picked' && prev.address === app.address ? prev.decidedAtMs : now, evidence: { mode: P.mode, reason: APP_SCREENSHOT, [APP_SCREENSHOT]: app.name, narrativeWide: true, standings: [] }, basis: null };
     const rs = members.flatMap((m) => rowsByItem.get(m) ?? []);
-    return pickWrite(id, judge(rs, prevNarratives.get(id)), prevNarratives.get(id), now, P.mode);
+    return pickWrite(id, judge(rs, prev), prev, now, P.mode);
   });
-  const { narrativePicks, followers, prevFollowers } = await withNarrativeCoins(deps, judgedNarratives, narratives, prevNarratives, ownPicks, prevPosts, rowsByItem, allRows, called, earlyIds, (a) => tradesUsd?.get(a)?.capUsd ?? ruled.get(a)?.capUsd ?? null, now);
+  const { narrativePicks, followers, prevFollowers } = await withNarrativeCoins(deps, judgedNarratives, judgedOver, prevNarratives, ownPicks, prevPosts, rowsByItem, appRows.length === 0 ? allRows : [...allRows, ...appRows], called, earlyIds, (a) => tradesUsd?.get(a)?.capUsd ?? ruled.get(a)?.capUsd ?? null, now, appCoins);
   const followed = new Set(followers.map((w) => w.subjectId));
   const postPicks = [...ownPicks.filter((w) => !followed.has(w.subjectId)), ...followers];
   const changedPosts = await repo.writePicks('post', postPicks, new Map([...prevFollowers, ...prevPosts]), P.mode, now);
@@ -1317,7 +1368,7 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
   if (offPad > 0) deps.log.info('one coin: the launchpad sweep let go of coins that did not launch on the launchpad', { changed: offPad });
   const unbundled = await bundleSweep(deps, repo, state, screen, judge, now, P, solUsd);
   if (unbundled > 0) deps.log.info('one coin: the bundle sweep let go of coins whose holders are one holder', { changed: unbundled });
-  const unfrozen = await frozenNarrativeSweep(repo, new Set(narratives.keys()), judge, now, P, solUsd);
+  const unfrozen = await frozenNarrativeSweep(repo, new Set(judgedOver.keys()), judge, now, P, solUsd);
   if (unfrozen > 0) deps.log.info('one coin: the narrative sweep let go of coins on a frozen price', { changed: unfrozen });
   /* ── the waiting sweep: a post left waiting at its hour's end whose coin ran later ── */
   const unstuck = await waitingSweep(repo, new Set(byPost.keys()), judge, now, P);
@@ -1383,7 +1434,26 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
     }
   }
 
-  const changed = changedPosts + changedNarratives + handovers.length + raced;
+  /* ── an app's own screenshot: the app's coin held on every post sharing one ──── */
+  let screenshots = 0;
+  if (deps.appScreenshot !== undefined) {
+    screenshots = await appScreenshotPass({
+      ...deps.appScreenshot,
+      picks: (ids) => repo.picks('post', ids),
+      /* A post held on the owner's coin for its name keeps it, as one she called herself (the hand-over's rule). */
+      ownerCalled: async (ids) => {
+        const own = ownerHeld(await repo.candidatesOf(ids));
+        const called = deps.ownerCalled === undefined ? new Set<string>() : await deps.ownerCalled(ids);
+        return new Set([...called, ...own]);
+      },
+      writePicks: (picks, previous) => repo.writePicks('post', picks, previous, P.mode, now),
+      policy: deps.policy,
+      log: deps.log,
+      now: () => now,
+    }, state.appScreenshot);
+  }
+
+  const changed = changedPosts + changedNarratives + handovers.length + raced + screenshots;
   const basis = byPost.size === 0 ? null : running ? 'trades' : 'market_readings';
   if (rows.length > 0 || changed > 0) {
     deps.log.info('one coin: launches matched and picks judged', { launches: launches.length, candidates: rows.length, existing, posts: postPicks.length, narratives: narrativePicks.length, changed, basis, mode: P.mode });

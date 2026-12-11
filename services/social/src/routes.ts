@@ -489,20 +489,22 @@ export async function handle(req: Request, deps: SocialDeps): Promise<Reply> {
     const like = likeEscaped(term);
     /* Exact handle first, then a handle that starts with it, then a name or X handle that holds it;
        within each, the most followed. A missing handle compares as null, and null sorts first under
-       desc, so each test is coalesced to false. The viewer is never in their own results. */
+       desc, so each test is coalesced to false. The viewer IS in their own results, marked `isMe`
+       (the owner, 2026-12-11: searching her own name found only her other account, @hawadoteth,
+       with its 1 follower and 1 following, and read it as her own profile showing the wrong
+       name and counts). */
     const rows = await deps.db.query<ProfileRow & { followers: number; iFollow: boolean }>(
       `select ${PROFILE_COLS},
               (select count(*)::int from people.follow f where f.followee_id = p.user_id) as followers,
               exists (select 1 from people.follow f where f.follower_id = $3 and f.followee_id = p.user_id) as "iFollow"
          from people.profile p
-        where p.user_id <> $3
-          and (p.handle like $2 || '%' escape '\\' or coalesce(p.display_name, p.name) ilike '%' || $2 || '%' escape '\\' or p.x_handle ilike $2 || '%' escape '\\')
+        where (p.handle like $2 || '%' escape '\\' or coalesce(p.display_name, p.name) ilike '%' || $2 || '%' escape '\\' or p.x_handle ilike $2 || '%' escape '\\')
         order by coalesce(p.handle = $1, false) desc, coalesce(p.handle like $2 || '%' escape '\\', false) desc, followers desc, p.user_id
         limit ${PEOPLE_SEARCH_LIMIT}`,
       [term, like, me?.userId ?? ''],
     );
     const { map } = await seasonStandings(deps, seasonNow(deps.now(), P).id);
-    return json(200, { people: rows.map((r) => ({ ...personOf(r), rank: rankFor(standingOf(map, r.userId), P), followers: r.followers, iFollow: r.iFollow })) });
+    return json(200, { people: rows.map((r) => ({ ...personOf(r), rank: rankFor(standingOf(map, r.userId), P), followers: r.followers, iFollow: r.iFollow, isMe: me !== null && r.userId === me.userId })) });
   }
 
   if (head === 'follow' && id !== undefined && seg.length === 2) {

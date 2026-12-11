@@ -79,10 +79,10 @@ export const searchService = {
         scope === 'narratives'
           ? [...NARRATIVES].sort((a, b) => b.postIds.length - a.postIds.length).slice(0, 4)
           : [],
-      people:
-        scope === 'people'
-          ? [...ACCOUNTS].sort((a, b) => (b.followers ?? -1) - (a.followers ?? -1)).slice(0, 4)
-          : [],
+      /* People in search are Insidor members (GlobalSearch `useMembers`), never X accounts: an X
+         account's row carried its X follower count beside a member of the same name (the owner,
+         2026-12-11: "it shows the incorrect following ... and followers"). */
+      people: [],
       exactCa: false,
     }
   },
@@ -118,7 +118,8 @@ export const searchService = {
       coins: scope === 'all' || scope === 'coins' ? allCoins.slice(0, limit(5)) : [],
       posts: scope === 'all' || scope === 'posts' ? allPosts.slice(0, limit(4)) : [],
       narratives: scope === 'all' || scope === 'narratives' ? allNarratives.slice(0, limit(3)) : [],
-      people: scope === 'all' || scope === 'people' ? people.slice(0, limit(3)) : [],
+      /* Members only, as above; the X accounts matched still find their posts. */
+      people: [],
       exactCa: false,
     }
   },

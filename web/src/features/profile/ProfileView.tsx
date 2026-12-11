@@ -100,7 +100,7 @@ export function ProfileView() {
   }
 
   /* Mine to see whatever the switch says: the wallet on my card, or the one my sign-in came with. */
-  const wallet = card?.wallet ?? sess.address
+  const wallet = card?.wallet ?? sess.readAs
   const portfolio: ProfileCard['portfolio'] | 'loading' = wallet !== null ? 'shown' : card !== null ? card.portfolio : mine.state === 'failed' ? 'unread' : 'loading'
 
   const copyProfileLink = () => {

@@ -10,6 +10,7 @@ import { Pills } from '@/components/ui/Pills'
 import { Comments } from '@/features/posts/Comments'
 import { TradePanel } from '@/features/trading/TradePanel'
 import { usePushTransition } from '@/hooks/useEdgeSwipeBack'
+import { useCoinTitle } from '@/hooks/useCoinTitle'
 import { useElementSize } from '@/hooks/useElementSize'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { compact, price, sol, usd } from '@/lib/format'
@@ -21,20 +22,19 @@ import {
   HoldersTable,
   PriceHeadline,
   SafetyList,
-  ThesesList,
   TokenIdentity,
   TokenSource,
   TokenStats,
   TradesTable,
 } from './TokenSections'
 
-type Tab = 'trades' | 'holders' | 'safety' | 'theses' | 'comments'
+type Tab = 'trades' | 'holders' | 'safety' | 'comments'
 
-function HeadStat({ label, value, className = '' }: { label: string; value: React.ReactNode; className?: string }) {
+function HeadStat({ label, value, className = '', lead }: { label: string; value: React.ReactNode; className?: string; lead?: boolean }) {
   return (
     <div className={`text-right ${className}`}>
       <div className="text-12 text-fg-5">{label}</div>
-      <div className="mt-1 text-14 whitespace-nowrap text-fg tabular-nums">{value}</div>
+      <div className={`mt-1 whitespace-nowrap text-fg tabular-nums ${lead ? 'text-18 leading-5 font-medium' : 'text-14 leading-5'}`}>{value}</div>
     </div>
   )
 }
@@ -43,12 +43,13 @@ export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
   const token = coinService.getById(tokenId)!
   const nav = useNav()
   const mcap = useLiveMcap(token)
+  useCoinTitle(token.ticker, mcap)
   const { isWatched, toggleWatch } = useStore()
   const [tab, setTab] = useState<Exclude<Tab, 'safety'>>('trades')
   const [chartRef, chartSize] = useElementSize<HTMLDivElement>()
   const watched = isWatched('coins', token.id)
 
-  /* The coin's own page reads (about, holders, theses); asked again while the page stays open. */
+  /* The coin's own page reads (about, holders); asked again while the page stays open. */
   useEffect(() => {
     void ensureCoin(token.id)
     const again = window.setInterval(() => void ensureCoin(token.id), 15_000)
@@ -79,7 +80,9 @@ export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
           <TokenIdentity token={token} size={40} hideWatch />
         </div>
         <div className="flex shrink-0 items-center gap-6">
-          <HeadStat label="Market cap" value={usd(mcap, 2)} className="min-w-[82px]" />
+          {/* Option A (the owner, 2026-12-11): Liquidity beside the cap, the cap the bigger of the two. Desktop only; the phone's headline is unchanged. */}
+          <HeadStat label="Market cap" value={usd(mcap, 2)} className="min-w-[82px]" lead />
+          <HeadStat label="Liquidity" value={usd(token.liquidity)} className="min-w-[64px]" />
           <HeadStat label="Price" value={price(token.price)} className="min-w-[96px]" />
           <HeadStat label="24h" value={<Change value={token.change24h} className="text-14" />} className="min-w-[54px]" />
           <IconButton label={watched ? 'Remove from Watchlist' : 'Save to Watchlist'} size={36} onClick={() => toggleWatch('coins', token.id)}>
@@ -98,7 +101,6 @@ export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
               items={[
                 { value: 'trades', label: 'Trades' },
                 { value: 'holders', label: 'Holders', count: token.holders ?? undefined },
-                { value: 'theses', label: 'Theses', count: token.theses.length },
                 { value: 'comments', label: 'Comments' },
               ]}
               value={tab}
@@ -108,7 +110,6 @@ export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
           <div key={tab} className="animate-view-in pt-3 pb-6">
             {tab === 'trades' && <TradesTable token={token} />}
             {tab === 'holders' && <HoldersTable token={token} />}
-            {tab === 'theses' && <ThesesList token={token} />}
             {tab === 'comments' && (
               /* What members say about this coin (features/posts/Comments.tsx); only its holders can like. */
               <div className="px-4 pt-1">
@@ -128,7 +129,7 @@ export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
           </section>
           <section className="border-t border-line p-4">
             <h3 className="mb-4 text-14 text-fg">Market</h3>
-            <TokenStats token={token} cols={2} />
+            <TokenStats token={token} cols={2} header />
           </section>
           <section className="border-t border-line pt-4">
             <h3 className="mb-3 px-4 text-14 text-fg">Safety</h3>
@@ -144,6 +145,7 @@ export function TokenDetailMobile({ tokenId }: { tokenId: string }) {
   const token = coinService.getById(tokenId)!
   const nav = useNav()
   const mcap = useLiveMcap(token)
+  useCoinTitle(token.ticker, mcap)
   const isTablet = useMediaQuery('(min-width: 768px)')
   const { ensureWallet, isWatched, toggleWatch } = useStore()
   const [tab, setTab] = useState<Tab>('trades')
@@ -222,7 +224,6 @@ export function TokenDetailMobile({ tokenId }: { tokenId: string }) {
                 { value: 'trades', label: 'Trades' },
                 { value: 'holders', label: 'Holders' },
                 { value: 'safety', label: 'Safety' },
-                { value: 'theses', label: 'Theses', count: token.theses.length || undefined },
                 { value: 'comments', label: 'Comments' },
               ]}
               value={tab}
@@ -233,7 +234,6 @@ export function TokenDetailMobile({ tokenId }: { tokenId: string }) {
             {tab === 'trades' && <TradesTable token={token} dense={!isTablet} />}
             {tab === 'holders' && <HoldersTable token={token} />}
             {tab === 'safety' && <SafetyList token={token} />}
-            {tab === 'theses' && <ThesesList token={token} />}
             {tab === 'comments' && (
               /* What members say about this coin (features/posts/Comments.tsx); only its holders can like. */
               <div className="px-4 pt-1">

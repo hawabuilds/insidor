@@ -60,16 +60,6 @@ export type SafetyChecks = {
   snipers: number | null
 }
 
-export type TradeThesis = {
-  id: string
-  trader: string
-  hue: number
-  entryMcap: number | null
-  text: string
-  postedMin: number
-  side: 'long' | 'exit'
-}
-
 export type Token = {
   id: string
   name: string
@@ -93,7 +83,6 @@ export type Token = {
   postId?: string
   narrativeId?: string
   safety?: SafetyChecks
-  theses: TradeThesis[]
 }
 
 export type Coin = Token
@@ -229,6 +218,9 @@ export type WalletState = {
   connected: boolean
   /** A returning member whose wallet is still coming back: show it loading, never "Connect wallet". */
   restoring: boolean
+  /** The address is known, for reading (the session's own, or the remembered one while it comes back,
+      session/session.ts `readAs`). Only `connected` allows a trade or a send. */
+  readable: boolean
   name: string
   address: string
 }

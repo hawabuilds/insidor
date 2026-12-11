@@ -823,6 +823,63 @@ test('gateWrite: a held unread coin keeps its pick, a held bundle does not, raci
   assert.equal(gateWrite(pick('THIN'), undefined, state, NOW + 2 * MIN, B, new Set()).evidence['reason'], 'few_holders', 'past its wait and not yet read again: still not picked');
 });
 
+test('gateWrite: an app screenshot tie is the owner\'s coin for that picture, never held by the holder screen', () => {
+  const state = newOneCoinState();
+  const B = DEFAULT_POLICY.oneCoin.bundle;
+  const back = new Set<string>();
+  const tie: PickWrite = { subjectId: 'x:2', address: 'UNREAD', outcome: 'picked', decidedAtMs: NOW, evidence: { mode: 'live', reason: 'app_screenshot', app_screenshot: 'TwoStrangers' }, basis: null };
+  const w = gateWrite(tie, undefined, state, NOW, B, back);
+  assert.deepEqual([w.address, w.outcome], ['UNREAD', 'picked']);
+  assert.equal(back.size, 0, 'no early push is held for it either: it was never held');
+  const plain = gateWrite({ ...tie, evidence: { mode: 'live' } }, undefined, state, NOW, B, new Set());
+  assert.equal(plain.outcome, 'waiting', 'the same coin from any other rule still waits for its read');
+});
+
+test('★ an app\'s one narrative carries the app\'s coin whatever a rule would pick, and its other posts follow it; a screenshot and the owner\'s call keep theirs', async () => {
+  const APP = DEFAULT_POLICY.runnerLink.appScreenshot.apps[0]!;
+  const N = APP.narrative!.id;
+  const w = world({
+    picks: new Map<string, StoredPick>([
+      ['x:shot', { subjectId: 'x:shot', address: APP.address, outcome: 'picked', decidedAtMs: 1, evidence: { app_screenshot: APP.name } }],
+      ['x:called', { subjectId: 'x:called', address: 'HIS', outcome: 'picked', decidedAtMs: 1, evidence: {} }],
+      /* 11 Dec: the narrative stood waiting on a copy of the coin under the bars. */
+      [N, { subjectId: N, address: null, outcome: 'waiting', decidedAtMs: 1, evidence: { reason: 'under_bars' } }],
+    ]),
+  });
+  const written: { kind: string; pick: PickWrite }[] = [];
+  const asked: string[][] = [];
+  const d = deps(w);
+  const withApp: OneCoinDeps = {
+    ...d,
+    ownerCalled: async (ids) => new Set(ids.filter((id) => id === 'x:called')),
+    repo: {
+      ...d.repo,
+      narrativePosts: async (ids) => (asked.push([...ids]), new Map(ids.includes(N) ? [[N, ['x:called', 'x:plain', 'x:shot']] as const] : [])),
+      writePicks: async (kind, picks, previous, mode, at) => (written.push(...picks.map((pick) => ({ kind, pick }))), d.repo.writePicks(kind, picks, previous, mode, at)),
+    },
+  };
+  const state = newOneCoinState();
+  await oneCoinPass(withApp, state);
+  assert.deepEqual(asked[0], [N], 'read by its id: none of its posts has an open candidate');
+  const narrative = written.filter((x) => x.kind === 'narrative').map((x) => x.pick);
+  assert.deepEqual(narrative.map((p) => [p.subjectId, p.address, p.outcome, p.evidence['app_screenshot'], p.evidence['narrativeWide']]), [[N, APP.address, 'picked', APP.name, true]]);
+  const posts = written.filter((x) => x.kind === 'post').map((x) => x.pick);
+  assert.deepEqual(posts.map((p) => [p.subjectId, p.address, p.evidence['narrativeCoin'], p.evidence['app_narrative']]), [['x:plain', APP.address, N, APP.name]], 'the screenshot holds it already and his call stands');
+  /* The follower's write passes the holder screen as the screenshot's does: the coin is days old and rarely read clean. */
+  assert.equal(gateWrite(posts[0]!, undefined, newOneCoinState(), NOW, DEFAULT_POLICY.oneCoin.bundle, new Set()).outcome, 'picked');
+  /* The next pass finds everything as it would write it: no post is stamped again (v313). */
+  written.length = 0;
+  await oneCoinPass({ ...withApp, now: () => (NOW + 10 * MIN) as Millis }, state);
+  assert.deepEqual(written.filter((x) => x.kind === 'post'), []);
+  assert.equal(w.picks.get(N)?.decidedAtMs, NOW, 'and the narrative\'s coin keeps its first time');
+  /* No narrative named: nothing is read by id and no narrative is written. */
+  const off: OneCoinDeps = { ...withApp, policy: { ...DEFAULT_POLICY, runnerLink: { ...DEFAULT_POLICY.runnerLink, appScreenshot: { ...DEFAULT_POLICY.runnerLink.appScreenshot, apps: [{ ...APP, narrative: null }] } } } };
+  asked.length = 0;
+  written.length = 0;
+  await oneCoinPass(off, newOneCoinState());
+  assert.deepEqual([asked, written.filter((x) => x.kind === 'narrative')], [[], []]);
+});
+
 test('★ a held coin\'s rug grace is stored with the pick and read back as the holder, so a restart does not restart it', () => {
   const since = NOW - 7 * MIN;
   const write = pickWrite('x:1', { kind: 'picked', address: 'A', sinceMs: NOW - 20 * MIN, confirmed: true, handedOverFrom: null, underShareSinceMs: since, basis: 'market_readings', standings: [] }, undefined, NOW, 'live');

@@ -1,22 +1,22 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, ChartCandlestick, ChartSpline, Check, ChevronRight, Copy, Star } from 'lucide-react'
+import { AlertTriangle, ChartCandlestick, ChartSpline, Check, ChevronRight, Copy, Globe, Star } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLiveMcap, useLiveViews, useStore } from '@/app/providers/StoreProvider'
 import { useNav } from '@/app/router'
 import { Avatar, Change, CoinImage } from '@/components/shared/Avatar'
 import { CatchTag, CoinStatus } from '@/components/shared/CoinBadges'
-import { CandleChart } from '@/components/shared/CandleChart'
+import { CoinChart } from '@/components/shared/CoinChart'
 import { PostViewsBadge } from '@/components/shared/PostViews'
 import { IconButton } from '@/components/ui/Button'
 import { AssetIcon } from '@/components/ui/Icon'
 import { Pills } from '@/components/ui/Pills'
 import { LiveNum, Stat } from '@/components/ui/Primitives'
 import { Squircle } from '@/components/ui/Squircle'
-import { CHART_VIEWS, ensureCoin, getCoinDetail, viewLabel, type ChartView } from '@/data/live'
+import { CHART_VIEWS, ensureCoin, getCoinDetail, mintedAtOf, viewLabel, type ChartView } from '@/data/live'
 import { followCoin } from '@/data/live/live-trades'
-import { PostHeader } from '@/features/posts/PostCard'
+import { PostHeader, PostMedia } from '@/features/posts/PostCard'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { ago, compact, multiple, price, shortAddress, sol, usd } from '@/lib/format'
+import { ago, compact, price, shortAddress, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
@@ -49,6 +49,7 @@ export function TokenIdentity({ token, size = 40, hideWatch }: { token: Token; s
             {copied ? <Check className="size-3 text-up" strokeWidth={2} /> : <Copy className="size-3" strokeWidth={1.5} />}
           </button>
           <span>{ago(token.ageMin)}</span>
+          <CoinLinks token={token} />
         </div>
       </div>
       {!hideWatch && (
@@ -57,6 +58,40 @@ export function TokenIdentity({ token, size = 40, hideWatch }: { token: Token; s
         </IconButton>
       )}
     </div>
+  )
+}
+
+/*
+ * ★ THE COIN'S OWN LINKS, AFTER ITS AGE (the owner, 2026-12-11, coin page option A): its X, Telegram,
+ * website and TikTok as small grey marks, the ones the read already sends (services/read coin-about.ts,
+ * one per kind). A coin with none shows nothing: no greyed-out mark for a link that does not exist.
+ * Each opens in a new tab; the label names where it goes, for a screen reader and on hover.
+ */
+const LINK_MARK: Record<string, string> = { x: '/assets/94563.svg', telegram: '/assets/landing/icon-telegram-plane.svg', tiktok: '/assets/fcb03.svg' }
+function CoinLinks({ token }: { token: Token }) {
+  useStore()
+  const links = getCoinDetail(token.id)?.links ?? []
+  if (links.length === 0) return null
+  return (
+    <span className="flex items-center gap-2.5">
+      {links.map((l) => (
+        <a
+          key={l.kind}
+          href={l.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={l.label}
+          aria-label={l.label}
+          className="inline-flex size-4 items-center justify-center opacity-60 transition-opacity hover:opacity-100"
+        >
+          {LINK_MARK[l.kind] ? (
+            <img src={LINK_MARK[l.kind]} alt="" className={`brightness-0 invert ${l.kind === 'x' ? 'size-3' : 'size-3.5'}`} draggable={false} />
+          ) : (
+            <Globe className="size-3.5 text-fg" strokeWidth={1.75} />
+          )}
+        </a>
+      ))}
+    </span>
   )
 }
 
@@ -76,7 +111,7 @@ export function PriceHeadline({ token }: { token: Token }) {
 }
 
 export function ChartPanel({ token, height }: { token: Token; height: number }) {
-  const liveMcap = useLiveMcap(token)
+  const source = token.postId ? postService.getById(token.postId) : undefined
   const isTabletOrUp = useMediaQuery('(min-width: 768px)')
   /* All first, the coin's whole life (series.ts CHART_VIEWS); `step` sizes All up while its read comes back full. */
   const [view, setViewState] = useState<ChartView>('all')
@@ -129,31 +164,33 @@ export function ChartPanel({ token, height }: { token: Token; height: number }) 
         </div>
       </div>
       <div className="min-h-0 flex-1">
-        <CandleChart
+        <CoinChart
           token={token}
           view={view}
           step={step}
           onFullRead={() => setStep((n) => (n < 5 ? n + 1 : n))}
-          liveMcap={liveMcap}
           mode={effectiveMode}
-          metricLabel={metric === 'mcap' ? 'MCap' : 'Price'}
+          scale="normal"
           height={height}
           format={fmt}
+          createdAt={mintedAtOf(token.id) ?? (token.ageMin === null ? null : Date.now() - token.ageMin * 60_000)}
+          postedAt={source ? Date.now() - source.postedMin * 60_000 : null}
         />
       </div>
     </div>
   )
 }
 
-export function TokenStats({ token, cols = 3 }: { token: Token; cols?: 2 | 3 }) {
+/** The coin's figures. `header` drops Liquidity and Age: on desktop Liquidity sits beside the cap in the header and the age beside the name, so neither shows twice. */
+export function TokenStats({ token, cols = 3, header }: { token: Token; cols?: 2 | 3; header?: boolean }) {
   return (
     <div className={`grid ${cols === 3 ? 'grid-cols-3' : 'grid-cols-2'} gap-x-4 gap-y-5`}>
-      <Stat label="Liquidity" value={usd(token.liquidity)} />
+      {!header && <Stat label="Liquidity" value={usd(token.liquidity)} />}
       <Stat label="Volume 24h" value={usd(token.vol24h)} />
       <Stat label="Holders" value={compact(token.holders)} />
       <Stat label="Volume 1h" value={usd(token.vol1h)} />
       <Stat label="Trades 1h" value={compact(token.trades1h)} />
-      <Stat label="Age" value={ago(token.ageMin)} />
+      {!header && <Stat label="Age" value={ago(token.ageMin)} />}
     </div>
   )
 }
@@ -268,41 +305,6 @@ export function SafetyList({ token }: { token: Token }) {
   )
 }
 
-export function ThesesList({ token }: { token: Token }) {
-  const mcap = useLiveMcap(token)
-  if (!token.theses.length) return <p className="px-4 py-10 text-center text-12 text-fg-5">No trade theses for ${token.ticker} yet.</p>
-  return (
-    <div>
-      <div className="px-4 pb-3 text-12 text-fg-5">Trade theses from Insidor members</div>
-      <ul>
-        {token.theses.map((t) => (
-          <li key={t.id} className="border-t border-line px-4 py-4">
-            <div className="flex items-center gap-2 text-12">
-              <span
-                className="cap-trim flex size-5 shrink-0 items-center justify-center rounded-full text-10 font-normal lg:font-medium"
-                style={{ background: `hsl(${t.hue} 18% 18%)`, color: `hsl(${t.hue} 40% 78%)` }}
-              >
-                {t.trader[0].toUpperCase()}
-              </span>
-              <span className="text-fg">@{t.trader}</span>
-              <span className="text-fg-5">{ago(t.postedMin)}</span>
-              <span className="ml-auto flex items-center gap-2 text-fg-5">
-                <span>
-                  {t.side === 'exit' ? 'Took profit' : 'Entry'} {usd(t.entryMcap)}
-                </span>
-                {t.side === 'long' && mcap !== null && t.entryMcap !== null && t.entryMcap > 0 && (
-                  <span className={mcap >= t.entryMcap ? 'text-up' : 'text-down'}>{multiple(mcap / t.entryMcap)}</span>
-                )}
-              </span>
-            </div>
-            <p className="mt-2.5 text-12 text-fg-2">{t.text}</p>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
-
 function OriginPostCard({ post }: { post: Post }) {
   const nav = useNav()
   const views = useLiveViews(post)
@@ -313,6 +315,13 @@ function OriginPostCard({ post }: { post: Post }) {
         <div className="min-w-0 flex-1">
           <PostHeader post={post} />
           <p className="clamp-2 mt-2 text-12 text-fg-2">{post.text}</p>
+          {/* The post's picture or video, small (the owner, 2026-12-11: "similar size or little bigger"
+              than the card was): the feed's own box held to PostMedia's `small` limits. */}
+          {post.media && (
+            <div className="mt-2.5">
+              <PostMedia post={post} small />
+            </div>
+          )}
           <div className="mt-3 flex items-center justify-between gap-2">
             <PostViewsBadge views={views} />
             {post.catch && <CatchTag type={post.catch} leadMin={post.leadMin} long />}

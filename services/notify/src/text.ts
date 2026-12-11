@@ -350,6 +350,23 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       /* ★ An older coin that moved when its poster posted again (comeback-push.ts): "@saylor posted again, and
          $LAURA is moving" / '"Déjà FUD". $16K cap, $6K when they posted.' Facts only: who posted, the coin, its cap
          now and at the post — never why we tied them. */
+      /* ★ A subject's own account posted about it (subject-news.ts): "@ichikawa_zoo posted about Punch: $Punch" /
+         '"【お知らせ】 市川市動植物園で飼育されていたニホンザル…". $5.5M cap.' Facts only: who posted, the subject, its coin. */
+      /* ★ A correction of a coin push that named the wrong coin (the owner, 11 Dec: the 08:40 $Punch push was a copy,
+         FXcYQK…): "Correction: the right $Punch is NV2RY…pump" / "Our earlier alert named a copy (FXcY…pump). $5.5M cap."
+         The address in full: a copy carries the same ticker, so the ticker alone corrects nothing. */
+      if (f['correction'] === true) {
+        const v = n(f['mcUsd']);
+        const wrong = s(f['wrongAddress'], '');
+        const short = wrong.length > 8 ? `${wrong.slice(0, 4)}…${wrong.slice(-4)}` : wrong;
+        return { title: `Correction: the right ${ticker(f)} is ${s(f['address'], '')}`, body: `Our earlier alert named ${short === '' ? 'the wrong coin' : `a copy (${short})`}.${v === null || v <= 0 ? '' : ` $${compact(v)} cap.`}` };
+      }
+      if (f['subjectNews'] === true) {
+        const v = n(f['mcUsd']);
+        const said = words !== null ? `"${words}".` : 'A new post.';
+        const subject = s(f['subject'], '');
+        return { title: `${who === '' ? 'Its account' : who} posted about ${subject === '' ? ticker(f) : `${subject}: ${ticker(f)}`}`, body: v === null || v <= 0 ? said : `${said} $${compact(v)} cap.` };
+      }
       if (f['comeback'] === true) {
         const v = n(f['mcUsd']);
         const before = n(f['baselineUsd']);

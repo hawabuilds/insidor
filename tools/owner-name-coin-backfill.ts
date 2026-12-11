@@ -14,10 +14,13 @@
  * the runner's own `pickWrite` and `withOwnerCoin`, so the rows are the ones the runner would write. A move
  * to an old coin is never pushed (notify launch.ts: only a post's first pick, only a coin just launched).
  *
+ * `--judged` (11 Dec, $Punch) also takes every post JUDGED in the window that has no pick at all: 36 of the 39
+ * posts named "punch" in the 30 days before had none, so the pick table alone never met them.
+ *
  * Dry by default: prints what it would change. `--write` writes. Safe to run twice: an unchanged pick is
  * only stamped.
  *
- *   node --env-file=.env.local --experimental-strip-types tools/owner-name-coin-backfill.ts [--days 2] [--write]
+ *   node --env-file=.env.local --experimental-strip-types tools/owner-name-coin-backfill.ts [--days 2] [--judged] [--coin <address>] [--write]
  */
 
 import process from 'node:process';
@@ -35,6 +38,9 @@ const arg = (name: string, fallback: string): string => {
 };
 const days = Number(arg('--days', '2'));
 const write = process.argv.includes('--write');
+const judged = process.argv.includes('--judged');
+/* Only this coin's names (`--coin <address>`): a backfill for a new name leaves every other name's posts as they are. */
+const only = arg('--coin', '');
 
 const pool = createPool(DB_ROLE.internal, { env: { DATABASE_URL_INTERNAL: process.env['DATABASE_URL_INTERNAL'] || process.env['DATABASE_URL'] }, applicationName: 'insidor-owner-name-coin-backfill' });
 const db = asDb(pool);
@@ -49,13 +55,18 @@ try {
        from internal.post_coin_pick p
        join lateral (select proposed_name, alternate_names from internal.post_judgement
                       where item_id = p.item_id and prompt_id not like 'post-kind%' order by judged_at desc limit 1) j on true
-      where p.updated_at >= $1`,
-    [since],
+      where p.updated_at >= $1
+     union
+     select j.item_id, j.proposed_name, j.alternate_names
+       from (select distinct on (item_id) item_id, proposed_name, alternate_names from internal.post_judgement
+              where $2::boolean and judged_at >= $1 and prompt_id not like 'post-kind%' order by item_id, judged_at desc) j
+      where not exists (select 1 from internal.post_coin_pick p where p.item_id = j.item_id)`,
+    [since, judged],
   );
   const owned = new Map<string, string>();
   for (const r of rows) {
     const own = ownerCoinFor([...(r.proposed_name === null ? [] : [r.proposed_name]), ...(r.alternate_names ?? [])]);
-    if (own !== null) owned.set(r.item_id, own);
+    if (own !== null && (only === '' || own === only)) owned.set(r.item_id, own);
   }
   const narrativeIds = (await db.query<{ narrative_id: string }>(`select narrative_id from internal.narrative_coin_pick where narrative_id = any($1::text[])`, [[...owned.keys()].map((id) => `n-${id}`)])).map((r) => r.narrative_id);
 

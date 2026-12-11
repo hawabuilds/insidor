@@ -23,7 +23,7 @@
  * What breaks if changed carelessly: a wallet that could not be read must say so. Drawing it as
  * "No catches yet" says this member caught nothing.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ensureCoin, ensurePost, POSTS, postById } from '@/data/live'
 import { read as readService } from '@/data/live/read'
 import { PostHeader, PostMedia } from '@/features/posts/PostCard'
@@ -35,8 +35,9 @@ import { multipleDown, solResult } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
 import { fetchCatches, fetchPortfolio, fetchSold, type Holding, type ProfileCard } from '@/session/people'
+import { useTradeTicks } from '@/session/trade-moves'
 import { RankBadge, RANKS_SHOWN, ReadFailed, useLoad } from './PeopleParts'
-import { gainWords, RANK_NAME, rankLine } from './profileMetrics'
+import { RANK_NAME, rankLine } from './profileMetrics'
 
 /** Wrapped SOL is the wallet's SOL, not a coin it holds. */
 const WRAPPED_SOL = 'So11111111111111111111111111111111111111112'
@@ -63,18 +64,28 @@ export function RankCard({ card }: { card: Pick<ProfileCard, 'rank' | 'rep' | 'n
 }
 
 /**
- * The post a coin came from, for each address: the post the coin's own page marks as the coin's
- * own linked post, else the first post it lists (GET /coin/:id/about `posts`), read in full so
- * the feed can draw it.
+ * The post a coin came from, for each address. First the post our push showed for it (GET /coin/:id/about
+ * `storyPostId`): since 12-10 the push walks back to where the story started and skips the coin's own promotion, so
+ * a catch shows the same post members were told about (the owner, 2026-12-11: $BOB showed the promotional post).
+ * `story` marks those, so they win over any post this session happens to hold for the coin. Else the post the coin's
+ * own page marks as its linked post, else the first post it lists, read in full so the feed can draw it.
  * A coin whose page names no post, or whose read failed, is simply absent: its row is then the
  * coin alone, which is the designer's own fallback.
  */
-async function sourcePosts(addresses: string[]): Promise<Map<string, string>> {
-  const found = new Map<string, string>()
+async function sourcePosts(addresses: string[]): Promise<Map<string, { id: string; story: boolean }>> {
+  const found = new Map<string, { id: string; story: boolean }>()
   await Promise.all(
     addresses.map(async (address) => {
       try {
         const about = await readService(`/coin/solana:${encodeURIComponent(address)}/about`)
+        const pushed = typeof about?.storyPostId === 'string' && about.storyPostId !== '' ? (about.storyPostId as string) : null
+        if (pushed !== null) {
+          await ensurePost(pushed)
+          if (postById.has(pushed)) {
+            found.set(address, { id: pushed, story: true })
+            return
+          }
+        }
         const posts: { postId?: unknown; own?: unknown }[] = Array.isArray(about?.posts) ? about.posts : []
         /* `own` marks the post the coin itself links to, which is the post it came from; else the first post naming it. */
         const listed = posts.filter((x) => typeof x?.postId === 'string')
@@ -82,7 +93,7 @@ async function sourcePosts(addresses: string[]): Promise<Map<string, string>> {
         if (pick === undefined) return
         const id = pick.postId as string
         await ensurePost(id)
-        if (postById.has(id)) found.set(address, id)
+        if (postById.has(id)) found.set(address, { id, story: false })
       } catch {
         /* Not read: no post for this row. */
       }
@@ -153,8 +164,32 @@ export function ProfilePortfolio({
   const address = portfolio === 'shown' ? wallet : null
   const [catches, reloadCatches] = useLoad(address === null ? null : `catches:${address}`, () => fetchCatches(address ?? ''))
   const [holdings, reloadHoldings] = useLoad(address === null ? null : `wallet:${address}`, () => fetchPortfolio(address ?? ''))
-  const [soldRead] = useLoad(address === null ? null : `sold:${address}`, () => fetchSold(address ?? ''))
+  const [soldRead, reloadSold] = useLoad(address === null ? null : `sold:${address}`, () => fetchSold(address ?? ''))
   const [all, setAll] = useState(false)
+  /*
+   * ★ A TRADE SHOWS HERE IN SECONDS (the owner, 2026-12-11: "my profile takes a long while to update"). The lists were
+   * read once when the screen opened; now they are read again a few times right after this browser trades
+   * (session/trade-moves.ts, past the read service's kept answer) and whenever the tab comes back into view.
+   */
+  const ticks = useTradeTicks()
+  const reloads = useRef({ reloadHoldings, reloadCatches, reloadSold })
+  reloads.current = { reloadHoldings, reloadCatches, reloadSold }
+  useEffect(() => {
+    if (ticks === 0 || address === null) return
+    reloads.current.reloadHoldings()
+    reloads.current.reloadSold()
+  }, [ticks, address])
+  useEffect(() => {
+    if (address === null) return
+    const again = () => {
+      if (document.visibilityState !== 'visible') return
+      reloads.current.reloadHoldings()
+      reloads.current.reloadSold()
+      reloads.current.reloadCatches()
+    }
+    document.addEventListener('visibilitychange', again)
+    return () => document.removeEventListener('visibilitychange', again)
+  }, [address])
 
   const early = catches.state === 'ready' && catches.value.kind === 'read' ? catches.value.early : null
 
@@ -174,16 +209,18 @@ export function ProfilePortfolio({
   const score = (h: Holding) => (h.gain.kind === 'known' ? h.gain.pct : -Infinity)
   const held = [...heldNow, ...soldNow].sort((a, b) => score(b) - score(a)).slice(0, ASKED_AT_MOST)
   /* The post each catch came from, for the coins this session has no matched post for (`sourcePosts`). */
-  const wanted = held.filter((h) => !POSTS.some((p) => p.tokenId === h.address)).map((h) => h.address)
+  /* Every catch asks for the post our push showed (`sourcePosts`); one this session already holds a post for is drawn at once with it meanwhile. */
+  const wanted = held.map((h) => h.address)
   const [sources] = useLoad(wanted.length === 0 ? null : `sources:${wanted.join(',')}`, () => sourcePosts(wanted))
-  const finding = wanted.length > 0 && sources.state === 'loading'
+  const finding = sources.state === 'loading' && held.some((h) => !POSTS.some((p) => p.tokenId === h.address))
   /*
    * A CATCH IS A POST (the owner, 2026-12-08: "no coins in profile, only in wallet"). A held coin
    * with no post to show is not listed here at all; the wallet is where coins are listed.
    */
   const coins = held.flatMap((h) => {
     const named = sources.state === 'ready' ? sources.value.get(h.address) : undefined
-    const post = POSTS.find((p) => p.tokenId === h.address) ?? (named !== undefined ? postById.get(named) : undefined)
+    const storyPost = named?.story === true ? postById.get(named.id) : undefined
+    const post = storyPost ?? POSTS.find((p) => p.tokenId === h.address) ?? (named !== undefined ? postById.get(named.id) : undefined)
     return post === undefined ? [] : [{ h, post }]
   })
   const rows = all ? coins : coins.slice(0, SHOWN_FIRST)
@@ -221,7 +258,10 @@ export function ProfilePortfolio({
         <div>
           {rows.map(({ h, post }) => {
             const author = postService.getAccountById(post.accountId)
-            const gain = h.gain.kind === 'known' ? h.gain : null
+            /* ★ EVERY ROUND ON THE COIN (the owner, 2026-12-11: "I already made profit on $TWO, I just re-entered"): sold
+               before and bought back shows the whole result — what the sells made plus what is held now — not the new round alone. */
+            const total = h.total ?? null
+            const gain = total ?? (h.gain.kind === 'known' ? h.gain : null)
             const up = gain === null || gain.sol >= 0
             return (
               <article
@@ -249,16 +289,15 @@ export function ProfilePortfolio({
                         {soldSet.has(h.address) && <span className="shrink-0 rounded-pill bg-raised px-1.5 text-12 leading-4 text-fg-3">Sold</span>}
                       </span>
                       {gain !== null ? (
-                        <span className="flex shrink-0 items-baseline gap-2.5 text-right whitespace-nowrap" title={gain.partial ? 'On the part bought in Insidor' : undefined}>
+                        <span className="flex shrink-0 items-baseline gap-2.5 text-right whitespace-nowrap" title={gain.partial ? 'On the part bought in Insidor' : total !== null ? 'Every trade on this coin: what you sold plus what you hold' : undefined}>
+                          {total !== null && <span className="text-12 leading-4 text-fg-3">Total</span>}
                           <span className={`text-12 leading-4 ${up ? 'text-up' : 'text-down'}`}>
                             {up ? '+' : '-'}
                             {solResult(gain.sol)} SOL
                           </span>
                           <span className={`text-14 font-normal leading-4 lg:font-medium ${up ? 'text-up' : 'text-down'}`}>{multipleDown(1 + gain.pct / 100)}</span>
                         </span>
-                      ) : (
-                        <span className="shrink-0 text-12 leading-4 text-fg-4 whitespace-nowrap">— {gainWords(h.gain).reason}</span>
-                      )}
+                      ) : null}
                     </button>
                   </div>
                 </div>

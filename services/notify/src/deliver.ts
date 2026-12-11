@@ -30,6 +30,15 @@ export interface Db {
   query<R = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<R[]>;
 }
 
+/** The early pick's push screen's word on one coin (early-screen.ts): send it saying this cap, or drop it, and why. */
+export type EarlyVerdict = { readonly kind: 'send'; readonly capUsd: number | null } | { readonly kind: 'drop'; readonly why: string };
+export type EarlyScreen = (address: string, cardCapUsd: number | null) => Promise<EarlyVerdict>;
+
+/** Whether a queued alert is the early pick's push to everyone (services/runner work/early-pick.ts `tellEarly`). */
+export function isEarlyPush(kind: string, facts: Readonly<Record<string, unknown>>): boolean {
+  return kind === 'coin_launched' && facts['what'] === 'early-pick' && facts['early'] === true;
+}
+
 export interface DeliverDeps {
   readonly db: Db;
   readonly push: PushSender;
@@ -37,6 +46,8 @@ export interface DeliverDeps {
   readonly pushOn: boolean;
   readonly policy: NotifyPolicy;
   readonly now: () => number;
+  /** The early pick's push screen (early-screen.ts); absent: early picks are delivered unscreened, as before (tests). */
+  readonly earlyScreen?: EarlyScreen;
   /** The push service's last answer per device (main.ts); empty in tests. */
   readonly answers?: Answers;
 }
@@ -97,7 +108,17 @@ export async function deliverQueued(deps: DeliverDeps, limit = 200): Promise<rea
   );
   const out: { queueId: number; outcome: string }[] = [];
   for (const q of rows.sort((a, b) => a.queueId - b.queueId)) {
-    const facts: Facts = typeof q.facts === 'string' ? JSON.parse(q.facts) : q.facts;
+    let facts: Facts = typeof q.facts === 'string' ? JSON.parse(q.facts) : q.facts;
+    /* The early pick's push is screened here, before anything is claimed (early-screen.ts): a drop is unclaimed and unlisted. */
+    if (deps.earlyScreen !== undefined && isEarlyPush(q.kind, facts)) {
+      const card = typeof facts['mcUsd'] === 'number' ? facts['mcUsd'] : null;
+      const verdict = await deps.earlyScreen(q.subject, card);
+      if (verdict.kind === 'drop') {
+        out.push({ queueId: q.queueId, outcome: `screened:${verdict.why}` });
+        continue;
+      }
+      facts = { ...facts, mcUsd: verdict.capUsd };
+    }
     const prefs = await prefsOf(deps.db, q.userId, deps.policy);
     if (prefs.muted || !wants(prefs, q.kind)) {
       out.push({ queueId: q.queueId, outcome: prefs.muted ? 'muted' : 'off' });
@@ -149,6 +170,9 @@ const SAME_COIN_KINDS: readonly AlertKind[] = ['coin_launched', 'watched_first_c
 async function alreadyPushedCoin(db: Db, userId: string, kind: AlertKind, facts: Facts): Promise<boolean> {
   const address = facts['address'];
   if (!SAME_COIN_KINDS.includes(kind) || typeof address !== 'string' || address === '') return false;
+  /* A subject's own news (subject-news.ts) keeps its own gap, the owner's six hours: Punch fell ill and died two
+     days apart, and the news of a day after a launch push of the same coin is still news. */
+  if (facts['subjectNews'] === true || facts['correction'] === true) return false;
   const rows = await db.query(`select 1 from people.alert where user_id = $1 and kind = any($2::text[]) and delivery = 'push' and facts ->> 'address' = $3 and at > now() - interval '1 day' limit 1`, [userId, SAME_COIN_KINDS, address]);
   return rows.length > 0;
 }

@@ -1,7 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { App } from '@/app/App'
-import { hydrate } from '@/data/live'
+import { hydrate, hydrateKept } from '@/data/live'
 import { keepCode } from '@/session/session'
 import { cleanCode } from '@/session/social'
 import { SIGN_IN_CONFIGURED } from '@/session/wallet'
@@ -134,5 +134,16 @@ const mount = () =>
       <LaterWallet />
     </React.StrictMode>,
   )
-/* At most 3 s before the first screen: a slow read service fills the lists in as they arrive rather than holding a blank page (the owner, 2026-12-09: slow loads). */
-Promise.race([hydrate(window.location.pathname), new Promise((r) => setTimeout(r, 3000))]).then(mount, mount)
+/* At most 3 s before the first screen: a slow read service fills the lists in as they arrive rather than holding a blank page (the owner, 2026-12-09: slow loads).
+   ★ A browser that opened the app before opens at once on what it last showed (store.ts `hydrateKept`),
+   and the real reads fill it in behind: "loading information instantly as if it was already there"
+   (the owner, 2026-12-11). Only a first open, or one with nothing kept, waits on the network. */
+void hydrateKept(window.location.pathname).then(
+  (drawn) => {
+    if (drawn) {
+      mount()
+      void hydrate(window.location.pathname).catch(() => {})
+    } else Promise.race([hydrate(window.location.pathname), new Promise((r) => setTimeout(r, 3000))]).then(mount, mount)
+  },
+  () => Promise.race([hydrate(window.location.pathname), new Promise((r) => setTimeout(r, 3000))]).then(mount, mount),
+)

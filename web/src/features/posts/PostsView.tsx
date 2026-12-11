@@ -28,7 +28,7 @@ function StreamList({
 }) {
   const { tick } = useStore()
   const nav = useNav()
-  const loading = useInitialLoad()
+  const settling = useInitialLoad()
   const [revealed, setRevealed] = useState(() => tick)
   const [scrolled, setScrolled] = useState(false)
   const pending = postService.getPendingArrivals(stream, source, tick, revealed)
@@ -48,6 +48,9 @@ function StreamList({
     [stream, source, revealed, moreRev, hidden],
   )
 
+  /* The placeholder cards only while there is nothing to show: a list already in hand (this visit's, or
+     the last open's kept in this browser) is drawn at once, never hidden behind a fake load. */
+  const loading = settling && list.length === 0
   const { visibleCount, hasMore, sentinelRef } = useInfiniteSlice(list.length, `${stream}:${source}`, 18, 18)
   const visible = list.slice(0, visibleCount)
   /* The owner's saved coin calls on the cards in view, so each card says what was already said. */

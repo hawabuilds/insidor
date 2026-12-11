@@ -1207,6 +1207,20 @@ export class PgNarrativeRepo {
   }
 
   /**
+   * A title a rule holds on a narrative (policy.v316: an app's one narrative is named for the app, whatever the
+   * titler or the review would call its newest posts), marked with the rule's own `model`. Written only when the
+   * stored title or its mark differs, so a pass that finds it right writes nothing; never over the owner's.
+   */
+  async holdTitle(id: string, title: string, model: string): Promise<void> {
+    await orEmpty(() => this.#db.query(
+      `update internal.narrative set title = $2, title_model = $3, titled_at = now()
+        where narrative_id = $1 and state = 'open' and title_model is distinct from $4
+          and (title is distinct from $2 or title_model is distinct from $3)`,
+      [id, title, model, OWNER_TITLE_MODEL],
+    ), []);
+  }
+
+  /**
    * ★ EVERY OPEN NARRATIVE'S POSTS (policy.v252 `narrative.archive`): narrative and post ids only, for
    * the runner's archive (work/narrative-archive.ts), read every `archive.refreshMs` — ids, not posts,
    * so the read stays small as narratives accumulate. Empty before 0093.

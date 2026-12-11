@@ -3011,8 +3011,13 @@ export interface OneCoinPolicy {
    * posts keep their own coins; and a post whose own coin is worth at least the narrative's keeps it. Replayed 3-9 Dec
    * (484 narratives): Baby Hippo Suzy's $583K $Suzy on its posts in place of the $130K SUZY, 16 posts moved to a bigger
    * coin, none to a smaller one. Off: the narrative is judged as before and no post pick is touched.
+   *
+   * `maxPosts`: a narrative over it is a topic, not one subject, and gets no one coin. Live on 10 Dec without it, the
+   * 1,283-post "GTA6 Banned in Iraq" put $GTA on 526 cards (277 off $GTA6, 232 that had none); the replay never held a
+   * narrative that big (its largest 93, every win at 34 or under), and every open one over 100 is a catch-all (GTA6,
+   * "Jensen Red Flags" 469). A post that followed a narrative which no longer qualifies goes back to its own coin.
    */
-  readonly narrativeCoin: { readonly on: boolean; readonly minShare: number; readonly minPosts: number; readonly switchRatio: number };
+  readonly narrativeCoin: { readonly on: boolean; readonly minShare: number; readonly minPosts: number; readonly maxPosts: number; readonly switchRatio: number };
   /** Without trade data: the cap a coin opens at, so its climb is the cap over it (the replay's rule). */
   readonly openingCapUsd: number;
   /**
@@ -4712,8 +4717,11 @@ export interface NotifyPolicy {
        * policy.v272: refused when the creator's opening buy was `devBuySolFrom` SOL or more (the whole launch curve)
        * and the creator sold in the first minute (internal.launch_open). $Bedlington, 28 Nov. The owner called all six
        * runner-list coins with this launch scams; a curve-buying creator who held ($FOOD) is not refused.
+       * policy.v317: `heldToo` refuses the creator who held as well (the owner, 2026-12-11: "food and amor are scams",
+       * after $QOGE). 492 such launches 28 Nov-11 Dec: nearly all a made-up price on a few hundred dollars traded, then
+       * ~$1.2K; none pushed or on a runner list but $AMOR and $QOGE. False: the sale is needed again, as v272.
        */
-      readonly wholeCurve: { readonly devBuySolFrom: number };
+      readonly wholeCurve: { readonly devBuySolFrom: number; readonly heldToo: boolean };
       /**
        * policy.v274: refused when the creator's opening buy was `devBuySolFrom` to just under `devBuySolBelow` SOL, sold
        * or held ($Epstein and $WOLF21 on 29 Nov: 68 SOL, held, bot-painted chart). Week to 28 Nov: 1,909 such launches,
@@ -6837,6 +6845,93 @@ export interface RunnerLinkPolicy {
     readonly push: boolean;
     readonly pushWithinMs: number;
   };
+  /**
+   * ★ AN APP'S OWN SCREENSHOT IS ITS COIN'S POST (policy.v312; services/runner work/app-screenshot.ts, 0226; the
+   * owner, 2026-12-10, on @patronatoUSA's TwoStrangers chat at 74K views: "all posts that have an image that look like
+   * this should have the coin $two matched to it … not random imessage chats"). A coin made for an app is the coin of
+   * every post sharing a screenshot of that app, and nothing else ties them: each screenshot is a new chat, so no link,
+   * name or copied picture does.
+   *
+   * Every `everyMs`, inside the one-coin pass, for each app: the posts of the last `windowMs` (`firstLookbackMs` on
+   * the first pass after a restart) whose first picture our own picture model (Policy.group.image.space) places at
+   * least `minSimilarity` to the mean of the app's `references`, at most `maxPerPass` — "a chat screenshot", which
+   * alone takes in iMessage, WhatsApp and other chats as readily (10 Dec: a dark-mode DM at 0.79, a TwoStrangers
+   * chat at 0.73). Each picture is then fetched once and its colours read: the share of it in the app's page colour
+   * (`background`, at least `minBackgroundShare`) and in its own accent (`accent`, at least `minAccentShare`). Both
+   * met is the app; the post's pick becomes `address`, marked so the one-coin rule, the narrative's coin and the
+   * hand-over leave it, and held there for `holdMs` — never over the owner's own call on the post. No push: the coin
+   * is pushed once already, by its own story.
+   *
+   * A colour is a box per channel and two differences (r−b, r−g), each [low, high], 0-255: TwoStrangers' cream page
+   * is near-white with red a little above blue; its bubbles are mustard, red well above green, blue low.
+   *
+   * ★ "NOT THIS" PAGES (policy.v316). A copy of the app is drawn in the app's own colours, so the colours pass it and
+   * the mean places it just inside the bar (11 Dec: a copycat coin's landing page at 0.796, the weakest real screenshot
+   * at 0.803). `notReferences` are pictures of such pages; a picture at least `notSimilarity` alike to any of them is
+   * that page, recorded as no match and never tied. Compared one to one, never to their mean: two copies need not be
+   * alike. Empty: nothing is left out.
+   *
+   * ★ ONE NARRATIVE FOR THE APP (policy.v316, `narrative`; the owner, 2026-12-11: "all two strangers stuff in one
+   * narrative pls"; services/runner work/app-narrative.ts). Every post the rule above ties, and each of `posts` (the
+   * app's own story: its maker's post), belongs to the narrative `id`, where it leads now — moved there from wherever
+   * the regroup put it, kept there by the pins, and never taken out by the review. A narrative at least `mergeShare`
+   * of whose posts are the app's screenshots is the same subject and is merged into it; one holding fewer only gives
+   * up those posts (10 Dec: one screenshot sat among four Messi posts). The narrative is titled `title`, its coin is
+   * the app's, and its other posts take that coin as any narrative's posts take its coin (`oneCoin.narrativeCoin`).
+   * The owner's own call on a post or on the narrative always stands over this. `id` must name a narrative that
+   * exists: none is made here, and a rule naming none does nothing. Null: the app has no narrative of its own.
+   */
+  readonly appScreenshot: {
+    readonly on: boolean;
+    readonly everyMs: number;
+    readonly windowMs: number;
+    readonly firstLookbackMs: number;
+    readonly maxPerPass: number;
+    readonly fetchTimeoutMs: number;
+    readonly holdMs: number;
+    /**
+     * ★ THE COLOUR-FIRST LANE (policy.v314). Only about one post picture in eight is ever embedded (the embedder takes
+     * judged and narrative posts), so `near` alone never sees most screenshots: on 9-11 Dec it found 23 of 113. This
+     * lane counts the colours of every new post picture with no vector — the small copy, from its media host, no
+     * vendor — and sends only those in the app's page and accent colours to our own picture model, the same port and
+     * space every other picture vector is written by. The next pass's `near` then finds them and applies the same bars.
+     * About seven pictures a thousand pass the colours, so the model sees a handful an hour.
+     *
+     *   everyMs          how often the lane runs, on its own timer (never inside the one-coin pass)
+     *   firstLookbackMs  how far back a process's first run starts; later runs carry on from where the last stopped
+     *   maxPerPass       pictures colour-read per run, oldest first
+     *   inFlight         pictures fetched at once
+     */
+    readonly colourFirst: {
+      readonly on: boolean;
+      readonly everyMs: number;
+      readonly firstLookbackMs: number;
+      readonly maxPerPass: number;
+      readonly inFlight: number;
+    };
+    readonly apps: readonly {
+      readonly name: string;
+      readonly address: string;
+      readonly references: readonly string[];
+      readonly minSimilarity: number;
+      readonly background: AppColour;
+      readonly minBackgroundShare: number;
+      readonly accent: AppColour;
+      readonly minAccentShare: number;
+      readonly notReferences: readonly string[];
+      readonly notSimilarity: number;
+      readonly narrative: { readonly id: string; readonly title: string; readonly posts: readonly string[]; readonly mergeShare: number } | null;
+    }[];
+  };
+}
+
+/** A colour as a box: each channel and two channel differences within [low, high], 0-255 (Policy.runnerLink.appScreenshot). */
+export interface AppColour {
+  readonly r: readonly [number, number];
+  readonly g: readonly [number, number];
+  readonly b: readonly [number, number];
+  readonly rMinusB: readonly [number, number];
+  readonly rMinusG: readonly [number, number];
 }
 
 /**
@@ -7631,8 +7726,28 @@ const POLICY_V1: Policy = {
      shows the post that started the story, never a promotional post (0224). `runnerLink.pvpRace.pushWithinMs` 15 → 30 minutes.
      v311 (2026-12-10, the owner: "lets do the whole plan without the filter") adds `notify.launch.modelPush`: a
      judge-no post our own model rates memeable 0.85+ is pushed once a coin tied to it launches after we held it,
-     every screen applied, and is on For You while it is news (0225); `launch.perDay` 15 to 30. */
-  version: 'policy.v311',
+     every screen applied, and is on For You while it is news (0225); `launch.perDay` 15 to 30.
+     v312 (2026-12-10, the owner, on a TwoStrangers chat screenshot: "all posts that have an image that look like this
+     should have the coin $two matched to it … not random imessage chats") adds `runnerLink.appScreenshot`: a post
+     whose picture is that app's own screenshot — near its reference screenshots in our picture model, and in its
+     cream page and mustard bubbles by colour — takes the app's coin as its pick and holds it (0226). No push.
+     v313 (2026-12-11) adds `oneCoin.narrativeCoin.maxPosts` 100: live, v310 put $GTA on 526 cards of the 1,283-post
+     "GTA6 Banned in Iraq"; a narrative that big is a topic, not one subject, and its followers go back to their own coin.
+     v314 (2026-12-11) adds `runnerLink.appScreenshot.colourFirst`: every new post picture with no vector is read for the
+     app's colours, and only those that pass are embedded by our own picture model, so a screenshot is tied though the
+     embedder would never have taken its post (it took 23 of the 113 found 9-11 Dec).
+     v315 (2026-12-11, the owner: "stop the 100 post limit") sets `oneCoin.narrativeCoin.maxPosts` to Infinity: every
+     narrative gets its one coin again whatever its size. Known cost: a topic narrative (GTA, 1,283 posts) puts its coin
+     on every member card that has no link or stated name of its own; 100 is the value to restore.
+     v316 (2026-12-11, the owner: "all two strangers stuff in one narrative pls") adds `runnerLink.appScreenshot.apps[]
+     .narrative` (every tied post joins the app's one narrative and stays; its coin is the app's), `.notReferences` and
+     `.notSimilarity` (a copy of the app's page is never tied), and one more reference (a chat with a pink bubble). To
+     undo: `narrative: null` and `notReferences: []`; posts already moved stay where they are.
+     v317 (2026-12-11, the owner: "food and amor are scams", after $QOGE was pushed at $26.8K and rugged from $122K)
+     sets `notify.launch.screens.wholeCurve.heldToo`: no coin push when the creator's opening buy took the whole curve,
+     sold or held. Refuses $QOGE and $AMOR of the pushes since 28 Nov; $FOOD, once a runner-list coin, is now refused
+     too. To undo: `heldToo: false`. */
+  version: 'policy.v317',
 
   admit: {
     maxAgeMin: 240,
@@ -9443,7 +9558,7 @@ const POLICY_V1: Policy = {
         bot: { lifeMs: 90_000_000, lifeNewShareBelow: 0.35, lifeAvgBuySolBelow: 0.15, recentMs: 300_000, recentMinBuys: 50, recentNewShareBelow: 0.3, recentAvgBuySolBelow: 0.1 },
         price: { freshMs: 180_000, staleBelow: 0.5 },
         pool: { freshMs: 1_800_000, maxCapPerPool: 20, minBuys1h: 100 }, // policy.v270, after $VIDA and $CATE (see the type)
-        wholeCurve: { devBuySolFrom: 80 }, // policy.v272, after $Bedlington; the curve is ~85 SOL (see the type)
+        wholeCurve: { devBuySolFrom: 80, heldToo: true }, // policy.v272, after $Bedlington; v317 held too, after $QOGE (see the type)
         heavyCreator: { devBuySolFrom: 40, devBuySolBelow: 85 }, // policy.v274, after $Epstein and $WOLF21 (see the type)
         dump: { recentMinutes: 3, minBuyers: 150, newShareBelow: 0.1, peakMinutes: 15, belowPeakShare: 0.4 }, // policy.v273 (see the type)
         painted: { minutes: 10, settleMs: 30_000, minBuysEachMinute: 30, avgTradeUsdBelow: 8, capUsdBelow: 150_000 }, // policy.v291, after $NORESTOCK and $Tesla: a machine painting the chart (see the type)
@@ -9564,7 +9679,7 @@ const POLICY_V1: Policy = {
        $42k), with 40 PvPs of which 9 never held the real coin and 4 were on posts where nothing ran;
        $20k / 3x: 10 posts earlier, 16 PvPs; top three from $5k: 15 earlier, 30 PvPs. */
     race: { on: true, windowMs: 1_800_000, minCapUsd: 10_000, gapRatio: 1.5, size: 2 },
-    narrativeCoin: { on: true, minShare: 0.2, minPosts: 3, switchRatio: 1.5 },
+    narrativeCoin: { on: true, minShare: 0.2, minPosts: 3, maxPosts: Infinity, switchRatio: 1.5 },
     /* pump's opening cap in 15-19 Oct's first readings, the median. */
     openingCapUsd: 2_900,
     /* 17-19 Oct, readings at $15k or more: 469 readings of 213 coins had a pool under $1 (the most
@@ -10816,6 +10931,56 @@ const POLICY_V1: Policy = {
        heads-ups, 3 followed by the pass ($SI, $Orion, $Hare). Racing every rival against the pushed coin instead
        gave seven "passes" in fifty minutes on one post; against the leader, one. */
     pvpRace: { on: true, everyMs: 30_000, withinMs: 172_800_000, headsUp: { minBuys: 30, minCapUsd: 15_000, shareOfOurs: 0.5 }, passed: { minCapUsd: 20_000, minutes: 2 }, printBand: { low: 0.5, high: 2 }, switchPick: true, push: true, pushWithinMs: 1_800_000 },
+    /* policy.v312. Measured read-only 10 Dec on the 400 post pictures of 3-10 Dec nearest the references, each looked at
+       by eye: 21 TwoStrangers screenshots, all at similarity 0.80+, page share 0.66-0.93 and accent 0.011-0.16; every
+       other chat (iMessage, WhatsApp, dark-mode DMs, a Japanese and a Korean stranger-chat app, LINE,
+       KakaoTalk) page share 0.04 or less, and the two cream pictures that were not chats (a quoted post, a news card)
+       accent 0.001 or less. The bars sit well inside both gaps. The references are 19 of those screenshots. */
+    appScreenshot: {
+      on: true,
+      everyMs: 600_000,
+      windowMs: 21_600_000,
+      firstLookbackMs: 604_800_000,
+      maxPerPass: 60,
+      fetchTimeoutMs: 10_000,
+      holdMs: 604_800_000,
+      /* policy.v314. Measured 11 Dec on the 19,558 unembedded post pictures of 9 Dec 12:00 to 11 Dec 00:40 (about 1,000
+         an hour): 107 passed the colours, 90 of them TwoStrangers by eye and by model, and 1,316 could not be read. At
+         12 in flight a thousand are read in about a minute. 400 every two minutes is 12,000 an hour of room. */
+      colourFirst: { on: true, everyMs: 120_000, firstLookbackMs: 43_200_000, maxPerPass: 400, inFlight: 12 },
+      apps: [
+        {
+          name: 'TwoStrangers',
+          address: '7jHGjfwer6d7eMjvPuHJdxpRxsQk7TDZ7BxVyHEFpump',
+          references: [
+            'https://pbs.twimg.com/media/HZMfrjGXgAA0Vr1.jpg', 'https://pbs.twimg.com/media/HZJKZyFWQAAbPlh.jpg', 'https://pbs.twimg.com/media/HZIKtZCXIAESE9k.jpg',
+            'https://pbs.twimg.com/media/HZIADYcWUAA1Fcz.jpg', 'https://pbs.twimg.com/media/HZLLfAAXcAEbOBf.jpg', 'https://pbs.twimg.com/media/HZHumNRWAAE4_MI.jpg',
+            'https://pbs.twimg.com/media/HZKgAkVbgAARAXb.jpg', 'https://pbs.twimg.com/media/HZHsBfwaUAApMnY.jpg', 'https://pbs.twimg.com/media/HZHsyZSWYAAI53F.jpg',
+            'https://pbs.twimg.com/media/HZLo68NbsAA3mhu.jpg', 'https://pbs.twimg.com/media/HZHwymuWAAAajn1.jpg', 'https://pbs.twimg.com/media/HZGC2EdWEAAQaIE.jpg',
+            'https://pbs.twimg.com/media/HZGJYT-WMAA0BQR.jpg', 'https://pbs.twimg.com/media/HZKkxL3W4AAzrmA.jpg', 'https://pbs.twimg.com/media/HZKVJqQbcAEqU4v.jpg',
+            'https://pbs.twimg.com/media/HZGpz82XIAAkgYK.jpg', 'https://pbs.twimg.com/media/HZJF7BmXYAAB4cZ.jpg', 'https://pbs.twimg.com/media/HZIq9U3XcAA1GaZ.jpg',
+            'https://pbs.twimg.com/media/HZJsKnna8AEDkSV.jpg',
+            /* v316: a chat whose other side is pink. The owner, 11 Dec, asked whether the app has a pink bubble: "yh it does". */
+            'https://pbs.twimg.com/media/HZMbSh-WcAAy8DR.jpg',
+          ],
+          minSimilarity: 0.75,
+          background: { r: [240, 255], g: [232, 255], b: [215, 255], rMinusB: [6, 30], rMinusG: [-255, 255] },
+          minBackgroundShare: 0.4,
+          accent: { r: [215, 255], g: [160, 215], b: [0, 120], rMinusB: [-255, 255], rMinusG: [15, 255] },
+          minAccentShare: 0.008,
+          /* policy.v316. A copycat coin's landing page ("Talk to two new people", 0.796 to the mean, colours passed)
+             and a clone app's (0.687). Measured 11 Dec on the 114 tied screenshots: none is more than 0.76 alike to
+             either by the serving model (38 of them) or 0.80 by the same weights run locally (the other 76; the 0.80
+             is the app's own start page beside the copy of it). A page compared with itself is 1. */
+          notReferences: ['https://pbs.twimg.com/media/HZMUi8ZX0AEnUCh.png', 'https://pbs.twimg.com/media/HZOKGMrWsAAVdtl.jpg'],
+          notSimilarity: 0.85,
+          /* policy.v316. The narrative the regroup made of the first two posts on 10 Dec ("TwoStrangers Chat"); the
+             post is the maker's own, naming the coin. On 11 Dec 108 of the 114 tied posts were in no narrative, three
+             were narratives of one post, and two sat in narratives about something else (1 of 5 and 1 of 3 posts). */
+          narrative: { id: 'n-x:2130670812470587734', title: 'TwoStrangers', posts: ['x:2130635853492084908'], mergeShare: 0.5 },
+        },
+      ],
+    },
   },
 
   /* policy.v214, recorded only: the research's own cuts (reports/signals/stage1.md §5). On 29–30 Oct the

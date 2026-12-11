@@ -29,6 +29,19 @@
  * launch", so it read as covered. When the coin's latest pool is quoted in such a token, ours is not
  * its chart and the market source answers, which prices the coin's own pool.
  *
+ * ★ A LOW THE MINUTE CAME STRAIGHT BACK FROM IS A MISREAD, NOT A PRICE (LONE_LOW_UNDER_BODY; the owner,
+ * 2026-12-11, on $Punch's 1h chart: "chart shouldnt have these lines"). Every hour of $Punch drew a wick
+ * to ~$280K under a $2.8M coin: in about every third minute one trade our feed priced at almost exactly
+ * a tenth of the real price, and the minute opened and closed at the real one. Across all coins on
+ * 2026-12-11, 2,815 minutes of 349,249 in six hours (2,323 coins) had a low under half their body. A real
+ * crash does not come back inside its minute, its close sits at the low, so a minute whose low is under
+ * half the lower of its open and close is drawn with its low at that body; an hour with that tell is
+ * drawn with the low of its cleaned minutes while we keep them (a week), and left as written after.
+ * Only the drawing changes: the rows keep what the feed wrote (training data is never rewritten), and
+ * the feed's misread itself is still open in chainwatch. Highs are not touched: a launch minute's real
+ * spike and back looks the same as a misread one from the candle alone (the board's peaks use dollars
+ * traded for that, calls.ts LONE_PRINT_OVER_BODY).
+ *
  * What breaks if changed carelessly: the timeframes. 5m and 15m are built from minute rows and the
  * minute rows are kept a week; anything from an hour up is built from the hourly rows, kept for good.
  */
@@ -46,6 +59,11 @@ const CANDLE_LIMIT = 1_000;
 const MIN_TRADES = 50;
 /** How long the market source's pool answer is waited for before the stream's facts name the pool. */
 const POOL_WAIT_MS = 150;
+
+/** A candle's low under this share of the lower of its open and close is a misread print, not a price. */
+export const LONE_LOW_UNDER_BODY = 0.5;
+/** Minute rows are kept this long (chainwatch); an hour older than this has no minutes to clean it from. */
+const MINUTES_KEPT_MS = 7 * 24 * 3_600_000;
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -89,6 +107,22 @@ select extract(epoch from bucket) * 1000 as t, o, h, l, c
   from public.coin_candle
  where address = $1 and minutes = $2 and bucket >= to_timestamp($3::float8 / 1000)
  order by bucket`;
+
+/** The cleaned low of each asked hour from its minutes ($2: the hours' starts, ms), for hours with a misread low. */
+export const HOUR_LOWS_SQL = `
+select extract(epoch from date_trunc('hour', bucket)) * 1000 as t,
+       min(case when l < least(o, c) * $3 then least(o, c) else l end) as l
+  from public.coin_candle
+ where address = $1 and minutes = 1
+   and bucket >= to_timestamp($4::float8 / 1000) and bucket < to_timestamp($5::float8 / 1000)
+   and (extract(epoch from date_trunc('hour', bucket)) * 1000) = any($2::float8[])
+ group by 1`;
+
+/** Whether a candle's low is a misread print the candle came straight back from. Pure. */
+export const misreadLow = (k: Candle): boolean => k.l < Math.min(k.o, k.c) * LONE_LOW_UNDER_BODY;
+
+/** A minute drawn with a misread low at the bottom of its body. Pure. */
+export const cleanMinute = (k: Candle): Candle => (misreadLow(k) ? { ...k, l: Math.min(k.o, k.c) } : k);
 
 /**
  * ★ A CALLED COIN'S WHOLE LIFE FROM THE HOURS WE KEEP (0177; the owner, 2026-11-14, on $Chubby: "Chart
@@ -186,6 +220,29 @@ export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps
     if (t !== null && o !== null && h !== null && l !== null && c !== null) minute.push({ t, o, h, l, c });
   }
   if (minute.length === 0) return null;
+  /* Misread lows: a minute is cleaned from itself, an hour from its minutes while we keep them (header). */
+  if (view.rows === 1) {
+    for (let i = 0; i < minute.length; i++) minute[i] = cleanMinute(minute[i]!);
+  } else {
+    /* A whole hour of minutes only: the oldest kept hour has lost its first minutes. */
+    const suspect = minute.filter((k) => misreadLow(k) && k.t >= now - MINUTES_KEPT_MS + HOUR).map((k) => k.t);
+    if (suspect.length > 0) {
+      const lows = new Map<number, number>();
+      const from = Math.min(...suspect);
+      const to = Math.max(...suspect) + HOUR;
+      for (const r of await deps.db.query(HOUR_LOWS_SQL, [mint, suspect, LONE_LOW_UNDER_BODY, from, to])) {
+        const t = finite(r['t']);
+        const l = finite(r['l']);
+        if (t !== null && l !== null) lows.set(t, l);
+      }
+      for (let i = 0; i < minute.length; i++) {
+        const k = minute[i]!;
+        const low = lows.get(k.t);
+        /* Never above the hour's own open or close: its minutes only say how far down it really went. */
+        if (low !== undefined) minute[i] = { ...k, l: Math.min(low, k.o, k.c) };
+      }
+    }
+  }
   /* Before our first hour, the hours kept for a call (an hourly or daily view of a mid-life recording only). */
   let fromMs = covered ? null : recordedFromMs;
   if (!covered && view.rows === 60) {

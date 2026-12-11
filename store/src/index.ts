@@ -52,6 +52,8 @@ export { PgComebackRepo } from './repo/comeback.ts';
 export type { ComebackCandle, ComebackPair, ComebackRecord } from './repo/comeback.ts';
 export { PgPvpRaceRepo } from './repo/pvp-race.ts';
 export type { PushedPost, PvpRaceRecord, RaceCandle } from './repo/pvp-race.ts';
+export { PgAppScreenshotRepo } from './repo/app-screenshot.ts';
+export type { AppNarrativeShare, AppScreenshotCheck, NearPicture, UnembeddedPicture } from './repo/app-screenshot.ts';
 export type { CandleDeltaWrite, ChartCoinWrite, ChartWrite, LaunchOpenWrite } from './repo/coin-chart.ts';
 export { PgSmartWalletRepo } from './repo/smart-wallets.ts';
 export type { SmartWalletRules, SmartWalletRun } from './repo/smart-wallets.ts';

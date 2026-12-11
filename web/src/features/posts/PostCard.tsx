@@ -74,8 +74,10 @@ const SQUARE = 1
 const CARD = { tallest: 510, widest: 460 }
 const CARD_DESKTOP = { tallest: 420, widest: 300 }
 const LARGE = { tallest: 560, widest: 566 }
+/** A coin page's Source card: about the card's old height again, never the feed's size. */
+const SMALL = { tallest: 140, widest: 220 }
 
-export function PostMedia({ post, large }: { post: Post; large?: boolean }) {
+export function PostMedia({ post, large, small }: { post: Post; large?: boolean; small?: boolean }) {
   const [playing, setPlaying] = useState(false)
   const [loaded, setLoaded] = useState<number | null>(null)
   const desktop = useMediaQuery('(min-width: 1024px)')
@@ -83,7 +85,7 @@ export function PostMedia({ post, large }: { post: Post; large?: boolean }) {
   const sent = post.media.size ? post.media.size.width / post.media.size.height : null
   const own = loaded ?? sent
   const ratio = own ?? (post.media.kind === 'video' ? UPRIGHT : SQUARE)
-  const limits = large ? LARGE : desktop ? CARD_DESKTOP : CARD
+  const limits = small ? SMALL : large ? LARGE : desktop ? CARD_DESKTOP : CARD
   const maxWidth = ratio < 1 ? Math.min(limits.widest, limits.tallest * ratio) : limits.widest
   /* Fitted whole while the shape is a guess; filling the box once the box is the media's own shape. */
   const fit = own === null ? 'object-contain' : 'object-cover'

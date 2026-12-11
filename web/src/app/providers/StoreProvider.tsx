@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { live, refresh, watchWallet } from '@/data/live'
 import { pic } from '@/data/live/read'
@@ -16,6 +16,9 @@ import { onLiveTrades } from '@/data/live/live-trades'
 import { postService, TICK_MS } from '@/services/postService'
 import { orderFromButton, sendSolFromDialog } from '@/features/trading/orders'
 import { askAutoBuy, autoBuyWords } from '@/session/autobuy'
+import { preloadTrades } from '@/session/tradeHistory'
+import { fetchCatches } from '@/session/people'
+import { preload } from '@/features/profile/PeopleParts'
 import type {
   AuthPromptKind,
   AutoBuyConfiguration,
@@ -246,10 +249,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const wallet = useMemo<WalletState>(
     /* A member always has the embedded wallet, so a member without its address is one whose session
        is still coming back (session/session.ts rule 4), not one who needs to connect. */
-    () => ({ connected: signedIn && sess.address !== null, restoring: signedIn && sess.address === null, name: 'Insidor wallet', address: sess.address ?? '' }),
-    [signedIn, sess.address],
+    () => ({
+      connected: signedIn && sess.address !== null,
+      restoring: signedIn && sess.address === null,
+      readable: signedIn && sess.readAs !== null,
+      name: 'Insidor wallet',
+      address: sess.address ?? (signedIn ? sess.readAs : null) ?? '',
+    }),
+    [signedIn, sess.address, sess.readAs],
   )
-  useEffect(() => watchWallet(signedIn ? sess.address : null), [signedIn, sess.address])
+  /* Read from the moment the address is known, the remembered one included, so a reopened app shows the wallet at once. */
+  useEffect(() => watchWallet(signedIn ? sess.readAs : null), [signedIn, sess.readAs])
+  /* The member's own history and catches, asked a moment after the app opens rather than when Wallet or
+     Profile is first tapped, so those screens open on fresh answers. One read each, once per address. */
+  useEffect(() => {
+    const address = signedIn ? sess.readAs : null
+    if (address === null) return
+    const t = window.setTimeout(() => {
+      preloadTrades(address)
+      preload(`catches:${address}`, () => fetchCatches(address))
+    }, 1_500)
+    return () => window.clearTimeout(t)
+  }, [signedIn, sess.readAs])
   const walletRead = live.walletRead
   const balanceRead = walletRead !== null && walletRead.sol !== null
   const balance = walletRead?.sol ?? 0
@@ -546,6 +567,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   )
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>
+}
+
+/**
+ * The store as it was when a kept page was hidden (components/layout/KeptPage.tsx): a hidden page is
+ * not drawn again on every tick of the store, only when it is shown. Callbacks in the held value are
+ * never called, since a hidden page takes no input.
+ */
+export function HeldStore({ held, children }: { held: boolean; children: ReactNode }) {
+  const value = useContext(StoreContext)
+  const last = useRef(value)
+  if (!held) last.current = value
+  return <StoreContext.Provider value={last.current}>{children}</StoreContext.Provider>
 }
 
 export function useStore(): Store {

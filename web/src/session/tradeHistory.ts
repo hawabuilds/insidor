@@ -17,7 +17,8 @@
  * What breaks if changed carelessly: a failed read must stay "couldn't be read". Drawing it as
  * "No trades yet" tells a member their money moved nowhere.
  */
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { keptReply } from '@/data/live/kept'
 import { read } from '@/data/live/read'
 
 export type TradeKind = 'buy' | 'sell' | 'transfer' | 'launch'
@@ -77,11 +78,30 @@ function rowOf(v: unknown): TradeRow | null {
   }
 }
 
-async function page(address: string, before: number | null): Promise<{ rows: TradeRow[]; next: number | null }> {
-  const w = await read(`/wallet/${encodeURIComponent(address)}/trades${before === null ? '' : `?before=${before}`}`)
+function pageOf(w: any): { rows: TradeRow[]; next: number | null } {
   if (w?.kind !== 'read' || !Array.isArray(w.trades)) throw new Error('unavailable')
   const next = typeof w.next === 'number' && Number.isFinite(w.next) && w.next > 0 ? w.next : null
   return { rows: w.trades.map(rowOf).filter((r: TradeRow | null): r is TradeRow => r !== null), next }
+}
+
+async function page(address: string, before: number | null): Promise<{ rows: TradeRow[]; next: number | null }> {
+  return pageOf(await read(`/wallet/${encodeURIComponent(address)}/trades${before === null ? '' : `?before=${before}`}`))
+}
+
+/*
+ * The first page as this browser last read it (data/live/kept.ts), so the history opens on the
+ * rows it showed last time and the fresh read, made at once, adds what is new. A trade made since
+ * is a row the fresh read brings within a second; nothing here stands in for that read.
+ */
+function keptFirst(address: string): State | null {
+  const k = keptReply(`/wallet/${encodeURIComponent(address)}/trades`)
+  if (k === undefined) return null
+  try {
+    const p = pageOf(k.body)
+    return { address, state: 'ready', rows: p.rows, next: p.next, more: 'idle' }
+  } catch {
+    return null
+  }
 }
 
 let snap: State = { address: null, state: 'loading', rows: [], next: null, more: 'idle' }
@@ -93,7 +113,11 @@ const publish = (s: State) => {
 
 /** Read the first page again (a new wallet, a retry, or after a trade). Pages already scrolled to are dropped. */
 async function loadFirst(address: string, quiet: boolean) {
-  if (!quiet || snap.address !== address) publish({ address, state: 'loading', rows: [], next: null, more: 'idle' })
+  if (snap.address !== address) {
+    const kept = keptFirst(address)
+    quiet = kept !== null
+    publish(kept ?? { address, state: 'loading', rows: [], next: null, more: 'idle' })
+  } else if (!quiet) publish({ address, state: 'loading', rows: [], next: null, more: 'idle' })
   try {
     const p = await page(address, null)
     if (snap.address !== address) return
@@ -138,6 +162,11 @@ export function rereadTradesAfterMove() {
   for (const ms of AFTER_TRADE_MS) setTimeout(() => void (snap.address === address && loadFirst(address, true)), ms)
 }
 
+/** Read the first page ahead of the Wallet screen opening (app/providers/StoreProvider.tsx). */
+export function preloadTrades(address: string) {
+  if (snap.address !== address) void loadFirst(address, false)
+}
+
 /** The history of `address` (null: none, signed out). Reads the first page when the address is first seen. */
 export function useTradeHistory(address: string | null): State {
   useEffect(() => {
@@ -151,5 +180,7 @@ export function useTradeHistory(address: string | null): State {
     },
     () => snap,
   )
-  return address !== null && s.address === address ? s : { address, state: 'loading', rows: [], next: null, more: 'idle' }
+  /* Before the effect has run for a new address, the kept first page (when there is one) rather than a blank. */
+  const kept = useMemo(() => (address !== null && s.address !== address ? keptFirst(address) : null), [address, s.address])
+  return address !== null && s.address === address ? s : (kept ?? { address, state: 'loading', rows: [], next: null, more: 'idle' })
 }

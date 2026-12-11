@@ -26,6 +26,7 @@
  */
 import { read } from '@/data/live/read'
 import { social } from './social'
+import { freshWanted } from './trade-moves'
 
 const obj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
@@ -134,15 +135,15 @@ export const fetchMyCard = async (): Promise<ProfileCard> => cardOf(await social
 
 /**
  * Members whose handle, name or X handle matches, from the member service's own search (GET
- * /people/search: exact handle first, then most followed; never the one asking). Under two
+ * /people/search: exact handle first, then most followed; the one asking marked `isMe`). Under two
  * characters there is nothing to ask, and the answer is an empty list, not a failure.
  */
-export async function searchMembers(q: string): Promise<(Person & { followers: number })[]> {
+export async function searchMembers(q: string): Promise<(Person & { followers: number; isMe: boolean })[]> {
   const term = q.trim().replace(/^@+/, '')
   if (term.length < 2 || term.length > 40) return []
   return list(obj(await social('GET', `/people/search?q=${encodeURIComponent(term)}`)).people).flatMap((p) => {
     const person = personOf(p)
-    return person === null ? [] : [{ ...person, followers: num(obj(p).followers) ?? 0 }]
+    return person === null ? [] : [{ ...person, followers: num(obj(p).followers) ?? 0, isMe: obj(p).isMe === true }]
   })
 }
 
@@ -278,6 +279,8 @@ export type Holding = {
   /** The price move over the last 24 hours, in percent. */
   change: Measured
   gain: Gain
+  /** Every round on the coin (what earlier sells made plus what is held now), when it was sold before; else null. */
+  total?: Extract<Gain, { kind: 'known' }> | null
   /** The narrative whose page names this coin as its one coin. */
   narrative: { id: string; title: string } | null
 }
@@ -288,7 +291,8 @@ export type Portfolio =
 
 /** What a wallet holds, over the last 24 hours. A failed request is thrown; a read the service could not make is `unavailable`. */
 export async function fetchPortfolio(address: string): Promise<Portfolio> {
-  const o = obj(await read(`/wallet/${encodeURIComponent(address)}?range=24h`))
+  /* Right after this browser traded, past the read service's kept answer (trade-moves.ts). */
+  const o = obj(await read(`/wallet/${encodeURIComponent(address)}?range=24h${freshWanted() ? '&fresh=1' : ''}`))
   if (o.kind !== 'read' || !Array.isArray(o.holdings)) return { kind: 'unavailable' }
   return {
     kind: 'read',
@@ -309,6 +313,8 @@ export async function fetchPortfolio(address: string): Promise<Portfolio> {
         valueUsd: measured(x.valueUsd),
         change: measured(x.change),
         gain: gainOf(x.profit),
+        /* Sold before and bought back: the whole result on the coin, every round; absent when it adds nothing. */
+        total: x.total === null || x.total === undefined ? null : ((g) => (g.kind === 'known' ? g : null))(gainOf(x.total)),
         narrative: narrativeId !== null && title !== null ? { id: narrativeId, title } : null,
       }]
     }),

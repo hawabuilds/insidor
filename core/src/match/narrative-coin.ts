@@ -46,6 +46,8 @@ export interface NarrativeMember {
 export interface NarrativeCoinBars {
   readonly minShare: number;
   readonly minPosts: number;
+  /** A narrative with more posts than this is a topic the grouper gathered, not one subject: it has no one coin. */
+  readonly maxPosts: number;
   readonly switchRatio: number;
 }
 
@@ -56,7 +58,7 @@ const OWN_PROOF: ReadonlySet<string> = new Set(['link', 'name_stated']);
  * The narrative's coin: of `judged` (the rule's pick for the narrative) and the members' own coins, those tied to at
  * least `minPosts` posts and `minShare` of the posts with any coin tied, the one with the highest cap now; `held` (the
  * narrative's coin before) stays unless the best is `switchRatio` times its cap. Null: no coin is tied widely enough,
- * or none has a cap.
+ * or none has a cap, or the narrative is over `maxPosts` posts (a topic such as a game, whose posts keep their own coins).
  */
 export function oneNarrativeCoin(
   members: readonly NarrativeMember[],
@@ -65,6 +67,7 @@ export function oneNarrativeCoin(
   capOf: (address: string) => number | null,
   bars: NarrativeCoinBars,
 ): string | null {
+  if (members.length > bars.maxPosts) return null;
   const coined = members.filter((m) => m.own !== null || m.tied.size > 0).length;
   if (coined === 0) return null;
   const pool = new Set<string>([...(judged === null ? [] : [judged]), ...members.flatMap((m) => (m.own === null ? [] : [m.own]))]);

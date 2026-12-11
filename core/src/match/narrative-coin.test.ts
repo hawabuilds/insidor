@@ -52,3 +52,12 @@ test('★ a post keeps its own coin: its own proof, the owner or the race, or a 
   assert.equal(followsNarrative(m('a', 'Y', ['Y'], { keepsOwn: true }), 'X', cap), false);
   assert.equal(followsNarrative(m('a', 'X', ['X']), 'X', cap), false, 'already holds it');
 });
+
+test('★ a topic is not one subject: over maxPosts posts there is no one coin (GTA6 Banned in Iraq, 1,283 posts, 10 Dec)', () => {
+  /* v314 lifted the live bar to Infinity (the owner); the cut itself is tested at v313's 100, the value to restore. */
+  const capped = { ...B, maxPosts: 100 };
+  const topic = Array.from({ length: capped.maxPosts + 1 }, (_, i) => m(`p${i}`, i % 2 === 0 ? 'GTA' : null, i % 2 === 0 ? ['GTA'] : []));
+  assert.equal(oneNarrativeCoin(topic, 'GTA', null, () => 500_000, capped), null);
+  assert.equal(oneNarrativeCoin(topic.slice(0, capped.maxPosts), 'GTA', null, () => 500_000, capped), 'GTA', 'at the bar it still counts');
+  assert.equal(oneNarrativeCoin(topic, 'GTA', null, () => 500_000, B), 'GTA', 'with no limit, a narrative of any size has its coin');
+});

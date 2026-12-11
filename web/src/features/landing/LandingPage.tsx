@@ -403,6 +403,12 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
                   >
                     Cookie Policy
                   </button>
+                  {/* The coin chart's engine is TradingView's open-source Lightweight Charts; its licence asks
+                      for a link to TradingView on a page our users can reach. The owner (2026-12-11) chose
+                      here over the chart itself. Removing it breaks the licence. */}
+                  <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-white">
+                    Charts by TradingView
+                  </a>
                 </Reveal>
 
                 <Reveal

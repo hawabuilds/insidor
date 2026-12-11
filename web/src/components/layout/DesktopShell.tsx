@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import { useStore } from '@/app/providers/StoreProvider'
 import { NavContext, useRouter } from '@/app/router'
@@ -26,19 +25,15 @@ import { Navbar } from './Navbar'
 import { HideBar } from '@/features/owner/OwnerPost'
 import { PushAsk } from '@/features/notifications/PushAsk'
 import { NarrativeHideBar } from '@/features/owner/OwnerNarrative'
+import { KeptPage } from './KeptPage'
 
 export function DesktopShell() {
   const nav = useRouter()
   const store = useStore()
   const r = nav.route
-  const [postsReenter, setPostsReenter] = useState(r.page !== 'posts')
   const post = r.postId ? postService.getById(r.postId) : undefined
   const tradeToken = r.trade ? coinService.getById(r.trade.id) : undefined
   const choosePost = r.chooseCoin ? postService.getById(r.chooseCoin) : undefined
-
-  useEffect(() => {
-    if (r.page !== 'posts') setPostsReenter(true)
-  }, [r.page])
 
   return (
     <NavContext.Provider value={nav}>
@@ -49,44 +44,37 @@ export function DesktopShell() {
       <div className="mx-auto flex min-h-0 w-full max-w-[1443px] flex-1 flex-col gap-3 px-4 pt-3 pb-4 xl:px-6">
         <Navbar />
         <main className="relative min-h-0 flex-1">
-          <div className={r.page === 'posts' ? `h-full${postsReenter ? ' animate-view-in' : ''}` : 'hidden'}>
+          {/* Posts comes back as it was left, without a fade (KeptPage.tsx says why). */}
+          <div className={r.page === 'posts' ? 'h-full' : 'hidden'}>
             <PostsDesktop />
           </div>
-          {r.page === 'narratives' && (
+          <KeptPage show={r.page === 'narratives'}>
+            <NarrativesDesktop />
+          </KeptPage>
+          <KeptPage show={r.page === 'board'}>
+            <BoardView />
+          </KeptPage>
+          <KeptPage show={r.page === 'watchlist'}>
+            <WatchlistView />
+          </KeptPage>
+          <KeptPage show={r.page === 'wallet'}>
+            <WalletView />
+          </KeptPage>
+          <KeptPage show={r.page === 'activity'}>
+            <ActivityView />
+          </KeptPage>
+          <KeptPage show={r.page === 'profile' && r.person === null}>
+            <ProfileView />
+          </KeptPage>
+          {/* Another member's profile is their page, read fresh each time it is opened; only the member's own pages are kept. */}
+          {r.page === 'profile' && r.person !== null && (
             <div className="h-full animate-view-in">
-              <NarrativesDesktop />
+              <PersonProfileView key={r.person} path={r.person} />
             </div>
           )}
-          {r.page === 'board' && (
-            <div className="h-full animate-view-in">
-              <BoardView />
-            </div>
-          )}
-          {r.page === 'watchlist' && (
-            <div className="h-full animate-view-in">
-              <WatchlistView />
-            </div>
-          )}
-          {r.page === 'wallet' && (
-            <div className="h-full animate-view-in">
-              <WalletView />
-            </div>
-          )}
-          {r.page === 'activity' && (
-            <div className="h-full animate-view-in">
-              <ActivityView />
-            </div>
-          )}
-          {r.page === 'profile' && (
-            <div className="h-full animate-view-in">
-              {r.person !== null ? <PersonProfileView key={r.person} path={r.person} /> : <ProfileView />}
-            </div>
-          )}
-          {r.page === 'settings' && (
-            <div className="h-full animate-view-in">
-              <SettingsView />
-            </div>
-          )}
+          <KeptPage show={r.page === 'settings'}>
+            <SettingsView />
+          </KeptPage>
           {r.tokenId && <TokenDetailDesktop key={r.tokenId} tokenId={r.tokenId} />}
           {/* The owner's bars after a hide (features/owner), floating bottom right. Each draws nothing until used. */}
           <div className="pointer-events-none absolute right-0 bottom-0 z-30 flex w-[420px] flex-col [&>*]:pointer-events-auto">

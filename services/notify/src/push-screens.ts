@@ -27,8 +27,10 @@
  *           saying $222.9K: its creator opened with 86.07 SOL, sold, walked it to $824K and it was $2.5K by 15:49.
  *           The owner checked every coin on our runner lists with this launch (six: $GROKIA, $KATIA, $iAgent,
  *           $GTASZN and two $JENSENs) and called all six scams. Pushes 10-28 Nov it refuses: $Bedlington, $Bella,
- *           $GTAKID, $ADIN, $SSB, $JENSEN. ★ THE SALE IS NEEDED: a creator who bought the curve and HELD is also
- *           $FOOD (16 Nov), a real runner, and $VIDA (the pool screen's).
+ *           $GTAKID, $ADIN, $SSB, $JENSEN. A creator who bought the curve and HELD was let through for $FOOD until
+ *           policy.v317 (`heldToo`): the owner called $FOOD and $AMOR scams on 11 Dec, after $QOGE (creator 86.07 SOL,
+ *           held, pushed at $26.8K 9 min in, a wash-traded climb to $122K, rugged to $1.2K 13 h later). Of 492 such
+ *           held launches 28 Nov-11 Dec nearly all print a made-up price on a few hundred dollars traded.
  *   pool    a price nobody is paying: the newest market reading puts the cap at more than `pool.maxCapPerPool`
  *           times the money in its pool AND under `pool.minBuys1h` buys came in its last hour (policy.v270). $VIDA
  *           was pushed to everyone at 06:32 on 27 Nov saying $335.9M, twenty minutes after launch, on a $1.31M pool
@@ -172,9 +174,10 @@ export function fakePrice(f: ScreenFacts, p: Screens['pool']): boolean {
   return f.readingCapUsd > p.maxCapPerPool * f.poolUsd && f.buys1h < p.minBuys1h;
 }
 
-/** The creator's opening buy took the whole curve and the creator sold in the first minute. Not recorded: not judged. */
+/** The creator's opening buy took the whole curve, and sold in the first minute (or held too, `heldToo`). Not recorded: not judged. */
 export function wholeCurve(f: ScreenFacts, w: Screens['wholeCurve']): boolean {
-  return f.devBuySol !== null && f.devSold === true && f.devBuySol >= w.devBuySolFrom;
+  if (f.devBuySol === null || f.devBuySol < w.devBuySolFrom) return false;
+  return f.devSold === true || (w.heldToo && f.devSold !== null);
 }
 
 /**
@@ -182,7 +185,7 @@ export function wholeCurve(f: ScreenFacts, w: Screens['wholeCurve']): boolean {
  * 2026-11-29: $Epstein and $WOLF21, both 68 SOL, held, then bots painted the chart and it was pushed to everyone).
  * Of 1,909 launches in that band in the week to 28 Nov, none was trading over 500 SOL a day later; no runner-list coin
  * has a creator buy in it; the six pushes that had one all died. A creator who took the whole curve (85+) and held is
- * not refused here ($FOOD, a real runner). Not recorded: not judged.
+ * not refused here: the whole-curve screen's since v317 ($FOOD). Not recorded: not judged.
  */
 export function heavyCreator(f: ScreenFacts, h: Screens['heavyCreator']): boolean {
   return f.devBuySol !== null && f.devBuySol >= h.devBuySolFrom && f.devBuySol < h.devBuySolBelow;

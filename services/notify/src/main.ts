@@ -27,6 +27,7 @@ import { ALARM_LOOP_MS, alarmMemory, checkAlarms, JUDGE_VENDOR_OF_ROLE } from '.
 import { checkHealth, HEALTH_LOOP_MS, healthMemory } from './health-alarm.ts';
 import { checkJunk, JUNK_LOOP_MS, junkMemory } from './junk.ts';
 import { checkLaunches, queuePicks } from './launch.ts';
+import { queueSubjectNews } from './subject-news.ts';
 import { queueComebacks } from './comeback-push.ts';
 import { queueRaces } from './pvp-race-push.ts';
 import { claimPotBuys, NO_POT, runPotBuys, runPotSells, type PotEnv } from './pot.ts';
@@ -34,6 +35,7 @@ import { loadNotifyConfig } from './config.ts';
 import { checkBlowingUp } from './blowing-up.ts';
 import { checkCreatorBuyers, type CreatorState } from './creator-buyers.ts';
 import { deliverGroups, deliverQueued } from './deliver.ts';
+import { earlyScreen } from './early-screen.ts';
 import { checkStarred } from './starred.ts';
 import { pacer, serve } from './http.ts';
 import { checkMarket, type MarketPorts } from './market.ts';
@@ -126,6 +128,8 @@ const deps = {
   answers,
   log: (msg: string, fields: Record<string, unknown>) => log('info', msg, fields),
   owner: DEFAULT_POLICY.owner,
+  /* The early pick's push, screened at delivery as the launch push is where it is made (early-screen.ts). */
+  earlyScreen: earlyScreen(db, P, Date.now, (msg, f) => log('info', msg, f)),
 };
 
 serve(cfg.allowedOrigins, async (req) => {
@@ -162,6 +166,7 @@ if (cfg.notifyOn) {
   /* THE ONE PUSH (2026-10-20, launch.ts): a coin just launched and picked for a For You post, to everyone. Every other kind below is listed only. */
   every(P.pipelineLoopMs, 'launch alerts', () => checkLaunches(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f), onPushed }));
   /* ★ An older coin that woke when its poster posted again (comeback-push.ts, Policy.runnerLink.comeback): pushed once per post and coin. */
+  every(P.pipelineLoopMs, 'subject news alerts', () => queueSubjectNews(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
   every(P.pipelineLoopMs, 'comeback alerts', () => queueComebacks(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
   every(P.pipelineLoopMs, 'pvp race alerts', () => queueRaces(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
   /* Every pick (launch.ts queuePicks), only to the people who switched it on. */

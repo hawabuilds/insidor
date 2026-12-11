@@ -29,6 +29,7 @@ export function useSearchSelect(after: () => void, query?: () => string) {
     if (item.kind === 'coin') nav.openToken(item.id)
     else if (item.kind === 'post') nav.openPost(item.id)
     else if (item.kind === 'narrative') nav.openNarrative(item.id)
+    else if (item.kind === 'member' && item.id === OWN_PROFILE) nav.go('profile')
     else if (item.kind === 'member') {
       /* The router reads a profile's address (router.tsx `person`): the profile opens inside the app. */
       window.history.pushState(null, '', item.id)
@@ -39,6 +40,9 @@ export function useSearchSelect(after: () => void, query?: () => string) {
     }
   }
 }
+
+/** A member row that is the one searching: it opens their own profile page, not the visitor's view of it. */
+const OWN_PROFILE = 'me'
 
 export function SearchBody({
   q,
@@ -138,13 +142,13 @@ export function SearchBody({
         <div className="pt-1">
           {members.length > 0 && (
             <div className="pb-3">
-              <div className="px-4 pt-2 pb-1.5 text-12 leading-4 text-fg-3">Members</div>
+              <div className="px-4 pt-2 pb-1.5 text-12 leading-4 text-fg-3">People</div>
               <div className="flex flex-col px-1.5">
                 {members.map((m) => (
                   <button
                     key={m.userId}
                     type="button"
-                    onClick={() => onSelect({ kind: 'member', id: profilePath(m) })}
+                    onClick={() => onSelect({ kind: 'member', id: m.isMe ? OWN_PROFILE : profilePath(m) })}
                     className="group flex w-full items-center gap-3 rounded-full px-3.5 py-2.5 text-left transition-colors duration-150 hover:bg-raised"
                   >
                     <Face person={m} size={32} />
@@ -160,6 +164,7 @@ export function SearchBody({
                         <span className="shrink-0">
                           {countWords(m.followers)} {m.followers === 1 ? 'follower' : 'followers'}
                         </span>
+                        {m.isMe && <span className="shrink-0 rounded-pill bg-raised px-1.5 text-fg-3">You</span>}
                       </div>
                     </div>
                   </button>

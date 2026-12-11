@@ -40,6 +40,7 @@ import { PushAsk } from '@/features/notifications/PushAsk'
 import { PAGE_LABELS, PRIMARY_NAV_ITEMS } from './navItems'
 import { HideBar } from '@/features/owner/OwnerPost'
 import { NarrativeHideBar } from '@/features/owner/OwnerNarrative'
+import { KeptPage } from './KeptPage'
 
 export function MobileShell() {
   const nav = useRouter()
@@ -116,7 +117,7 @@ export function MobileShell() {
                 ) : store.wallet.connected || store.wallet.restoring ? (
                   <button
                     type="button"
-                    aria-label={store.wallet.restoring ? 'Wallet, loading' : `Wallet, ${sol(store.balance, 1)} SOL`}
+                    aria-label={store.wallet.restoring && !store.balanceRead ? 'Wallet, loading' : `Wallet, ${sol(store.balance, 1)} SOL`}
                     onClick={() => nav.go('wallet')}
                     className="flex size-11 items-center justify-center text-fg transition-transform active:scale-[0.92]"
                   >
@@ -163,41 +164,33 @@ export function MobileShell() {
           <div className={!r.search && r.page === 'posts' ? 'h-full' : 'hidden'}>
             <PostsMobile />
           </div>
-          {!r.search && r.page === 'narratives' && (
+          <KeptPage show={!r.search && r.page === 'narratives'}>
+            <NarrativesMobile />
+          </KeptPage>
+          <KeptPage show={!r.search && r.page === 'board'}>
+            <BoardView />
+          </KeptPage>
+          <KeptPage show={!r.search && r.page === 'watchlist'}>
+            <WatchlistView />
+          </KeptPage>
+          <KeptPage show={!r.search && r.page === 'wallet'}>
+            <WalletView />
+          </KeptPage>
+          <KeptPage show={!r.search && r.page === 'activity'}>
+            <ActivityView />
+          </KeptPage>
+          <KeptPage show={!r.search && r.page === 'profile' && r.person === null}>
+            <ProfileView />
+          </KeptPage>
+          {/* Another member's profile is their page, read fresh each time it is opened; only the member's own pages are kept. */}
+          {!r.search && r.page === 'profile' && r.person !== null && (
             <div className="h-full animate-view-in">
-              <NarrativesMobile />
+              <PersonProfileView key={r.person} path={r.person} />
             </div>
           )}
-          {!r.search && r.page === 'board' && (
-            <div className="h-full animate-view-in">
-              <BoardView />
-            </div>
-          )}
-          {!r.search && r.page === 'watchlist' && (
-            <div className="h-full animate-view-in">
-              <WatchlistView />
-            </div>
-          )}
-          {!r.search && r.page === 'wallet' && (
-            <div className="h-full animate-view-in">
-              <WalletView />
-            </div>
-          )}
-          {!r.search && r.page === 'activity' && (
-            <div className="h-full animate-view-in">
-              <ActivityView />
-            </div>
-          )}
-          {!r.search && r.page === 'profile' && (
-            <div className="h-full animate-view-in">
-              {r.person !== null ? <PersonProfileView key={r.person} path={r.person} /> : <ProfileView />}
-            </div>
-          )}
-          {!r.search && r.page === 'settings' && (
-            <div className="h-full animate-view-in">
-              <SettingsView />
-            </div>
-          )}
+          <KeptPage show={!r.search && r.page === 'settings'}>
+            <SettingsView />
+          </KeptPage>
           {r.search && <MobileSearch onClose={() => nav.close('search')} slot={null} />}
         </main>
 

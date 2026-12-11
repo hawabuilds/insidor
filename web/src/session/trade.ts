@@ -42,6 +42,7 @@
  * No sign-in token is sent: the phone's trade helper sends none either. The service decides by
  * wallet address (its allowlist) and by the signature on the transaction itself.
  */
+import { noteTraded } from './trade-moves'
 import type { SendOutcome } from '@insidor/contracts/ports/wallet.ts'
 
 const TRADE = ((import.meta.env.VITE_TRADE_URL as string | undefined) ?? '') || '/api/trade'
@@ -179,7 +180,11 @@ export async function sendSigned(signedBase64: string): Promise<{ ok: true; ref:
     return { ok: false, why: SEND_UNCLEAR }
   }
   const sig = r.body.signature
-  if (r.ok && typeof sig === 'string' && sig !== '') return { ok: true, ref: sig }
+  if (r.ok && typeof sig === 'string' && sig !== '') {
+    /* Profiles and catches read this wallet again, past the kept answer, while the trade lands (trade-moves.ts). */
+    noteTraded()
+    return { ok: true, ref: sig }
+  }
   return { ok: false, why: !r.ok && typeof r.body.error === 'string' ? r.body.error : SEND_UNCLEAR }
 }
 

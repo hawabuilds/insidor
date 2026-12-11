@@ -18,6 +18,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { pic } from '@/data/live/read'
+import { keepValue, keptValue } from '@/data/live/kept'
+import { CAP_STALE_MS } from '@/data/live/store'
 import { Dialog, Sheet } from '@/components/ui/Overlay'
 import { Squircle } from '@/components/ui/Squircle'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -48,9 +50,55 @@ session.subscribe(() => {
   }
 })
 
+/*
+ * ★ AND THE NEXT OPEN TOO (the owner, 2026-12-11: "loading information instantly as if it was already
+ * there"). The answers about a wallet or a public profile (keyed by the wallet's address or the
+ * handle, so never drawn for anyone else) are also kept in this browser (data/live/kept.ts) and
+ * drawn on the next open until the fresh answer lands. A wallet's holdings carry their value in
+ * dollars now, so they are drawn only while younger than the market freshness bar; the rest
+ * (catches, sold coins, the posts behind them, a profile card) are drawn up to a day old.
+ */
+const KEPT_ACROSS_OPENS = /^(catches|wallet|sold|sources|profile):/
+const stored = (k: string): { value: unknown } | null => {
+  if (!KEPT_ACROSS_OPENS.test(k)) return null
+  const e = keptValue(`load:${k}`)
+  if (e === undefined || (k.startsWith('wallet:') && Date.now() - e.at > CAP_STALE_MS)) return null
+  return { value: revive(e.body) }
+}
+/* JSON keeps no Set, so a Set field (a catches read's `early`) is written as a tagged list and read back as a Set. */
+const flat = (v: unknown): unknown =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x instanceof Set ? { keptSet: [...x] } : x]))
+    : v
+const revive = (v: unknown): unknown =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(
+        Object.entries(v).map(([k, x]) => [k, x !== null && typeof x === 'object' && Array.isArray((x as { keptSet?: unknown }).keptSet) ? new Set((x as { keptSet: unknown[] }).keptSet) : x]),
+      )
+    : v
+
+function remember(key: string, value: unknown) {
+  if (keptAnswers.size >= KEPT_MAX) keptAnswers.delete(keptAnswers.keys().next().value as string)
+  keptAnswers.set(key, value)
+  if (KEPT_ACROSS_OPENS.test(key)) keepValue(`load:${key}`, flat(value))
+}
+
+/** Ask ahead for a screen not open yet, so it opens on a fresh answer (app/providers/StoreProvider.tsx). Nothing when this visit already has one. */
+export function preload<T>(key: string, ask: () => Promise<T>) {
+  if (keptAnswers.has(key)) return
+  ask().then(
+    (value) => remember(key, value),
+    () => {},
+  )
+}
+
 export function useLoad<T>(key: string | null, ask: () => Promise<T>): [Loaded<T>, () => void] {
-  const kept = (k: string | null): Loaded<T> =>
-    k !== null && keptAnswers.has(k) ? { state: 'ready', value: keptAnswers.get(k) as T } : { state: 'loading' }
+  const kept = (k: string | null): Loaded<T> => {
+    if (k === null) return { state: 'loading' }
+    if (keptAnswers.has(k)) return { state: 'ready', value: keptAnswers.get(k) as T }
+    const s = stored(k)
+    return s === null ? { state: 'loading' } : { state: 'ready', value: s.value as T }
+  }
   const [held, setHeld] = useState<{ key: string | null; loaded: Loaded<T> }>(() => ({ key, loaded: kept(key) }))
   const [turn, setTurn] = useState(0)
   const asker = useRef(ask)
@@ -62,8 +110,7 @@ export function useLoad<T>(key: string | null, ask: () => Promise<T>): [Loaded<T
     setHeld((h) => (h.key === key ? h : { key, loaded: kept(key) }))
     asker.current().then(
       (value) => {
-        if (keptAnswers.size >= KEPT_MAX) keptAnswers.delete(keptAnswers.keys().next().value as string)
-        keptAnswers.set(key, value)
+        remember(key, value)
         if (live) setHeld({ key, loaded: { state: 'ready', value } })
       },
       (error: unknown) => live && setHeld((h) => (h.key === key && h.loaded.state === 'ready' ? h : { key, loaded: { state: 'failed', error } })),

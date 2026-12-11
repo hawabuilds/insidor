@@ -26,8 +26,9 @@
  * claiming things about coins that nobody measured.
  */
 import { hash } from '@/lib/random'
-import type { Account, Call, Holder, MarketTrade, Narrative, Post, PostSource, Token, TradeThesis, ViewsPoint } from '@/types/domain'
-import { pic, read, ReadError } from './read'
+import type { Account, Call, Holder, MarketTrade, Narrative, Post, PostSource, Token, ViewsPoint } from '@/types/domain'
+import { hasKept, keptReply } from './kept'
+import { pic, read, ReadError, replaying } from './read'
 import { liveTradesOf, liveVersion, onLiveTrades, type LiveTick } from './live-trades'
 
 type W = any
@@ -47,6 +48,8 @@ export const narrativeById = new Map<string, Narrative>()
    instants are kept here and the minutes recomputed on every refresh (retime). */
 const postedAt = new Map<string, number>()
 const mintedAt = new Map<string, number>()
+/** When the coin was minted (ms), as a read said; undefined when none has. */
+export const mintedAtOf = (id: string): number | undefined => mintedAt.get(id)
 const firstSeenAt = new Map<string, number>()
 const notifiedAt = new Map<string, number>()
 
@@ -148,6 +151,13 @@ const TRADE_CAP_HOLDS_MS = 20_000
 const tradeCapAt = new Map<string, number>()
 const tradedRecently = (id: string, now = Date.now()) => now - (tradeCapAt.get(id) ?? 0) < TRADE_CAP_HOLDS_MS
 
+/* ★ WHEN A NUMBER ARRIVED. A read from the network arrived now; an answer drawn from what this
+   browser kept from its last open (`hydrateKept`) arrived when it was first read. Every cap stamp
+   goes through this, so a kept cap ages from its own time and `expireCaps` dashes it once it is
+   older than the bar: a number from yesterday is never shown as the cap now. */
+let arrivedAt: number | null = null
+const arrival = () => arrivedAt ?? Date.now()
+
 /** Every launchpad coin has exactly this many tokens, on its curve and after it (mobile coin-cap.ts). */
 const LAUNCHPAD_SUPPLY = 1_000_000_000
 /** Whether "price × a billion" is this coin's cap: the launchpad's mints carry its suffix. */
@@ -186,7 +196,7 @@ const tradePriceAt = new Map<string, number>()
 
 /** A coin's cap as a live quote read at `atMs` (coin-caps, the coin page, a sheet), or made from a trade (`traded`). */
 function setLiveCap(t: Token, usd: number | null, atMs: number, traded = false) {
-  const now = Date.now()
+  const now = arrival()
   if (traded) tradeCapAt.set(t.id, now)
   else if (tradedRecently(t.id, now)) return
   if (usd === null) {
@@ -286,7 +296,6 @@ export function upsertCoin(w: W, opts: { readonly live?: boolean } = {}): Token 
       trades1h: null,
       holders: null,
       ageMin: null,
-      theses: [],
     }
     tokenById.set(address, t)
     TOKENS.push(t)
@@ -307,11 +316,11 @@ export function upsertCoin(w: W, opts: { readonly live?: boolean } = {}): Token 
   /* The cap: a live quote always lands; a projected one only once no live quote holds; the server's
      own dash clears it; a read that did not send it leaves it as it was (and `expireCaps` ages it). */
   const cap = num(w.marketCapUsd)
-  if (opts.live === true && (cap !== null || dashed(w.marketCapUsd))) setLiveCap(t, cap, Date.now())
-  else if ((liveCapUntil.get(address) ?? 0) <= Date.now()) {
+  if (opts.live === true && (cap !== null || dashed(w.marketCapUsd))) setLiveCap(t, cap, arrival())
+  else if ((liveCapUntil.get(address) ?? 0) <= arrival()) {
     if (cap !== null) {
       t.mcap = cap
-      capAt.set(address, Date.now())
+      capAt.set(address, arrival())
     } else if (dashed(w.marketCapUsd)) {
       t.mcap = null
       capAt.delete(address)
@@ -836,6 +845,61 @@ async function loadLanding(pathname: string) {
   else if (kind === 'narratives') await ensureNarrative(id)
 }
 
+/*
+ * ★ THE LAST OPEN, DRAWN AT ONCE. The same reads `hydrate` makes, answered from what this browser
+ * kept (read.ts `replaying`, kept.ts), so the app opens on the lists it last showed while the real
+ * reads go out behind it. True when there was enough to open on (the posts at least).
+ *
+ * What it must not carry over: a price or cap older than the freshness bar (dashed below, and caps
+ * stamped with their own time through `arrival`), the "asked recently" marks (or the real read of
+ * an open post would wait out the throttle), and the next-page positions of the lists (a page
+ * cursor from an old answer would continue the fresh list from the wrong place).
+ */
+/* The reads the app opens on (`hydrate`); kept.ts keeps each one's last answer. */
+const OPEN_READS = [
+  '/rising/fyp',
+  '/rising/fyp/arrivals',
+  '/rising/fyp/matches',
+  '/rising/fyp/sorted?by=trending&window=now',
+  '/rising/fyp/sorted?by=most_viewed&window=today',
+  '/running/coins',
+  '/calls/month',
+  `/coin/solana:${SOL}/market?tf=1m`,
+  ...Object.values(NARRATIVE_SORT).map((k) => `/narratives/default/all?sort=${k}&offset=0`),
+]
+
+export async function hydrateKept(pathname: string): Promise<boolean> {
+  if (!hasKept()) return false
+  /* Every number drawn is stamped with the oldest of the answers this open draws from: never younger than it is. */
+  const [kind, raw] = pathname.split('/').filter(Boolean)
+  const page = raw === undefined ? [] : kind === 'post' ? [`/post/${raw}/sheet`] : kind === 'narratives' ? [`/story/${raw}`, `/story/${raw}/sheet`] : kind === 'coin' ? ['', '/about', '/holders'].map((x) => `/coin/solana:${raw}${x}`) : []
+  const times = [...OPEN_READS, ...page].map((p) => keptReply(p)?.at).filter((x): x is number => x !== undefined)
+  if (times.length === 0) return false
+  arrivedAt = Math.min(...times)
+  let oldest: number | null = null
+  try {
+    oldest = await replaying(async () => {
+      await Promise.allSettled([loadPosts(false), loadNarratives(), loadRunning(), loadCalls(), loadSol(), loadLanding(pathname), loadDesktopColumns()])
+    })
+  } finally {
+    arrivedAt = null
+  }
+  asked.clear()
+  for (const m of [more.trending, more.mostViewed, more.arrivals, more.matches]) Object.assign(m, blankMore())
+  desktopSeeded.arrivals = desktopSeeded.matches = false
+  live.desktop.arrived.clear()
+  for (const m of Object.values(narrativeMore)) m.next = null
+  expireCaps()
+  if (oldest !== null && Date.now() - oldest > CAP_STALE_MS) {
+    for (const t of TOKENS) Object.assign(t, { price: null, change24h: null, liquidity: null, vol24h: null, vol1h: null, trades1h: null })
+  }
+  if (live.newest.length === 0 && live.trending.length === 0) return false
+  live.loadedAt = Date.now()
+  live.ready = true
+  retime()
+  return true
+}
+
 export async function hydrate(pathname: string) {
   await settle({
     posts: loadPosts(false),
@@ -874,29 +938,33 @@ async function loadWallet() {
   try {
     const w = await read(`/wallet/${encodeURIComponent(address)}?range=24h${Date.now() < freshUntil ? '&fresh=1' : ''}`)
     if (walletAddress !== address) return
-    if (w?.kind !== 'read') throw new Error('unavailable')
-    const positions: WalletRead['positions'] = []
-    for (const h of Array.isArray(w.holdings) ? w.holdings : []) {
-      /* Wrapped SOL is SOL; it is not a coin position. */
-      if (!h || typeof h.address !== 'string' || h.address === SOL) continue
-      const coin = upsertCoin({ address: h.address, ticker: h.ticker, name: h.name, imageUrl: h.imageUrl, priceUsd: h.priceUsd?.v, priceChange24h: h.change?.v })
-      const amount = Number(h.amount)
-      if (!coin || !Number.isFinite(amount) || typeof h.decimals !== 'number') continue
-      const known = h.profit?.kind === 'known'
-      positions.push({
-        tokenId: coin.id,
-        tokens: amount / 10 ** h.decimals,
-        costSol: known && typeof h.profit.costSol === 'number' ? h.profit.costSol : null,
-        amount: String(h.amount),
-        decimals: h.decimals,
-        gainUsd: known ? num(h.profit.usd) : null,
-      })
-    }
-    live.walletRead = { address, at: Date.now(), sol: num(w.solBalance?.v), positions, totalUsd: num(w.totalUsd), notShown: num(w.notShown) ?? 0, failed: false }
+    takeWallet(address, w, Date.now())
   } catch {
     if (walletAddress !== address) return
     live.walletRead = live.walletRead?.address === address ? { ...live.walletRead, failed: true } : { address, at: Date.now(), sol: null, positions: [], totalUsd: null, notShown: 0, failed: true }
   }
+}
+
+function takeWallet(address: string, w: W, at: number) {
+  if (w?.kind !== 'read') throw new Error('unavailable')
+  const positions: WalletRead['positions'] = []
+  for (const h of Array.isArray(w.holdings) ? w.holdings : []) {
+    /* Wrapped SOL is SOL; it is not a coin position. */
+    if (!h || typeof h.address !== 'string' || h.address === SOL) continue
+    const coin = upsertCoin({ address: h.address, ticker: h.ticker, name: h.name, imageUrl: h.imageUrl, priceUsd: h.priceUsd?.v, priceChange24h: h.change?.v })
+    const amount = Number(h.amount)
+    if (!coin || !Number.isFinite(amount) || typeof h.decimals !== 'number') continue
+    const known = h.profit?.kind === 'known'
+    positions.push({
+      tokenId: coin.id,
+      tokens: amount / 10 ** h.decimals,
+      costSol: known && typeof h.profit.costSol === 'number' ? h.profit.costSol : null,
+      amount: String(h.amount),
+      decimals: h.decimals,
+      gainUsd: known ? num(h.profit.usd) : null,
+    })
+  }
+  live.walletRead = { address, at, sol: num(w.solBalance?.v), positions, totalUsd: num(w.totalUsd), notShown: num(w.notShown) ?? 0, failed: false }
 }
 
 /** Whose wallet to keep read: the signed-in member's address, or null when nobody is signed in. */
@@ -904,7 +972,21 @@ export function watchWallet(address: string | null) {
   if (address === walletAddress) return
   walletAddress = address
   live.walletRead = null
-  if (address !== null) void loadWallet()
+  if (address === null) return
+  /* The wallet as this browser last read it, while it is younger than the market freshness bar (its
+     coins carry their value now): drawn at once, then read fresh. An older one waits for the read. */
+  const kept = keptReply(`/wallet/${encodeURIComponent(address)}?range=24h`)
+  if (kept !== undefined && Date.now() - kept.at < CAP_STALE_MS) {
+    arrivedAt = kept.at
+    try {
+      takeWallet(address, kept.body, kept.at)
+    } catch {
+      live.walletRead = null
+    } finally {
+      arrivedAt = null
+    }
+  }
+  void loadWallet()
 }
 
 let rounds = 0
@@ -1035,35 +1117,15 @@ export function ensureCoin(id: string): Promise<void> {
       if (count !== null) t.holders = count
     }
   })
-  const theses = read(`${key}/theses`).then((w) => {
-    const t = tokenById.get(id)
-    if (!t || !Array.isArray(w?.theses)) return
-    t.theses = w.theses.map(thesisOf).filter(Boolean) as TradeThesis[]
-  })
-  return Promise.allSettled([base, about, holders, theses]).then(() => undefined)
-}
-
-function thesisOf(w: W): TradeThesis | null {
-  if (!w || typeof w.text !== 'string') return null
-  const at = when(w.at ?? w.postedAt)
-  return {
-    id: String(w.id ?? w.text.slice(0, 24)),
-    trader: String(w.handle ?? w.author ?? w.trader ?? 'member'),
-    hue: hash(String(w.handle ?? w.id ?? w.text)) % 360,
-    /* Unknown is a dash, never "$0" (the store's first rule). */
-    entryMcap: num(w.entryMarketCapUsd ?? w.marketCapUsd),
-    text: w.text,
-    postedMin: at === null ? 0 : minutesSince(at),
-    side: w.side === 'exit' ? 'exit' : 'long',
-  }
+  return Promise.allSettled([base, about, holders]).then(() => undefined)
 }
 
 export type MarketTf = '1m' | '5m' | '15m' | '1h' | '4h' | '1D'
-/** One fill at its dollar price, for the 1s view's candles; t in ms. */
-export type Fill = { t: number; p: number }
+/** One fill at its dollar price and the dollars it moved (when known), for the 1s view's candles; t in ms. */
+export type Fill = { t: number; p: number; u?: number }
 export type Market = {
   /** Candles in USD per coin, oldest first; t in ms. The read's, with the live trades since laid over. */
-  candles: { t: number; o: number; h: number; l: number; c: number }[]
+  candles: { t: number; o: number; h: number; l: number; c: number; v?: number }[]
   /** Newest first, ages counted now. */
   trades: MarketTrade[]
   /** Every fill held (the read's and the live ones), oldest first. */
@@ -1101,15 +1163,18 @@ function withLive(id: string, tf: MarketTf, r: MarketRead): Omit<Market, 'trades
     const price = x.p as number
     const bucket = Math.floor(x.t / period) * period
     const last = candles[candles.length - 1]
+    /* A live trade's dollars join its candle's volume only where the read recorded volume: a candle
+       without it stays without it, never a volume of just the trades since. */
+    const dollars = price * x.k
     if (last === undefined) candles.push({ t: bucket, o: price, h: price, l: price, c: price })
-    else if (bucket === last.t) candles[candles.length - 1] = { ...last, h: Math.max(last.h, price), l: Math.min(last.l, price), c: price }
-    else if (bucket > last.t) candles.push({ t: bucket, o: last.c, h: Math.max(last.c, price), l: Math.min(last.c, price), c: price })
+    else if (bucket === last.t) candles[candles.length - 1] = { ...last, h: Math.max(last.h, price), l: Math.min(last.l, price), c: price, ...(last.v === undefined ? {} : { v: last.v + dollars }) }
+    else if (bucket > last.t) candles.push({ t: bucket, o: last.c, h: Math.max(last.c, price), l: Math.min(last.c, price), c: price, ...(last.v === undefined ? {} : { v: dollars }) })
   }
   const laid: HeldTrade[] = fresh
     .map((x) => ({ tx: x.x, side: x.s === 's' ? ('sell' as const) : ('buy' as const), usd: (x.p as number) * x.k, tokens: x.k, priceUsd: x.p, capUsd: x.c, at: x.t, maker: x.w }))
     .reverse()
   const held = [...laid, ...r.trades]
-  const fills: Fill[] = held.flatMap((x) => (x.at !== null && x.priceUsd !== null && x.priceUsd > 0 ? [{ t: x.at, p: x.priceUsd }] : [])).sort((a, b) => a.t - b.t)
+  const fills: Fill[] = held.flatMap((x) => (x.at !== null && x.priceUsd !== null && x.priceUsd > 0 ? [{ t: x.at, p: x.priceUsd, ...(x.usd !== null && x.usd >= 0 ? { u: x.usd } : {}) }] : [])).sort((a, b) => a.t - b.t)
   return { candles, held, fills, readCandles: r.candles.length, why: r.why, at: r.at }
 }
 
@@ -1121,7 +1186,9 @@ export function getMarket(id: string, tf: MarketTf): Market | undefined {
     read(`/coin/solana:${encodeURIComponent(id)}/market?tf=${tf}`).then(
       (w) => {
         const t = tokenById.get(id)
-        const candles = (Array.isArray(w?.candles) ? w.candles : []).filter((c: W) => c && typeof c.t === 'number' && typeof c.c === 'number')
+        const candles = (Array.isArray(w?.candles) ? w.candles : [])
+          .filter((c: W) => c && typeof c.t === 'number' && typeof c.c === 'number')
+          .map((c: W) => ({ t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, ...(typeof c.v === 'number' && c.v >= 0 ? { v: c.v } : {}) }))
         const trades: HeldTrade[] = (Array.isArray(w?.trades) ? w.trades : []).slice(0, READ_TRADES).map((x: W) => ({
           tx: typeof x.tx === 'string' ? x.tx : null,
           side: x.side === 'sell' ? 'sell' : 'buy',

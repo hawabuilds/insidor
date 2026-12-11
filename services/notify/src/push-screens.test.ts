@@ -134,13 +134,16 @@ test('no reading, no pool or no buys count: not judged', () => {
   assert.equal(fakePrice({ ...NO_FACTS, readingCapUsd: 336_820_347, poolUsd: 1_314_572, buys1h: null }, S.pool), false);
 });
 
-test('★ a creator who bought the whole curve and sold at once is refused; one who held is not', () => {
+test('★ a creator who bought the whole curve is refused, sold or held (v317); with heldToo off, only sold', () => {
   /* $Bedlington 6sZYmv (28 Nov 15:36): creator 86.07 SOL, sold in the first minute; $222.9K pushed, $2.5K at 15:49. */
   const bed: ScreenFacts = { ...NO_FACTS, devBuySol: 86.067926047, devSold: true, othersShare: 0.15 };
   assert.equal(wholeCurve(bed, S.wholeCurve), true);
   assert.equal(screenPush(bed, 222_866, NOW, S).refused, 'whole_curve');
-  /* $FOOD s1htGM (16 Nov, a real runner): the same 85 SOL opening buy, the creator held. */
-  assert.equal(wholeCurve({ ...bed, devBuySol: 85.01, devSold: false }, S.wholeCurve), false);
+  /* $QOGE DXdzFa (11 Dec 07:50, a model push at $26.8K): 86.07 SOL, held, rugged from $122K. The owner: $FOOD and $AMOR too. */
+  const qoge: ScreenFacts = { ...bed, devSold: false, othersShare: 0.01 };
+  assert.equal(wholeCurve(qoge, S.wholeCurve), true);
+  assert.equal(screenPush(qoge, 26_834, NOW, S).refused, 'whole_curve');
+  assert.equal(wholeCurve(qoge, { ...S.wholeCurve, heldToo: false }), false, 'v272: the sale was needed');
   /* An ordinary creator buy that was sold: the bundle screen's business, not this one's. */
   assert.equal(wholeCurve({ ...bed, devBuySol: 3.5 }, S.wholeCurve), false);
   /* Sale not seen: not judged. */
@@ -156,9 +159,9 @@ test('★ a creator who opened with 40 to 85 SOL is refused, sold or held; 85+ h
   assert.equal(heavyCreator({ ...wolf, devSold: true }, S.heavyCreator), true);
   assert.equal(heavyCreator({ ...wolf, devBuySol: 40 }, S.heavyCreator), true);
   assert.equal(heavyCreator({ ...wolf, devBuySol: 39.99 }, S.heavyCreator), false);
-  /* $FOOD s1htGM, a real runner: the whole 85 SOL curve, held. Not refused. */
+  /* The whole 85 SOL curve, held ($FOOD): not this screen's, the whole-curve screen's (v317). */
   assert.equal(heavyCreator({ ...wolf, devBuySol: 85.01 }, S.heavyCreator), false);
-  assert.equal(screenPush({ ...wolf, devBuySol: 85.01 }, 47_507, NOW, S).refused, null);
+  assert.equal(screenPush({ ...wolf, devBuySol: 85.01 }, 47_507, NOW, S).refused, 'whole_curve');
   /* Not recorded: not judged. */
   assert.equal(heavyCreator({ ...wolf, devBuySol: null }, S.heavyCreator), false);
 });

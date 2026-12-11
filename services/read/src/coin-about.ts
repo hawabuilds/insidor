@@ -364,6 +364,15 @@ function postOf(r: Row): Record<string, unknown> | null {
 export const NOTIFIED_SQL = `select (extract(epoch from notified_at) * 1000)::float8 as at, mc_usd from public.coin_notified where address = $1`;
 
 /**
+ * ★ THE POST OUR PUSH SHOWED FOR THIS COIN (0172 coin_call_alert's post; the owner, 2026-12-11: a catch "showing the
+ * promotional post not the post that started that narrative"). Since 0224 the push walks back to where the story began
+ * and skips the coin's own promotion (services/notify story-root.ts); a profile's catch shows that same post, so what
+ * members were told and what a profile shows never differ. Null when we never pushed the coin. Filtered by address,
+ * which the view's own index answers (0212).
+ */
+export const STORY_POST_SQL = `select item_id from public.coin_call_alert where address = $1`;
+
+/**
  * ★ A PAGE OPEN IS WRITTEN DOWN, AT MOST ONCE PER COIN EVERY `OPEN_NOTE_GAP_MS` IN THIS PROCESS
  * (0193 internal.coin_opened, through public.note_coin_opened): the runner re-reads the post a coin
  * links while people look at it (work/linked-reread.ts). The page asks for this read on every open
@@ -394,7 +403,7 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
   const address = typeof held?.['address'] === 'string' ? held['address'] : assetKey.slice('solana:'.length);
   noteOpened(address, deps, Date.now());
 
-  const [rows, posts, story, profile, holders, notified, linked] = await Promise.all([
+  const [rows, posts, story, profile, holders, notified, linked, pushedPost] = await Promise.all([
     deps.db.query(ABOUT_SQL, [assetKey]),
     deps.db.query(POSTS_SQL, [address]),
     deps.db.query(COIN_STORY_SQL, [address]),
@@ -413,7 +422,9 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
         ),
     deps.db.query(NOTIFIED_SQL, [address]).catch(() => []),
     deps.db.query(LINKED_POST_SQL, [assetKey]).catch(() => []),
+    deps.db.query(STORY_POST_SQL, [address]).catch(() => []),
   ]);
+  const storyPostId = text(pushedPost[0]?.['item_id']);
   /* No narrative names the coin: the one its posts are in, if one has formed. */
   const postIds = posts.flatMap((r) => (typeof r['item_id'] === 'string' ? [r['item_id']] : []));
   const postsStory = text(story[0]?.['story_id']) !== null || postIds.length === 0 ? null : text((await deps.db.query(POSTS_STORY_SQL, [postIds]).catch(() => []))[0]?.['story_id']);
@@ -448,6 +459,8 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
       storyId: text(story[0]?.['story_id']) ?? postsStory,
       /* When we first pushed it to phones and at what market cap; null when we never did. */
       notified: toldAt === null ? null : { at: toldAt, marketCapUsd: toldCap },
+      /* The post our push showed: where the coin's story started (STORY_POST_SQL); null when never pushed. */
+      storyPostId,
     }),
   };
 }

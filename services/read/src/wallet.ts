@@ -53,10 +53,13 @@ import type { WalletPolicy } from '@insidor/contracts/policy.ts';
 import { NATIVE, positionsFrom, profitOf, type Balances, type Profit, type Trade } from '@insidor/chain-portfolio';
 import type { CoinQuote } from '@insidor/market-dexscreener';
 
+import { holdingsToHide, tickerKey } from './airdrops.ts';
 import { caughtEarly, catchStats, entryAndPeak, firstBuys, SIGHTINGS_SQL, sightingsFrom, type CaughtCoin } from './catches.ts';
+import { roundsOf, totalWire, type CoinRounds } from './coin-totals.ts';
 import { createHoldingPrices } from './holding-prices.ts';
 import type { Logger } from './log.ts';
 import type { Db, Row } from './queries.ts';
+import { scamAmong } from './scam-coins.ts';
 import { beforeOf, TRADES_PAGE, TRADES_SQL, tradesPage } from './trade-history.ts';
 
 /* A coin's one confident narrative: its page names exactly this coin. */
@@ -82,6 +85,15 @@ select c.address, c.story_id, (extract(epoch from c.created_at) * 1000)::bigint 
  order by c.created_at desc`;
 
 /* A wallet's landed buys and sells, newest `$2` (trade_landed_idx, 0109), turned oldest first in code. */
+/* The coins we told members about under these tickers (0172): a coin of the same ticker at another address is a copy (airdrops.ts). */
+export const PUSHED_TICKERS_SQL = `
+select distinct lower(a.symbol) as ticker, al.address
+  from public.coin_call_alert al
+  join public.asset a on a.asset_key = 'solana:' || al.address
+ where a.symbol is not null`;
+/** How long the pushed coins' tickers are kept before they are read again, in the background. */
+const PUSHED_KEEP_MS = 600_000;
+
 export const LANDED_TRADES_SQL = `
 select kind, mint, in_amount::text as in_amount, out_amount::text as out_amount, (extract(epoch from settled_at) * 1000)::bigint as at
   from public.trade
@@ -190,6 +202,34 @@ export function createWallet(deps: WalletDeps) {
     keepMs: PRICE_KEEP_MS,
   });
 
+  /*
+   * ★ THE PUSHED COINS' TICKERS ARE KEPT, NEVER READ ON A WALLET OPEN (2026-12-11). Asked per wallet, the join over
+   * every notification ever queued (coin_call_alert, one row per member per push) took 13-22 s cold, and every
+   * profile and wallet waited on it: the owner's "my profile takes a long while to update". The list is a few hundred
+   * coins and changes a few times an hour, so it is read in the background at most once a `PUSHED_KEEP_MS`, and a
+   * wallet read uses the list held. Before the first read lands the copy rule just has no pushed coins to compare
+   * against — the bought-here and scam rules still hold.
+   */
+  let pushedHeld: { at: number; rows: readonly Row[] } | null = null;
+  let pushedReading = false;
+  function pushedTickers(): readonly Row[] {
+    const now = deps.now();
+    if (!pushedReading && (pushedHeld === null || now - pushedHeld.at >= PUSHED_KEEP_MS)) {
+      pushedReading = true;
+      deps.db.query(PUSHED_TICKERS_SQL, []).then(
+        (rows) => {
+          pushedHeld = { at: deps.now(), rows };
+          pushedReading = false;
+        },
+        (e: unknown) => {
+          pushedReading = false;
+          deps.log.info('pushed tickers not read', { err: e instanceof Error ? e.message : String(e) });
+        },
+      );
+    }
+    return pushedHeld?.rows ?? [];
+  }
+
   async function read(address: string, range: Range): Promise<{ status: number; body: string }> {
     if (deps.reader === null) return json(200, { kind: 'unavailable', why: 'not_reported' });
     let balances: Balances;
@@ -209,10 +249,14 @@ export function createWallet(deps: WalletDeps) {
 
     /* Cost basis: this wallet's landed trades in Insidor. A failed read is said, never a zero. */
     let positions: ReturnType<typeof positionsFrom> = new Map();
+    let rounds: ReadonlyMap<string, CoinRounds> = new Map();
     let historyRead = false;
     try {
       const rows = await deps.db.query(LANDED_TRADES_SQL, [address, deps.policy.tradesRead]);
-      positions = positionsFrom(tradesFromRecord(rows, new Map(balances.tokens.map((t) => [t.mint, t.decimals]))));
+      const trades = tradesFromRecord(rows, new Map(balances.tokens.map((t) => [t.mint, t.decimals])));
+      positions = positionsFrom(trades);
+      /* Every round on each coin, for the total beside the holding's gain (coin-totals.ts). */
+      rounds = roundsOf(trades);
       historyRead = true;
     } catch (e) {
       deps.log.info('wallet trades unavailable', { err: e instanceof Error ? e.message : String(e) });
@@ -225,7 +269,7 @@ export function createWallet(deps: WalletDeps) {
     const narrativeOf = new Map(narratives.map((r: Row) => [str(r['address']) ?? '', { storyId: str(r['story_id']), title: str(r['title']) }]));
     const nameOf = new Map(names.map((r: Row) => [str(r['address']) ?? '', { name: str(r['name']), ticker: str(r['ticker']) }]));
 
-    const holdings = balances.tokens.map((t) => {
+    const all = balances.tokens.map((t) => {
       const p = prices.get(t.mint);
       const q = p?.quote ?? undefined;
       const held = units(t.amount, t.decimals);
@@ -251,9 +295,45 @@ export function createWallet(deps: WalletDeps) {
         valueUsd: measured(valueUsd, why),
         change: measured(change, q === undefined ? 'no_market' : 'not_reported'),
         profit: profitWire(profit, solUsd, historyRead),
+        /* Sold before and bought back: the whole result on the coin, every round (coin-totals.ts). Null: same as profit. */
+        total: historyRead ? totalWire(rounds.get(t.mint), profit, solUsd) : null,
         story: narrative !== undefined && narrative.storyId !== null && narrative.title !== null ? { storyId: narrative.storyId, title: narrative.title } : null,
       };
-    }).sort((a, b) => (b.valueUsd.v ?? -1) - (a.valueUsd.v ?? -1));
+    });
+
+    /* Scam coins dropped in unasked and empty rows are left out, from the list and from every total
+       (airdrops.ts). Without our trade record we cannot say what was bought here, so then only the
+       empty rows go: an outage is not a claim. */
+    const keys = [...new Set(all.map((h) => tickerKey(h.ticker)).filter((k): k is string => k !== null))];
+    const [pushedRows, scam] = historyRead
+      ? await Promise.all([
+          Promise.resolve(keys.length === 0 ? ([] as Row[]) : pushedTickers().filter((r) => keys.includes(String(r['ticker'])))),
+          scamAmong(deps.db, all.map((h) => h.address)).catch(() => new Set<string>()),
+        ])
+      : [[] as Row[], new Set<string>()];
+    const pushed = new Map<string, Set<string>>();
+    for (const r of pushedRows) {
+      const k = str(r['ticker']);
+      const a = str(r['address']);
+      if (k === null || a === null) continue;
+      if (!pushed.has(k)) pushed.set(k, new Set());
+      pushed.get(k)!.add(a);
+    }
+    const hide = holdingsToHide(
+      all.map((h) => ({
+        address: h.address,
+        ticker: h.ticker,
+        amount: h.amount,
+        boughtHere: positions.has(h.address),
+        unpricedWhy: h.priceUsd.v === null ? h.priceUsd.why ?? null : null,
+        valueUsd: h.valueUsd.v,
+      })),
+      pushed,
+      historyRead ? scam : new Set(),
+    );
+    const holdings = all
+      .filter((h) => (historyRead ? !hide.has(h.address) : !/^0+$/.test(h.amount)))
+      .sort((a, b) => (b.valueUsd.v ?? -1) - (a.valueUsd.v ?? -1));
 
     /* Pictures only for the coins shown, biggest first: the coin's own, from the chain. */
     const shown = holdings.slice(0, deps.policy.holdingsShown);

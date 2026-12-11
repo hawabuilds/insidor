@@ -44,14 +44,33 @@ import { AUTO_BUY_OPEN } from '@/lib/features'
 
 /*
  * A gain is a number only where the coin was bought in Insidor: that is the only cost the read
- * service knows. For anything else the cost is unknown, so the gain is a dash with its reason,
- * never 0 and never worked out from a guess.
+ * service knows. For anything else the cost is unknown, and the row says nothing about it — the
+ * owner (2026-12-11): no "cost not known", no "not bought here". Never 0, never a guess: the
+ * cost and gain lines are simply left out, and the amount and value still stand.
  */
-const NOT_BOUGHT_HERE = '— not bought here'
 const gainWords = (pnl: number | null, pnlPct: number | null, digits = 0) =>
-  pnl === null || pnlPct === null ? NOT_BOUGHT_HERE : `${pnl >= 0 ? '+' : '-'}${sol(Math.abs(pnl), 2)} SOL (${pct(pnlPct, digits)})`
+  pnl === null || pnlPct === null ? null : `${pnl >= 0 ? '+' : '-'}${sol(Math.abs(pnl), 2)} SOL (${pct(pnlPct, digits)})`
 const gainTone = (pnl: number | null) => (pnl === null ? 'text-fg-3' : pnl >= 0 ? 'text-up' : 'text-down')
-const paidWords = (cost: number | null) => (cost === null ? 'cost not known' : `${sol(cost, 2)} in`)
+/** " · 1.20 in" after the amount when the cost is known; nothing otherwise. */
+/**
+ * The wallet's own SOL, shown under its coins in the same tile as a coin's logo (CoinImage: same corner
+ * radius per size, same inset ring) so the row reads as one more holding. The mark is a local file
+ * (public/icons/solana.svg): no logo is fetched at run time for the one asset every wallet holds.
+ */
+function SolMark({ size }: { size: number }) {
+  const r = size <= 20 ? 4 : size <= 40 ? 6 : 8
+  return (
+    <span
+      aria-hidden
+      className="inline-flex shrink-0 items-center justify-center rounded-coin bg-black ring-1 ring-inset ring-line"
+      style={{ width: size, height: size, borderRadius: r }}
+    >
+      <img src="/icons/solana.svg" alt="" width={Math.round(size * 0.56)} height={Math.round(size * 0.44)} decoding="async" />
+    </span>
+  )
+}
+
+const paidSuffix = (cost: number | null) => (cost === null ? '' : ` · ${sol(cost, 2)} in`)
 const noGainToShare = () => toast.info('No gain to share', { id: 'flex', description: "This coin wasn't bought in Insidor, so its cost isn't known.", duration: 2800 })
 
 export function WalletView() {
@@ -66,7 +85,7 @@ export function WalletView() {
     trade,
   } = useStore()
   /* The wallet's trades made through Insidor (session/tradeHistory.ts), and the service's answer on auto-buy. */
-  const trades = useTradeHistory(signedIn && wallet.connected ? wallet.address : null)
+  const trades = useTradeHistory(signedIn && wallet.readable ? wallet.address : null)
   const autoBuy = useAutoBuy(signedIn && wallet.connected ? wallet.address : null)
   const nav = useNav()
   const isDesktop = useMediaQuery('(min-width: 1024px)')
@@ -122,8 +141,9 @@ export function WalletView() {
   }, [positions, tick, holdingSort])
 
 
-  /* Coming back with the session: a moment of loading, not a "Connect a wallet" page. */
-  if (signedIn && wallet.restoring) {
+  /* Coming back with the session: a moment of loading, not a "Connect a wallet" page. A member this
+     browser remembers is drawn at once from their address instead (session/session.ts `readAs`). */
+  if (signedIn && wallet.restoring && !wallet.readable) {
     return (
       <div className={frame}>
         <div className="flex flex-1 items-center justify-center py-24" aria-busy="true" aria-label="Loading wallet">
@@ -133,7 +153,7 @@ export function WalletView() {
     )
   }
 
-  if (!signedIn || !wallet.connected) {
+  if (!signedIn || (!wallet.connected && !wallet.readable)) {
     return (
       <div className={frame}>
         <EmptyState
@@ -253,13 +273,13 @@ export function WalletView() {
               <span className="ios-subhead text-fg-3">
                 <LiveNum>{usd(inUsd(totalSol), 2)}</LiveNum>
               </span>
-              {rows.length > 0 && (
+              {rows.length > 0 && totalPnlPct !== null && (
                 <span
                   className={`inline-flex items-center rounded-pill px-2.5 py-0.5 text-12 leading-4 font-normal ${
                     totalPnl === null ? 'bg-raised text-fg-3' : totalPnl >= 0 ? 'bg-up-soft text-up' : 'bg-down-soft text-down'
                   }`}
                 >
-                  {totalPnlPct === null ? NOT_BOUGHT_HERE : pct(totalPnlPct, 1)}
+                  {pct(totalPnlPct, 1)}
                 </span>
               )}
             </div>
@@ -344,19 +364,33 @@ export function WalletView() {
                               <div className="min-w-0">
                                 <div className="ios-callout truncate font-normal text-fg">${t.ticker}</div>
                                 <div className="ios-footnote mt-0.5 truncate text-fg-3">
-                                  {compact(p.tokens)} · {paidWords(p.costSol)}
+                                  {compact(p.tokens)}{paidSuffix(p.costSol)}
                                 </div>
                               </div>
                             </div>
 
                             <div className="shrink-0 text-right whitespace-nowrap">
                               <div className="ios-callout font-normal text-fg">{sol(v, 2)} SOL</div>
-                              <div className={`ios-footnote mt-0.5 ${gainTone(pnl)}`}>{gainWords(pnl, pnlPct)}</div>
+                              {gainWords(pnl, pnlPct) !== null && <div className={`ios-footnote mt-0.5 ${gainTone(pnl)}`}>{gainWords(pnl, pnlPct)}</div>}
                             </div>
                           </button>
                         </li>
                       ))}
                     </ul>
+                  </Squircle>
+                )}
+                {balanceRead && (
+                  <Squircle cornerRadius={24} cornerSmoothing={0.6} className="mt-3 overflow-hidden bg-surface">
+                    <div className="flex items-center justify-between gap-3.5 px-4 py-4">
+                      <div className="flex min-w-0 items-center gap-3.5">
+                        <SolMark size={42} />
+                        <div className="ios-callout truncate font-normal text-fg">SOL</div>
+                      </div>
+                      <div className="shrink-0 text-right whitespace-nowrap">
+                        <div className="ios-callout font-normal text-fg">{sol(balance, 2)} SOL</div>
+                        <div className="ios-footnote mt-0.5 text-fg-3"><LiveNum align="right">{usd(inUsd(balance), 2)}</LiveNum></div>
+                      </div>
+                    </div>
                   </Squircle>
                 )}
               </div>
@@ -370,7 +404,7 @@ export function WalletView() {
 
             {tab === 'history' && (
               <div key="m-history" className="mt-5 animate-view-in">
-                <TradeHistoryList address={wallet.connected ? wallet.address : null} filter={historyFilter} onFilter={setHistoryFilter} onOpenCoin={nav.openToken} />
+                <TradeHistoryList address={wallet.readable ? wallet.address : null} filter={historyFilter} onFilter={setHistoryFilter} onOpenCoin={nav.openToken} />
               </div>
             )}
           </section>
@@ -395,10 +429,12 @@ export function WalletView() {
                   <div className="ios-caption-1 text-fg-3">Position value</div>
                   <div className="ios-title-2 mt-1 font-normal text-fg">{sol(activeHolding.v, 2)} SOL</div>
                 </div>
-                <div className="text-right">
-                  <div className="ios-caption-1 text-fg-3">Unrealized PnL</div>
-                  <div className={`ios-callout mt-1 font-normal ${gainTone(activeHolding.pnl)}`}>{gainWords(activeHolding.pnl, activeHolding.pnlPct)}</div>
-                </div>
+                {gainWords(activeHolding.pnl, activeHolding.pnlPct) !== null && (
+                  <div className="text-right">
+                    <div className="ios-caption-1 text-fg-3">Unrealized PnL</div>
+                    <div className={`ios-callout mt-1 font-normal ${gainTone(activeHolding.pnl)}`}>{gainWords(activeHolding.pnl, activeHolding.pnlPct)}</div>
+                  </div>
+                )}
               </Squircle>
 
               <div>
@@ -709,16 +745,20 @@ export function WalletView() {
                         <div className="text-right whitespace-nowrap">
                           <div className="text-14 font-medium leading-4 text-fg">{sol(v, 2)} SOL</div>
                           <div className="mt-1.5 text-12 leading-4 text-fg-4">
-                            <LiveNum align="right">{`≈ ${usd(inUsd(v), 0)}`}</LiveNum> · {paidWords(p.costSol)}
+                            <LiveNum align="right">{`≈ ${usd(inUsd(v), 0)}`}</LiveNum>{paidSuffix(p.costSol)}
                           </div>
                         </div>
 
                         <div className={`text-right whitespace-nowrap ${gainTone(pnl)}`}>
-                          <div className="text-14 font-medium leading-4">{pnl === null ? '—' : `${pnl >= 0 ? '+' : '-'}${sol(Math.abs(pnl), 2)} SOL`}</div>
-                          <div className="mt-1.5 text-12 leading-4">
-                            {pnl === null || pnlPct === null || gainMultiple === null ? 'not bought here' : gainMultiple >= 2 ? multiple(gainMultiple) : pct(pnlPct, 1)}
-                            {pnl !== null && gainUsd !== null && ` · ${gainUsd >= 0 ? '+' : '-'}${usd(Math.abs(gainUsd), 2)}`}
-                          </div>
+                          {pnl !== null && pnlPct !== null && gainMultiple !== null && (
+                            <>
+                              <div className="text-14 font-medium leading-4">{`${pnl >= 0 ? '+' : '-'}${sol(Math.abs(pnl), 2)} SOL`}</div>
+                              <div className="mt-1.5 text-12 leading-4">
+                                {gainMultiple >= 2 ? multiple(gainMultiple) : pct(pnlPct, 1)}
+                                {gainUsd !== null && ` · ${gainUsd >= 0 ? '+' : '-'}${usd(Math.abs(gainUsd), 2)}`}
+                              </div>
+                            </>
+                          )}
                         </div>
 
                         <div className="flex h-8 items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
@@ -787,10 +827,27 @@ export function WalletView() {
               </ul>
             </>
           ))}
+        {tab === 'holdings' && balanceRead && (
+          <div className="px-4 pb-6">
+            <div className="grid grid-cols-[minmax(170px,1.25fr)_110px_minmax(130px,0.9fr)_minmax(130px,0.9fr)_196px] items-center gap-6 rounded-card bg-surface px-4 py-4 xl:gap-8">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <SolMark size={40} />
+                <span className="truncate text-14 font-medium leading-4 text-fg">SOL</span>
+              </div>
+              <div />
+              <div className="text-right whitespace-nowrap">
+                <div className="text-14 font-medium leading-4 text-fg">{sol(balance, 2)} SOL</div>
+                <div className="mt-1.5 text-12 leading-4 text-fg-4"><LiveNum align="right">{`≈ ${usd(inUsd(balance), 2)}`}</LiveNum></div>
+              </div>
+              <div />
+              <div />
+            </div>
+          </div>
+        )}
 
         {AUTO_BUY_OPEN && tab === 'autobuy' && <AutoBuyPanel state={autoBuy} />}
 
-        {tab === 'history' && <TradeHistoryTable address={wallet.connected ? wallet.address : null} filter={historyFilter} onOpenCoin={nav.openToken} />}
+        {tab === 'history' && <TradeHistoryTable address={wallet.readable ? wallet.address : null} filter={historyFilter} onOpenCoin={nav.openToken} />}
       </div>
 
       <DepositDialog

@@ -19,7 +19,7 @@ type OpenPanel = 'search' | 'bell' | null
 
 export function Navbar() {
   const nav = useNav()
-  const { signedIn, profile, wallet, balance, setAuthPrompt, markAllRead } = useStore()
+  const { signedIn, profile, wallet, balance, balanceRead, setAuthPrompt, markAllRead } = useStore()
   const [panel, setPanel] = useState<OpenPanel>(null)
   const searchRef = useRef<HTMLDivElement>(null)
   const bellRef = useRef<HTMLDivElement>(null)
@@ -99,7 +99,8 @@ export function Navbar() {
           </div>
         ) : (
           <>
-            {wallet.connected ? (
+            {/* The balance as soon as it is read, the remembered member's included while their session comes back. */}
+            {wallet.connected || (wallet.readable && balanceRead) ? (
               <button
                 type="button"
                 onClick={() => (closeAll(), nav.go('wallet'))}

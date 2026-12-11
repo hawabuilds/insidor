@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 import type { Pool } from '@insidor/market-geckoterminal';
 
-import { CANDLES_SQL, CHART_SQL, KEPT_HOURS_SQL, covers, ownMarket, streamPool, WANT_BARS, type HeldTrades } from './own-market.ts';
+import { CANDLES_SQL, CHART_SQL, HOUR_LOWS_SQL, KEPT_HOURS_SQL, covers, ownMarket, streamPool, WANT_BARS, type HeldTrades } from './own-market.ts';
 import type { Db } from './queries.ts';
 
 const MINT = 'Cg9zDsrNUzkm7cUgrXyv5TaKpbH5dpnr4E7pFAZYpump';
@@ -16,7 +16,7 @@ const NOW = Date.UTC(2026, 9, 27, 12, 0, 0);
 const MIN = 60_000;
 const TRADE = { tx: 's1', side: 'buy' as const, tokenAmount: 10, usd: 1, priceUsd: 0.1, at: NOW - 1000, maker: 'w1' };
 
-function fakeDb(chart: Record<string, unknown> | null, candles: Record<string, unknown>[], keptHours: Record<string, unknown>[] = []): Db & { asked: unknown[][] } {
+function fakeDb(chart: Record<string, unknown> | null, candles: Record<string, unknown>[], keptHours: Record<string, unknown>[] = [], hourLows: Record<string, unknown>[] = []): Db & { asked: unknown[][] } {
   const asked: unknown[][] = [];
   return {
     asked,
@@ -25,6 +25,7 @@ function fakeDb(chart: Record<string, unknown> | null, candles: Record<string, u
       if (sql === CHART_SQL) return chart === null ? [] : [chart];
       if (sql === CANDLES_SQL) return candles;
       if (sql === KEPT_HOURS_SQL) return keptHours;
+      if (sql === HOUR_LOWS_SQL) return hourLows;
       throw new Error('unexpected query');
     },
   } as unknown as Db & { asked: unknown[][] };
@@ -119,4 +120,42 @@ test("★ a called coin recorded mid-life: the hours kept for it go in front of 
   assert.equal(short?.fromMs, NOW - 10 * HOUR, 'kept hours that stop short of the launch say where they start');
   const minuteView = await ownMarket(MINT, '5m', { db: fakeDb(row, minutes, kept), heldTrades: held({ held: true, whole: false, trades: [TRADE] }), pool: noPool, now: () => NOW });
   assert.equal(minuteView?.fromMs, row.recorded_from, 'minute views are not drawn from hours');
+});
+
+test("★ a minute that dived to a tenth and came back inside the minute is drawn at its body ($Punch, 2026-12-11)", async () => {
+  const rows = [
+    { t: NOW - 3 * MIN, o: 0.00287, h: 0.0032, l: 0.000281, c: 0.00279 },
+    /* A real crash: it closed at its low, so it stays as it is. */
+    { t: NOW - 2 * MIN, o: 0.00279, h: 0.0028, l: 0.0002, c: 0.00021 },
+    { t: NOW - MIN, o: 0.0029, h: 0.003, l: 0.0027, c: 0.0028 },
+  ];
+  const r = await ownMarket(MINT, '1m', { db: fakeDb(launchRow, rows), heldTrades: held({ held: true, whole: true, trades: [] }), pool: noPool, now: () => NOW });
+  assert.equal(r?.candles[0]?.l, 0.00279, 'the misread low is drawn at the lower of its open and close');
+  assert.equal(r?.candles[1]?.l, 0.0002, 'a crash that held is a price');
+  assert.equal(r?.candles[2]?.l, 0.0027);
+});
+
+test("★ an hour with a misread low is drawn with its cleaned minutes' low; one with nothing to clean asks nothing", async () => {
+  const H = 3_600_000;
+  const hours = [
+    { t: NOW - 2 * H, o: 0.00295, h: 0.00296, l: 0.000281, c: 0.00283 },
+    { t: NOW - H, o: 0.00283, h: 0.0029, l: 0.0027, c: 0.0028 },
+  ];
+  const db = fakeDb(launchRow, hours, [], [{ t: NOW - 2 * H, l: 0.0025 }]);
+  const r = await ownMarket(MINT, '1h', { db, heldTrades: held({ held: true, whole: true, trades: [] }), pool: noPool, now: () => NOW });
+  assert.equal(r?.candles[0]?.l, 0.0025, 'how far its minutes really went');
+  assert.equal(r?.candles[1]?.l, 0.0027);
+  assert.deepEqual(db.asked[2]?.[1], [NOW - 2 * H], 'only the suspect hour is asked for');
+  const quiet = fakeDb(launchRow, [hours[1]!]);
+  await ownMarket(MINT, '1h', { db: quiet, heldTrades: held({ held: true, whole: true, trades: [] }), pool: noPool, now: () => NOW });
+  assert.equal(quiet.asked.length, 2, 'no minute read for a chart with no misread hour');
+});
+
+test('an hour older than the kept minutes is drawn as written: there is nothing to clean it from', async () => {
+  const H = 3_600_000;
+  const old = [{ t: NOW - 8 * 24 * H, o: 0.00295, h: 0.00296, l: 0.000281, c: 0.00283 }];
+  const db = fakeDb(launchRow, old);
+  const r = await ownMarket(MINT, '1h', { db, heldTrades: held({ held: true, whole: true, trades: [] }), pool: noPool, now: () => NOW });
+  assert.equal(r?.candles[0]?.l, 0.000281);
+  assert.equal(db.asked.length, 2);
 });

@@ -19,6 +19,27 @@ test('every way a post names GTA reaches the owner\'s coin; a name that only sta
   assert.equal(ownerCoinFor([]), null);
 });
 
+const PUNCH = 'NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump';
+
+test('every way a post names Punch the monkey reaches $Punch; the next Punches, his zoo and punching cats do not', () => {
+  for (const n of ['PUNCH', 'Punch', '$PUNCH', 'PUNCHMONKEY', 'Punch the Monkey', 'PUNCHKUN', 'Punch-kun', 'GANBAREPUNCH', 'パンチ', 'パンチくん', '#がんばれパンチ', 'ﾊﾟﾝﾁ']) assert.equal(ownerCoinFor([n]), PUNCH, n);
+  for (const n of ['PUNCH2', 'NEXTPUNCH', 'CHINESEPUNCH', 'PUNCHZOO', 'PUNCHCAT', 'PUNCHINGCAT', 'DRAGONPUNCH', 'PUNCHLINE', 'パンチライン', 'パ']) assert.equal(ownerCoinFor([n]), null, n);
+  /* One of his own names among others reaches him (the judge's alternates count, as for GTA). */
+  assert.equal(ownerCoinFor(['MOMIAGE', 'PUNCHKUN', 'RAINYDAYMOMIAGE']), PUNCH);
+  assert.equal(ownerCoinFor(['ZOO', 'ZOOKEEPER', 'パンチ']), PUNCH);
+});
+
+test('★ a bare "Punch" behind another name is "the next Punch", and Punch the cat or tiger is not him', () => {
+  /* 11 Dec, as the judge named them: a goat, a leopard and $RIKU sold as the next Punch. */
+  assert.equal(ownerCoinFor(['DWARFGOAT', 'PUNCH', 'PANDAFRIEND']), null);
+  assert.equal(ownerCoinFor(['RIKU', 'PUNCH', 'STUFFEDANIMAL']), null);
+  assert.equal(ownerCoinFor(['PUNCH', 'PUNCHCAT', 'CATRANCH']), null, 'CNN\'s cat rescuer');
+  assert.equal(ownerCoinFor(['PUNCH', 'BABYTIGER', 'PUNCH2']), null, 'Punch 2.0');
+  assert.equal(ownerCoinFor(['PUNCH', 'PUNCHMONKEY', 'BABYMONKEY']), PUNCH);
+  /* GTA is unchanged by the main-name rule: any of its names, anywhere. */
+  assert.equal(ownerCoinFor(['VICECITY', 'GTA6']), GTA);
+});
+
 test('a narrative takes the owner\'s coin when at least half its posts carry it', () => {
   assert.equal(ownerCoinOf([row('a', 'X'), ownerRow('a', GTA, 0)]), GTA, 'a post of one');
   assert.equal(ownerCoinOf([ownerRow('a', GTA, 0), row('b', 'X')]), GTA, 'one of two');

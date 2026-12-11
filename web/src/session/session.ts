@@ -54,6 +54,11 @@ export type Session = {
   wallet: WalletState
   /** The signed-in wallet's address; null until it is known. */
   address: string | null
+  /**
+   * Whose wallet the screens may READ: the signed-in address, or, while a returning member's session
+   * is still coming back, the account this browser last signed in with. Never used to sign or send.
+   */
+  readAs: string | null
   place: Place | null
   /** Why a code brought on the way in was refused; null when none was. */
   refusal: string | null
@@ -116,6 +121,23 @@ function keptMe(account: string): Me | null {
   }
 }
 const keepMe = (account: string, card: Me | null) => keep(ME_KEY, card === null ? null : JSON.stringify({ account, card }))
+/*
+ * ★ A RETURNING MEMBER IS READ AS THEMSELVES AT ONCE (the owner, 2026-12-11: "loading information
+ * instantly"). The wallet SDK takes a second or two to bring the session back, and until it did the
+ * wallet, profile and catches screens waited on a spinner. The account kept with the card above is
+ * the wallet those screens read in the meantime (`readAs`), with the kept card as the face. It only
+ * ever READS public wallet data: nothing is signed or sent until the real session is back
+ * (`address`), and a session that comes back as someone else, or not at all, replaces it or
+ * forgets it.
+ */
+let remembered: string | null = null
+try {
+  const v = JSON.parse(kept(ME_KEY) ?? 'null')
+  remembered = entered && v && typeof v.account === 'string' ? v.account : null
+} catch {
+  remembered = null
+}
+me = remembered === null ? null : keptMe(remembered)
 /** Which account the answers above are for, so one person's answers are never shown to the next. */
 let askedFor: string | null = null
 let asking = 0
@@ -141,11 +163,13 @@ const listeners = new Set<() => void>()
 function build(): Session {
   const state = wallet.state()
   const id = wallet.identity()
+  const gate = gateOf(state)
   return {
     configured: SIGN_IN_CONFIGURED,
-    gate: gateOf(state),
+    gate,
     wallet: state,
     address: state.kind === 'connected' ? state.account : null,
+    readAs: state.kind === 'connected' ? state.account : gate === 'member' ? remembered : null,
     place,
     refusal,
     status,
@@ -231,6 +255,7 @@ function leave() {
   renewing = null
   forget()
   keep(ME_KEY, null)
+  remembered = null
   if (entered) {
     entered = false
     keep(ENTERED_KEY, null)
@@ -253,6 +278,7 @@ function onWallet(state: WalletState) {
   } else if (state.kind === 'connected') {
     if (askedFor !== state.account) {
       forget()
+      remembered = state.account
       askedFor = state.account
       me = keptMe(state.account)
       void ask(state.account)

@@ -107,6 +107,7 @@ import {
   PgStorySurgeRepo,
   PgComebackRepo,
   PgPvpRaceRepo,
+  PgAppScreenshotRepo,
   PgImagePairRepo,
   PgJudgeStageRepo,
   PgCoinPostCheckRepo,
@@ -143,6 +144,7 @@ import {
   withTransaction,
   type Db,
   type PvpRaceRecord,
+  type AppScreenshotCheck,
   PgAdultPostRepo,
 } from '@insidor/store';
 
@@ -211,6 +213,8 @@ import { makerWatchPass, makerWatchState } from './work/maker-watch.ts';
 import { missedRunnerPass, newMissedRunnerState } from './work/missed-runners.ts';
 import { newStorySurgeState, storySurgePass } from './work/story-surge.ts';
 import { comebackPass } from './work/comeback.ts';
+import { APP_TITLE_MODEL, appNarrative } from './work/app-narrative.ts';
+import { appColourLane, newAppColourLaneState } from './work/app-screenshot.ts';
 import { gifThumbHashes, hashPictures } from './work/picture-hashes.ts';
 
 /** A coin search is abandoned after this long; the next pass asks again. */
@@ -1029,6 +1033,49 @@ export async function withRuntime<T>(
         };
         void comebackRun();
         setInterval(() => void comebackRun(), policy.runnerLink.comeback.everyMs).unref();
+      }
+      /* The posts the one-coin pass last found sharing an app's matched pictures, per app: read there every ten minutes
+         and lent to the app's one narrative (work/app-narrative.ts) rather than read a second time. */
+      const appAlsoHeld = new Map<string, readonly string[]>();
+      /* ★ THE COLOUR-FIRST LANE (work/app-screenshot.ts `appColourLane`, Policy.runnerLink.appScreenshot.colourFirst,
+         v314): every new post picture with no vector is read for an app's screenshot colours, and the few that pass are
+         embedded by the process's one picture port, for the one-coin pass's screenshot step to judge. Only while that
+         port writes the space the step reads, and never in a dry run. One run at a time: a slow one is skipped, not stacked. */
+      const shots = policy.runnerLink.appScreenshot;
+      const picturePort = embedding;
+      if (shots.on && shots.colourFirst.on && cfg.spend.kind === 'live' && picturePort !== null && picturePort.embedMedia !== undefined && picturePort.space === policy.group.image.space) {
+        const shotsRepo = new PgAppScreenshotRepo(db);
+        const vectors = new PgImageEmbeddingRepo(db);
+        const laneLog = log.child({ step: 'app-screenshot-colour' });
+        const laneState = newAppColourLaneState();
+        let laneBusy = false;
+        const laneRun = async (): Promise<void> => {
+          if (laneBusy) return;
+          laneBusy = true;
+          try {
+            await appColourLane({
+              unembedded: (space, afterMs, afterItemId, limit) => shotsRepo.unembedded(space, afterMs, afterItemId, limit),
+              embed: async (uris) => {
+                const r = await picturePort.embedMedia!(
+                  uris.map((uri) => ({ kind: 'image' as const, uri, width: null, height: null, durationMs: null })),
+                  { capUsd: policy.budget.supplierLines.embeddings, spentUsd: 0, maxCalls: null, deadline: (Date.now() + 60_000) as Millis },
+                );
+                return r.value.map((e) => (e === null || e.space !== policy.group.image.space ? null : e.values));
+              },
+              store: (itemId, uri, values) => vectors.record('item', itemId, uri, policy.group.image.space, values, Date.now() as Millis),
+              fetch: globalThis.fetch,
+              policy,
+              log: laneLog,
+              now: () => Date.now(),
+            }, laneState);
+          } catch (e) {
+            laneLog.error('app screenshot colour lane failed; trying again next run', { err: errorText(e) });
+          } finally {
+            laneBusy = false;
+          }
+        };
+        void laneRun();
+        setInterval(() => void laneRun(), shots.colourFirst.everyMs).unref();
       }
       /* ★ THE OWNER'S JUDGE COST ALARM (judge-cost-alarm.ts): the judge's booked cost a call over the
          last hour against the median hour of the week before; past twice it, the owner is told, at
@@ -1998,6 +2045,20 @@ export async function withRuntime<T>(
                     const race = new PgPvpRaceRepo(db);
                     return { pushes: (sinceMs: number) => race.pushes(sinceMs), minutes: (addresses: readonly string[], sinceMs: number) => race.minutes(addresses, sinceMs), recorded: (ids: readonly string[]) => race.recorded(ids), record: (r: PvpRaceRecord) => race.record(r) };
                   })(),
+                  /* An app's own screenshots (work/app-screenshot.ts): the pictures near its references, their record (0226). */
+                  appScreenshot: (() => {
+                    const shots = new PgAppScreenshotRepo(db);
+                    return {
+                      nearPictures: (app: string, space: string, references: readonly string[], sinceMs: number, minSimilarity: number, limit: number, notReferences: readonly string[]) => shots.nearPictures(app, space, references, sinceMs, minSimilarity, limit, notReferences),
+                      record: (checks: readonly AppScreenshotCheck[]) => shots.record(checks),
+                      matchedPosts: async (app: string, sinceMs: number) => {
+                        const ids = await shots.matchedPosts(app, sinceMs);
+                        appAlsoHeld.set(app, ids);
+                        return ids;
+                      },
+                      fetch: globalThis.fetch,
+                    };
+                  })(),
                   /* The early pick's reads and its push (work/early-pick.ts): to the owner's profiles while Policy.oneCoin.early.push.everyone is false. */
                   early: { shownOf: (ids) => oneCoinRepo.shownOf(ids), pushFacts: (itemId, address) => oneCoinRepo.pushFacts(itemId, address), push: owner, ownerWallets: cfg.ownerWallets },
                   /* The posts whose newest coin call is not "cleared": the stated name never re-opens the owner's call. */
@@ -2215,9 +2276,29 @@ export async function withRuntime<T>(
             const space = embedding?.postSpace ?? null;
             /* The meme-war question rides on the title call (Policy.narrative.fight) and needs room in the answer. */
             const titleTokens = policy.narrative.fight.on ? Math.max(policy.narrative.title.maxOutputTokens, policy.narrative.fight.maxOutputTokens) : policy.narrative.title.maxOutputTokens;
+            /* ★ An app's one narrative (work/app-narrative.ts, policy.v316): its tied posts stand among the owner's
+               calls for the pass and for the review, the narratives that are mostly its screenshots are merged into
+               it in the pass's own write, and its title is held there too. */
+            const appShots = new PgAppScreenshotRepo(db);
+            const appOne = appNarrative({
+              policy,
+              held: (app) => appShots.held(app),
+              alsoHeld: (app) => appAlsoHeld.get(app) ?? [],
+              mostlyApp: (posts) => appShots.mostlyApp(posts),
+              states: (ids) => new PgNarrativeRepo(db).states(ids),
+              log: log.child({ step: 'app-narrative' }),
+            });
             const grouper = narrativeGrouper({
-              repo: new PgNarrativeRepo(db),
-              save: (pass) => withTransaction(pool, (tx) => new PgNarrativeRepo(tx).save(pass)),
+              repo: appOne.over(new PgNarrativeRepo(db)),
+              save: async (pass) => {
+                const held = await appOne.withMerges(pass);
+                return withTransaction(pool, async (tx) => {
+                  const repo = new PgNarrativeRepo(tx);
+                  if (!(await repo.save(held.pass))) return false;
+                  for (const t of held.titles) await repo.holdTitle(t.id, t.title, APP_TITLE_MODEL);
+                  return true;
+                });
+              },
               outs: (ids) => new PgNarrativeReviewRepo(db).outsOf(ids),
               block: async () => ((b) => ({ cutoff: b?.cutoff ?? null, chosenOn: b?.cutoffModel ?? null }))(await new PgLearningRepo(db).latestApplied()),
               titler:
@@ -2305,7 +2386,7 @@ export async function withRuntime<T>(
                work/narrative-review.ts); a failure is logged and never fails the narratives pass. */
             const reviewer = narrativeReviewer({
               reviews: new PgNarrativeReviewRepo(db),
-              narratives: new PgNarrativeRepo(db),
+              narratives: appOne.over(new PgNarrativeRepo(db)),
               junk: new PgJunkFilterRepo(db),
               merge: (from, into) =>
                 withTransaction(pool, async (tx) => {
