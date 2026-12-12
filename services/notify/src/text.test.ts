@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { ALERT_KINDS } from '@insidor/core';
 
-import { alertText, cutWords, possessive, span } from './text.ts';
+import { alertText, cutWords, keyWakeText, possessive, span } from './text.ts';
 
 const POISON = { score: 0.97, confidence: 0.88, memeScore: 91, heat: 7.5, probability: 0.61, rank: 'goat', who: '@hawa', excerpt: 'nice call', symbol: 'FERRY', multiple: 5, positionUsd: 1234.5, percent: 92.4, source: 'X', author: '@nordkyst_ferge', views: 41_000, title: 'Ferry horn goes viral' };
 const FORBIDDEN = [/0\.97/, /0\.88/, /\b91\b/, /7\.5/, /0\.61/, /score/i, /confidence/i, /probab/i, /heat/i, /pump/i, /moon/i, /will\b/i];
@@ -365,4 +365,16 @@ test('★ a comeback names who posted again, the coin, and its cap now and when 
   assert.equal(title, '@saylor posted again, and $LAURA is moving');
   assert.equal(body, '"Déjà FUD". $16.5K cap, $6.4K when they posted.');
   assert.equal(alertText('coin_launched', { comeback: true, symbol: 'LAURA' }).body, 'A new post.', 'a missing fact is left out, never a 0');
+});
+
+test('★ the owner\'s key wake names every key post and picks none ($GROKIA 12 Dec)', () => {
+  const t = keyWakeText({
+    what: 'key-wake', ticker: 'Grokia', capUsd: 27_005, baselineUsd: 11_343, buys: 82,
+    posts: [
+      { by: '@jessepollak', kind: 'post', text: 'man I love building with agents', minutesBefore: 0.8 },
+      { by: '@elonmusk', kind: 'repost', text: 'six models got in a room and wrote a song about the others', minutesBefore: 0.7 },
+    ],
+  });
+  assert.equal(t.title, "$Grokia woke after @jessepollak's post (+1 more): $11.3K → $27K on 82 buys in a minute");
+  assert.match(t.body, /@elonmusk repost, 0\.7 min before: "six models got in a room/);
 });

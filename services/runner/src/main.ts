@@ -43,6 +43,7 @@ import { refillLoop } from './loops/refill.ts';
 import { findersLoop } from './loops/finders.ts';
 import { oneCoinLoop } from './loops/one-coin.ts';
 import { coinPostCheckLoop } from './loops/coin-post-check.ts';
+import { linkFastLoop } from './loops/link-fast.ts';
 import { judgingLoop } from './loops/judging.ts';
 import { middleLoop } from './loops/middle.ts';
 import { readingsLoop } from './loops/readings.ts';
@@ -285,6 +286,9 @@ async function main(): Promise<void> {
       /* One post, one coin (Policy.oneCoin): new launches matched to posts and each post's single coin
          judged on who is buying it, every five seconds, in shadow until the owner says live (loops/one-coin.ts). */
       oneCoinLoop(runtime.loopDeps.policy.oneCoin.everyMs, runtime.oneCoin),
+      /* The link fast lane (Policy.oneCoin.fastLink): a coin linking its post matched and its first pick judged within
+         seconds, in its own loop so the full pass's minutes never hold it up (loops/link-fast.ts). */
+      linkFastLoop(runtime.loopDeps.policy.oneCoin.fastLink.everyMs, runtime.linkFast),
       /* Name-only coins on screen put to the judge, words and pictures (Policy.oneCoin.postCheck): its own
          loop, so a slow host never holds up a match (loops/coin-post-check.ts). */
       coinPostCheckLoop(runtime.loopDeps.policy.oneCoin.postCheck.everyMs, runtime.coinPostCheck),

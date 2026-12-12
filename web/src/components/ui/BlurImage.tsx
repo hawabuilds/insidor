@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isPreloaded } from '@/lib/pictures'
 import { pictureFallback } from '@/data/live'
 
 const BLUR_PALETTES = [
@@ -39,7 +40,22 @@ export function BlurImage({
   onSize?: (width: number, height: number) => void
   style?: React.CSSProperties
 }) {
-  const [loaded, setLoaded] = useState(false)
+  /*
+   * ★ A PICTURE ALREADY IN THE BROWSER IS SHOWN AT ONCE (the owner, 2026-12-12: everything on a page "like bang").
+   * The blur-up fade is for a picture still coming; one fetched ahead (lib/pictures.ts) or cached paints sharp on
+   * its first frame, with no fade, and a picture still coming carries `data-pending` so a page waiting to show
+   * itself whole (components/shared/Reveal.tsx) waits for it.
+   */
+  const [loaded, setLoaded] = useState(() => isPreloaded(src))
+  const [instant, setInstant] = useState(() => isPreloaded(src))
+  const imgRef = useRef<HTMLImageElement>(null)
+  useLayoutEffect(() => {
+    const img = imgRef.current
+    if (img && img.complete && img.naturalWidth > 0) {
+      setInstant(true)
+      setLoaded(true)
+    }
+  }, [src])
   /* The site's own picture first; our stored copy when that one has expired or is refused. */
   const [useSecond, setUseSecond] = useState(false)
   useEffect(() => setUseSecond(false), [src])
@@ -60,10 +76,12 @@ export function BlurImage({
     <>
       <span
         aria-hidden
-        className={`pointer-events-none absolute inset-0 transition-opacity duration-300 ease-out ${loaded ? 'opacity-0' : 'opacity-100'}`}
+        className={`pointer-events-none absolute inset-0 ${instant ? '' : 'transition-opacity duration-300 ease-out'} ${loaded ? 'opacity-0' : 'opacity-100'}`}
         style={{ background: placeholderBg }}
       />
       <img
+        ref={imgRef}
+        data-pending={loaded ? undefined : ''}
         src={shown}
         alt={alt}
         loading={loading}
@@ -83,7 +101,7 @@ export function BlurImage({
           setLoaded(true)
           onError?.()
         }}
-        className={`transition-[opacity,filter,transform] duration-300 ease-[var(--ease-out-quint)] ${
+        className={`${instant ? '' : 'transition-[opacity,filter,transform] duration-300 ease-[var(--ease-out-quint)]'} ${
           loaded ? 'scale-100 opacity-100 blur-0' : 'scale-[1.04] opacity-0 blur-md'
         } ${className}`}
       />

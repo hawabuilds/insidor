@@ -3,6 +3,7 @@ import { StoreProvider } from '@/app/providers/StoreProvider'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { DesktopShell } from '@/components/layout/DesktopShell'
 import { MobileShell } from '@/components/layout/MobileShell'
+import { ScreenGuard } from '@/components/layout/ScreenGuard'
 import { Toaster } from '@/components/ui/Toaster'
 import { SellShareHost } from '@/features/flex/ShareSheet'
 import { AuthPage } from '@/features/landing/AuthPage'
@@ -96,10 +97,8 @@ export function App() {
       ) : topView.kind === 'public-profile' && !(configured && gate === 'member') ? (
         /* A visitor gets the share page; a member sees the profile inside the app (router.tsx `person`). */
         <PublicProfilePage handle={topView.handle} onNavigateApp={openPlatform} />
-      ) : isDesktop ? (
-        <DesktopShell />
       ) : (
-        <MobileShell />
+        <ScreenGuard>{isDesktop ? <DesktopShell /> : <MobileShell />}</ScreenGuard>
       )}
       {/* The share card after a landed sell (features/flex). */}
       <SellShareHost />

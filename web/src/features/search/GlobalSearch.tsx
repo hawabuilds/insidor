@@ -5,10 +5,12 @@ import { AssetIcon } from '@/components/ui/Icon'
 import { usePresence } from '@/components/ui/Overlay'
 import { Pills } from '@/components/ui/Pills'
 import { postService } from '@/services/postService'
-import { searchService, type SearchScope } from '@/services/searchService'
+import { searchService, useFoundRedraw, type SearchScope } from '@/services/searchService'
 import { Face, nameOf, profilePath } from '@/features/profile/PeopleParts'
 import { countWords } from '@/features/profile/profileMetrics'
 import { searchMembers } from '@/session/people'
+import { Settle } from '@/components/shared/Reveal'
+import type { SearchResults } from '@/services/searchService'
 import { RunningNow } from './RunningNow'
 import { flattenSearchResults, SearchResultsList, type SearchItem } from './SearchResults'
 
@@ -52,7 +54,10 @@ export function SearchBody({
   active,
   setActive,
   onSelect,
+  view: given,
 }: {
+  /** The whole answer on screen (`useSearchView`); the box that owns the keys passes its own. */
+  view?: SearchView
   q: string
   setQ: (v: string) => void
   scope: SearchScope
@@ -63,9 +68,11 @@ export function SearchBody({
 }) {
   const [recents, setRecents] = useState<string[]>(() => searchService.getRecents())
   const hasQuery = q.trim().length > 0
-  const results = searchService.browse(q, scope)
+  const own = useSearchView(given ? '' : q, scope)
+  const view = given ?? own
+  const results = view.results
   const items = flattenSearchResults(results)
-  const members = useMembers(q, scope === 'all' || scope === 'people')
+  const members = view.people
 
   const removeRecent = (term: string) => setRecents(searchService.removeRecent(term))
   const clearRecents = () => setRecents(searchService.clearRecents())
@@ -130,15 +137,18 @@ export function SearchBody({
           </div>
           </div>
         )
+      ) : view.q === null ? (
+        <SearchingRows />
       ) : items.length === 0 && members.length === 0 ? (
         <div className="px-6 py-12 text-center">
           <div className="mx-auto mb-3.5 flex size-10 items-center justify-center rounded-full bg-canvas text-fg-3">
             <Search className="size-4" strokeWidth={1.6} />
           </div>
-          <p className="text-14 leading-4 font-normal text-fg lg:font-medium">No results for “{q}”</p>
+          <p className="text-14 leading-4 font-normal text-fg lg:font-medium">No results for “{view.q}”</p>
           <p className="mt-2 text-12 leading-[1.4] text-fg-3">Try a ticker, handle, narrative, or full contract address.</p>
         </div>
       ) : (
+        <Settle id={`${scope}:${view.q}`}>
         <div className="pt-1">
           {members.length > 0 && (
             <div className="pb-3">
@@ -174,6 +184,7 @@ export function SearchBody({
           )}
           <SearchResultsList results={results} active={active} onHover={setActive} onSelect={onSelect} />
         </div>
+        </Settle>
       )}
     </div>
   )
@@ -181,26 +192,68 @@ export function SearchBody({
 
 /**
  * Insidor members matching what is typed (the owner, 2026-12-10: "people in search should be our
- * users"), asked of the member service a moment after typing stops. A failed ask shows no members
- * rather than an error: the rest of search still answers, and an empty group says nothing false.
+ * users"), asked of the member service as typing goes. A failed ask shows no members rather than an
+ * error: the rest of search still answers, and an empty group says nothing false. `settled` says the
+ * answer for this very term is in, so the box can draw members and everything else together.
  */
-function useMembers(q: string, on: boolean) {
+function useMembers(q: string, on: boolean): { people: Awaited<ReturnType<typeof searchMembers>>; settled: boolean } {
   const [found, setFound] = useState<{ q: string; people: Awaited<ReturnType<typeof searchMembers>> }>({ q: '', people: [] })
   const term = q.trim()
+  const asked = on && term.replace(/^@+/, '').length >= 2
   useEffect(() => {
-    if (!on || term.replace(/^@+/, '').length < 2) return
+    if (!asked) return
     let live = true
     const t = window.setTimeout(() => {
       searchMembers(term)
         .then((people) => live && setFound({ q: term, people }))
         .catch(() => live && setFound({ q: term, people: [] }))
-    }, 200)
+    }, 60)
     return () => {
       live = false
       window.clearTimeout(t)
     }
-  }, [term, on])
-  return on && found.q === term ? found.people : []
+  }, [term, asked])
+  if (!asked) return { people: [], settled: true }
+  return found.q === term ? { people: found.people, settled: true } : { people: [], settled: false }
+}
+
+/** What the search box shows: the last whole answer (`q` the term it answers; null before the first one lands). */
+export type SearchView = { q: string | null; results: SearchResults; people: Awaited<ReturnType<typeof searchMembers>> }
+const NO_RESULTS: SearchResults = { coins: [], posts: [], narratives: [], people: [], exactCa: false }
+
+/*
+ * ★ THE SEARCH BOX DRAWS ONE WHOLE ANSWER AT A TIME (the owner, 2026-12-12: "the name appears, then the market
+ * cap loads, and then other stuff load. No, I need everything to load in one go"). It used to draw what was
+ * already loaded at once, then the instant answer, then the full search's caps, then the posts and members,
+ * each a step. Now a term is drawn only when its service answer (caps and pictures in it) and its members are
+ * both in; until then the answer for the term before stays on screen, so the rows never empty and refill.
+ */
+export function useSearchView(q: string, scope: SearchScope): SearchView {
+  useFoundRedraw()
+  const term = q.trim()
+  const members = useMembers(q, scope === 'all' || scope === 'people')
+  const now = searchService.answer(q, scope)
+  const held = useRef<SearchView>({ q: null, results: NO_RESULTS, people: [] })
+  if (term === '') held.current = { q: null, results: now ?? NO_RESULTS, people: [] }
+  else if (now !== null && members.settled) held.current = { q: term, results: now, people: members.people }
+  return held.current
+}
+
+/** Before a first answer lands: the rows' own shape, not a word that changes into rows. */
+function SearchingRows() {
+  return (
+    <div className="flex flex-col gap-0.5 px-1.5 pt-3 pb-3" aria-busy>
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} className="flex items-center gap-3 px-3.5 py-2.5">
+          <span className="size-8 shrink-0 animate-pulse rounded-full bg-raised" />
+          <div className="flex flex-1 flex-col gap-1.5">
+            <span className="h-3.5 w-28 animate-pulse rounded-full bg-raised" />
+            <span className="h-3 w-44 animate-pulse rounded-full bg-raised" />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
 }
 
 export function GlobalSearch({ compact }: { compact?: boolean }) {
@@ -211,7 +264,8 @@ export function GlobalSearch({ compact }: { compact?: boolean }) {
   const input = useRef<HTMLInputElement>(null)
   const wrap = useRef<HTMLDivElement>(null)
   const { mounted, leaving } = usePresence(open, 130)
-  const items = flattenSearchResults(searchService.browse(q, scope))
+  const view = useSearchView(q, scope)
+  const items = flattenSearchResults(view.results)
   const close = () => (setOpen(false), setQ(''), input.current?.blur())
   const select = useSearchSelect(close, () => q)
 
@@ -283,7 +337,7 @@ export function GlobalSearch({ compact }: { compact?: boolean }) {
         >
           {compact && <div className="px-4 pt-4">{field}</div>}
           <div className="scrollbar-thin max-h-[460px] overflow-y-auto">
-            <SearchBody q={q} setQ={setQ} scope={scope} setScope={setScope} active={active} setActive={setActive} onSelect={select} />
+            <SearchBody view={view} q={q} setQ={setQ} scope={scope} setScope={setScope} active={active} setActive={setActive} onSelect={select} />
           </div>
         </div>
       )}

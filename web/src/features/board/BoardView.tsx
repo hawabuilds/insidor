@@ -16,6 +16,7 @@ import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
 import type { Call, Narrative, Post, Token } from '@/types/domain'
+import { prefetchKey } from '@/lib/prefetch'
 
 type Timeframe = '1d' | '1w' | '1m'
 type CatchFilter = 'all' | 'pre' | 'after'
@@ -208,7 +209,7 @@ export function BoardView() {
               {bestRow ? (
                 <button
                   type="button"
-                  onClick={() => nav.openToken(bestRow.token.id)}
+                  data-prefetch={prefetchKey('coin', bestRow.token.id)} onClick={() => nav.openToken(bestRow.token.id)}
                   className="group block text-left"
                 >
                   <div className="ios-title-2 font-normal text-up lg:text-24 lg:leading-none lg:font-medium lg:tracking-normal">{multiple(bestRow.peakMultiple)}</div>
@@ -310,7 +311,7 @@ export function BoardView() {
                 return (
                   <li
                     key={call.id}
-                    onClick={() => nav.openToken(token.id)}
+                    data-prefetch={prefetchKey('coin', token.id)} onClick={() => nav.openToken(token.id)}
                     className="group cursor-pointer rounded-card transition-colors duration-100 hover:bg-surface active:bg-surface"
                   >
                     <div className="hidden grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_180px] items-center gap-8 px-4 py-3.5 md:grid">

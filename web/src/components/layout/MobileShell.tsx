@@ -23,7 +23,7 @@ import { PostDetail } from '@/features/posts/PostDetail'
 import { PostsMobile } from '@/features/posts/PostsView'
 import { PersonProfileView } from '@/features/profile/PersonProfileView'
 import { ProfileView } from '@/features/profile/ProfileView'
-import { SearchBody, useSearchSelect } from '@/features/search/GlobalSearch'
+import { SearchBody, useSearchSelect, useSearchView } from '@/features/search/GlobalSearch'
 import { flattenSearchResults } from '@/features/search/SearchResults'
 import { SettingsView } from '@/features/settings/SettingsView'
 import { TokenDetailMobile } from '@/features/tokens/TokenDetail'
@@ -33,7 +33,7 @@ import { WatchlistView } from '@/features/watchlist/WatchlistView'
 import { sol } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
-import { searchService, type SearchScope } from '@/services/searchService'
+import { type SearchScope } from '@/services/searchService'
 import { useInbox } from '@/session/alerts'
 import { InstallPrompt } from './InstallPrompt'
 import { PushAsk } from '@/features/notifications/PushAsk'
@@ -340,7 +340,8 @@ function MobileSearch({ onClose, slot }: { onClose: () => void; slot: HTMLElemen
   const ref = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const select = useSearchSelect(onClose, () => q)
-  const items = flattenSearchResults(searchService.browse(q, scope))
+  const view = useSearchView(q, scope)
+  const items = flattenSearchResults(view.results)
   useEffect(() => {
     /* The keyboard opens only when the box itself is tapped (the owner, 2026-12-09), never on opening Search. */
     const onFocus = () => {
@@ -388,7 +389,7 @@ function MobileSearch({ onClose, slot }: { onClose: () => void; slot: HTMLElemen
         return slot !== null ? createPortal(box, slot) : <div className="flex shrink-0 flex-col gap-3 px-4 pt-1 pb-3">{box}</div>
       })()}
       <div ref={scrollRef} className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <SearchBody q={q} setQ={setQ} scope={scope} setScope={setScope} active={active} setActive={setActive} onSelect={select} />
+        <SearchBody view={view} q={q} setQ={setQ} scope={scope} setScope={setScope} active={active} setActive={setActive} onSelect={select} />
       </div>
     </div>
   )

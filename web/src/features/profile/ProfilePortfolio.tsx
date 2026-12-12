@@ -9,8 +9,8 @@
  * the services know. A catch is a coin this wallet holds that was bought in Insidor, or that was
  * on For You before it was minted, or one bought in Insidor and since sold (the owner, 2026-12-10:
  * "i dont want the catches post to leave after i sell"; `fetchSold`, listed after the held ones
- * and marked Sold, with the profit the sale made). The post is the one Insidor matched to that coin, when this
- * session has it; with none, the coin is not listed here: a profile lists posts, the wallet lists coins. The first version of this feed also said
+ * and marked Sold, with the profit the sale made). The post is the one our push showed for that coin and only that
+ * one (`pushPosts`); a coin we never pushed is not listed here: a profile lists posts, the wallet lists coins. The first version of this feed also said
  * how long after the post the buy was made; no service records that, so the row does not say it.
  *
  * ★ WHETHER A PORTFOLIO IS SHOWN IS NOT DECIDED HERE. The caller passes what the member service
@@ -24,7 +24,8 @@
  * "No catches yet" says this member caught nothing.
  */
 import { useEffect, useRef, useState } from 'react'
-import { ensureCoin, ensurePost, POSTS, postById } from '@/data/live'
+import { ensureCoin, postById, postPictures, readPostSheet, takePostSheet } from '@/data/live'
+import { preloadAll } from '@/lib/pictures'
 import { read as readService } from '@/data/live/read'
 import { PostHeader, PostMedia } from '@/features/posts/PostCard'
 import { PostText } from '@/features/posts/PostText'
@@ -36,8 +37,9 @@ import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
 import { fetchCatches, fetchPortfolio, fetchSold, type Holding, type ProfileCard } from '@/session/people'
 import { useTradeTicks } from '@/session/trade-moves'
-import { RankBadge, RANKS_SHOWN, ReadFailed, useLoad } from './PeopleParts'
+import { keptAnswer, loadNow, RankBadge, RANKS_SHOWN, ReadFailed, useLoad } from './PeopleParts'
 import { RANK_NAME, rankLine } from './profileMetrics'
+import { prefetchKey } from '@/lib/prefetch'
 
 /** Wrapped SOL is the wallet's SOL, not a coin it holds. */
 const WRAPPED_SOL = 'So11111111111111111111111111111111111111112'
@@ -63,39 +65,31 @@ export function RankCard({ card }: { card: Pick<ProfileCard, 'rank' | 'rep' | 'n
   )
 }
 
+/** A catch's post: its id and its sheet as read, kept with the answer so a later open draws it with no read. */
+type CatchPost = { id: string; sheet: unknown }
+
 /**
- * The post a coin came from, for each address. First the post our push showed for it (GET /coin/:id/about
- * `storyPostId`): since 12-10 the push walks back to where the story started and skips the coin's own promotion, so
- * a catch shows the same post members were told about (the owner, 2026-12-11: $BOB showed the promotional post).
- * `story` marks those, so they win over any post this session happens to hold for the coin. Else the post the coin's
- * own page marks as its linked post, else the first post it lists, read in full so the feed can draw it.
- * A coin whose page names no post, or whose read failed, is simply absent: its row is then the
- * coin alone, which is the designer's own fallback.
+ * ★ THE POST OUR PUSH SHOWED, FOR EACH COIN WE PUSHED, AND NOTHING FOR ANY OTHER (the owner, 2026-12-12: a catch "should
+ * be A and no showing the other"; asked whether a coin bought before its push may show its own post until then: "b",
+ * not until it is pushed). GET /coin/:id/about `storyPostId` is the push's post (0172 coin_call_alert); since 12-10 the
+ * push walks back to where the story started. A push's post never changes once made, so an answer kept from an earlier
+ * open is never wrong, only short of a coin pushed since. So this open's answer is the kept one plus what it read:
+ * a coin not asked about this time (the wallet not read yet, a sale not listed yet) or whose read failed keeps its
+ * post, and a row is never taken away by an answer that knows less.
  */
-async function sourcePosts(addresses: string[]): Promise<Map<string, { id: string; story: boolean }>> {
-  const found = new Map<string, { id: string; story: boolean }>()
+async function pushPosts(addresses: string[], before: ReadonlyMap<string, CatchPost> | null): Promise<Map<string, CatchPost>> {
+  const found = new Map<string, CatchPost>(before ?? [])
   await Promise.all(
     addresses.map(async (address) => {
       try {
         const about = await readService(`/coin/solana:${encodeURIComponent(address)}/about`)
-        const pushed = typeof about?.storyPostId === 'string' && about.storyPostId !== '' ? (about.storyPostId as string) : null
-        if (pushed !== null) {
-          await ensurePost(pushed)
-          if (postById.has(pushed)) {
-            found.set(address, { id: pushed, story: true })
-            return
-          }
-        }
-        const posts: { postId?: unknown; own?: unknown }[] = Array.isArray(about?.posts) ? about.posts : []
-        /* `own` marks the post the coin itself links to, which is the post it came from; else the first post naming it. */
-        const listed = posts.filter((x) => typeof x?.postId === 'string')
-        const pick = listed.find((x) => x.own === true) ?? listed[0]
-        if (pick === undefined) return
-        const id = pick.postId as string
-        await ensurePost(id)
-        if (postById.has(id)) found.set(address, { id, story: false })
+        const id = typeof about?.storyPostId === 'string' && about.storyPostId !== '' ? (about.storyPostId as string) : null
+        if (id === null) return
+        const sheet = await readPostSheet(id)
+        if (sheet?.post?.id === id) found.set(address, { id, sheet })
+        else throw new Error('post unread')
       } catch {
-        /* Not read: no post for this row. */
+        /* Not read this time: what was kept for it stands. */
       }
     }),
   )
@@ -139,6 +133,57 @@ function CoinFace({ holding, size }: { holding: Holding; size: number }) {
       style={{ width: size, height: size }}
     />
   )
+}
+
+type CatchesRead = Awaited<ReturnType<typeof fetchCatches>>
+type WalletRead = Awaited<ReturnType<typeof fetchPortfolio>>
+type SoldRead = Awaited<ReturnType<typeof fetchSold>>
+
+/** The catches a profile lists from its three reads: shared by the screen and by `prepareCatches`, so both ask for the same posts. */
+function catchesOf(catches: CatchesRead | undefined, holdings: WalletRead | undefined, sold: SoldRead | undefined): { held: Holding[]; soldNow: Holding[] } {
+  const early = catches !== undefined && catches.kind === 'read' ? catches.early : null
+  const read = holdings !== undefined && holdings.kind === 'read' ? holdings : null
+  /* A catch: held, and either bought in Insidor or on For You before it was minted. */
+  const heldNow = read === null ? [] : read.holdings.filter((h) => h.address !== WRAPPED_SOL && (h.gain.kind === 'known' || early?.has(h.address) === true))
+  /* Sold catches: bought here and sold since, drawn as a holding with the sale's profit. A record that could not be read adds none. */
+  const soldNow: Holding[] =
+    read === null || sold === undefined
+      ? []
+      : sold
+          .filter((x) => !read.holdings.some((h) => h.address === x.address))
+          .map((x) => ({ address: x.address, ticker: x.ticker, name: x.name, imageUrl: null, valueUsd: { known: false, why: 'sold' }, change: { known: false, why: 'sold' }, gain: x.gain, narrative: null }))
+  /* Every catch is listed, wins and losses alike, the best first (the owner, 2026-12-10): a profile
+     leads with its biggest result and still shows the whole record. One with no known gain goes last. */
+  const score = (h: Holding) => (h.gain.kind === 'known' ? h.gain.pct : -Infinity)
+  return { held: [...heldNow, ...soldNow].sort((a, b) => score(b) - score(a)).slice(0, ASKED_AT_MOST), soldNow }
+}
+
+/**
+ * ★ A PROFILE DRAWS ONCE, WHOLE (the owner, 2026-12-12: "everything loading together like bang"). Every read the
+ * catches list makes, done before the profile is shown and kept where its `useLoad`s look first, so the list mounts
+ * already loaded instead of filling in part by part. A read that fails is left to the screen, which says so.
+ */
+export async function prepareCatches(wallet: string): Promise<void> {
+  const settled = <T,>(p: Promise<T>) => p.then((v) => v, () => undefined)
+  const [c, w, s] = await Promise.all([
+    settled(loadNow(`catches:${wallet}`, () => fetchCatches(wallet))),
+    settled(loadNow(`wallet:${wallet}`, () => fetchPortfolio(wallet))),
+    settled(loadNow(`sold:${wallet}`, () => fetchSold(wallet))),
+  ])
+  const { held } = catchesOf(c, w, s)
+  if (held.length === 0) return
+  const before = keptAnswer<Map<string, CatchPost>>(`catchposts:${wallet}`)
+  const posts = await loadNow(`catchposts:${wallet}`, () => pushPosts(held.map((h) => h.address), before instanceof Map ? before : null))
+  /* The catch posts' authors' faces are in each sheet; the shown rows' coin logos are read here too. */
+  await Promise.all(held.slice(0, SHOWN_FIRST).filter((h) => posts.has(h.address) && !coinService.getById(h.address)?.logo).map((h) => ensureCoin(h.address).catch(() => {})))
+  /* The first catches' pictures and their posters' faces, in the browser before the profile shows (lib/pictures.ts). */
+  const shown = held.slice(0, 3).flatMap((h) => {
+    const one = posts.get(h.address)
+    if (!one) return []
+    if (!postById.has(one.id)) takePostSheet(one.sheet)
+    return postPictures(one.id)
+  })
+  await preloadAll(shown, 1_200)
 }
 
 export function ProfilePortfolio({
@@ -191,37 +236,44 @@ export function ProfilePortfolio({
     return () => document.removeEventListener('visibilitychange', again)
   }, [address])
 
-  const early = catches.state === 'ready' && catches.value.kind === 'read' ? catches.value.early : null
-
+  const { held, soldNow } = catchesOf(
+    catches.state === 'ready' ? catches.value : undefined,
+    holdings.state === 'ready' ? holdings.value : undefined,
+    soldRead.state === 'ready' ? soldRead.value : undefined,
+  )
   const read = holdings.state === 'ready' && holdings.value.kind === 'read' ? holdings.value : null
-  /* A catch: held, and either bought in Insidor or on For You before it was minted. */
-  const heldNow = read === null ? [] : read.holdings.filter((h) => h.address !== WRAPPED_SOL && (h.gain.kind === 'known' || early?.has(h.address) === true))
-  /* Sold catches: bought here and sold since, drawn as a holding with the sale's profit. A record that could not be read adds none. */
-  const soldNow: Holding[] =
-    read === null || soldRead.state !== 'ready'
-      ? []
-      : soldRead.value
-          .filter((x) => !read.holdings.some((h) => h.address === x.address))
-          .map((x) => ({ address: x.address, ticker: x.ticker, name: x.name, imageUrl: null, valueUsd: { known: false, why: 'sold' }, change: { known: false, why: 'sold' }, gain: x.gain, narrative: null }))
   const soldSet = new Set(soldNow.map((h) => h.address))
-  /* Every catch is listed, wins and losses alike, the best first (the owner, 2026-12-10): a profile
-     leads with its biggest result and still shows the whole record. One with no known gain goes last. */
-  const score = (h: Holding) => (h.gain.kind === 'known' ? h.gain.pct : -Infinity)
-  const held = [...heldNow, ...soldNow].sort((a, b) => score(b) - score(a)).slice(0, ASKED_AT_MOST)
   /* The post each catch came from, for the coins this session has no matched post for (`sourcePosts`). */
   /* Every catch asks for the post our push showed (`sourcePosts`); one this session already holds a post for is drawn at once with it meanwhile. */
   const wanted = held.map((h) => h.address)
-  const [sources] = useLoad(wanted.length === 0 ? null : `sources:${wanted.join(',')}`, () => sourcePosts(wanted))
-  const finding = sources.state === 'loading' && held.some((h) => !POSTS.some((p) => p.tokenId === h.address))
   /*
-   * A CATCH IS A POST (the owner, 2026-12-08: "no coins in profile, only in wallet"). A held coin
-   * with no post to show is not listed here at all; the wallet is where coins are listed.
+   * Keyed by the wallet, not the coins it holds, so a buy or a sale still opens on the kept answer: the rows it knows
+   * draw at once, and a newly pushed coin's row joins when this open's answer lands. Read again when the coins change.
+   */
+  const knownPosts = useRef<ReadonlyMap<string, CatchPost> | null>(null)
+  const [posts, reloadPosts] = useLoad(address === null ? null : `catchposts:${address}`, () => pushPosts(wanted, knownPosts.current))
+  /* An answer kept by an older page can hold a Map flattened to `{}`: read it as none, never call it. */
+  const pushed = posts.state === 'ready' && posts.value instanceof Map ? posts.value : null
+  knownPosts.current = pushed
+  const wantedKey = wanted.join(',')
+  const firstWanted = useRef(wantedKey)
+  useEffect(() => {
+    if (wantedKey === firstWanted.current) return
+    firstWanted.current = wantedKey
+    reloadPosts()
+  }, [wantedKey, reloadPosts])
+  /* Only once nothing is known yet: a kept answer is drawn at once instead. */
+  const finding = wanted.length > 0 && posts.state === 'loading'
+  /*
+   * A CATCH IS A POST (the owner, 2026-12-08: "no coins in profile, only in wallet"), and that post is the push's
+   * (above). A coin we never pushed is not listed here; the wallet is where coins are listed. A kept sheet is taken
+   * only for a post this visit has not read itself, so it never writes older numbers over newer ones.
    */
   const coins = held.flatMap((h) => {
-    const named = sources.state === 'ready' ? sources.value.get(h.address) : undefined
-    const storyPost = named?.story === true ? postById.get(named.id) : undefined
-    const post = storyPost ?? POSTS.find((p) => p.tokenId === h.address) ?? (named !== undefined ? postById.get(named.id) : undefined)
-    return post === undefined ? [] : [{ h, post }]
+    const one = pushed?.get(h.address)
+    if (one === undefined) return []
+    const post = postById.get(one.id) ?? takePostSheet(one.sheet)
+    return post === undefined || post.id !== one.id ? [] : [{ h, post }]
   })
   const rows = all ? coins : coins.slice(0, SHOWN_FIRST)
 
@@ -266,7 +318,7 @@ export function ProfilePortfolio({
             return (
               <article
                 key={h.address}
-                onClick={() => onOpenPost(post.id)}
+                data-prefetch={prefetchKey('post', post.id)} onClick={() => onOpenPost(post.id)}
                 className={`border-b border-line px-4 py-4 transition-colors duration-100 last:border-b-0 hover:bg-surface-hover sm:px-5 lg:px-6 cursor-pointer`}
               >
                 <div className="flex gap-3">

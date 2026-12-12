@@ -18,6 +18,8 @@
  *                  post is the most-viewed). Facts only: links this post, same picture,
  *                  launched this long after. A post whose PvP this coin is in (its card's
  *                  `racingCoins`) is listed too, carrying that race, for the page's "PvP" line.
+ *   alerts         every push we sent about the coin that reached a phone (0228), with its post; each such post
+ *                  is in `posts` too, marked `alerted`. When we told people is a fact about the world once told.
  *   storyId        the narrative on the board whose coin this is (its settled coin first, else its
  *                  top coin, which the page then calls not checked), for the token page's narrative
  *                  card; null when no narrative on the board names it. Read from public.story_view,
@@ -39,8 +41,11 @@ import type { CoinProfile, ProfileLink } from '@insidor/market-dexscreener';
 import type { Logger } from './log.ts';
 import { ASSET_SQL } from './market.ts';
 import { DEFAULT_POLICY } from '@insidor/contracts';
-import { isShillText } from '@insidor/core';
+import { comebackPostFits, isShillText } from '@insidor/core';
 import type { Db, Row } from './queries.ts';
+import { copyJoin, copyRead, mediaWithCopy, readWithCopy } from './post-video.ts';
+import { sheetMedia } from './sheet-media.ts';
+import { SUBJECT_POSTS_SQL, subjectAccountOf, subjectPostRow } from './subject-source.ts';
 
 /** Feed posts listed per coin. A coin named by more posts than this is rare; past it, the newest are not promised. */
 export const POSTS_SHOWN = 10;
@@ -164,7 +169,8 @@ export function linkedPostOf(r: Row | undefined): Record<string, unknown> | null
 export function withLinkedPost(posts: readonly Record<string, unknown>[], linked: Record<string, unknown> | null): readonly Record<string, unknown>[] {
   if (linked === null) return posts;
   const card = posts.find((p) => p['postId'] === linked['postId']);
-  const first = card === undefined ? linked : { ...card, evidence: { ...(card['evidence'] as Record<string, unknown>), linksPost: true } };
+  const subjectPost = (linked['evidence'] as { subjectPost?: unknown } | undefined)?.subjectPost === true ? { subjectPost: true } : {};
+  const first = card === undefined ? linked : { ...card, evidence: { ...(card['evidence'] as Record<string, unknown>), linksPost: true, ...subjectPost } };
   return [first, ...posts.filter((p) => p['postId'] !== linked['postId'])];
 }
 
@@ -201,6 +207,41 @@ export interface AboutLink {
   readonly url: string;
   /** The real domain or handle, shown on a long press: "@coin", "t.me/coin", "coin.example". */
   readonly label: string;
+  /** The account's picture for an X or TikTok link to an account we hold (LINK_FACES_SQL); absent otherwise. */
+  readonly authorPictureUrl?: string | null;
+  readonly authorPictureFile?: string | null;
+}
+
+/**
+ * ★ A LINKED ACCOUNT'S PICTURE (the owner, 2026-12-12: "I don't see the X profile picture when hovering over the X
+ * logo"). A coin's X or TikTok link names an account by handle; when public.author holds that account, its picture
+ * goes with the link, so the coin page's hover shows the face beside the @handle (every handle shows its face).
+ * Served by author_handle_lower_idx (0227): without it this read is a whole-table scan, 5.5 s. `$1` lower-cased
+ * handles, `$2` the matching author-key prefixes ('x:', 'tiktok:'), position for position.
+ */
+export const LINK_FACES_SQL = `
+select distinct on (lower(a.handle)) lower(a.handle) as handle, split_part(a.author_key, ':', 1) as platform,
+       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy
+  from unnest($1::text[], $2::text[]) as w(handle, prefix)
+  join public.author a on lower(a.handle) = w.handle and a.author_key like w.prefix || '%'
+ order by lower(a.handle), (to_jsonb(a) ->> 'picture_copy') is null, (to_jsonb(a) ->> 'picture_url') is null`;
+
+/** A handle a link may name: the platforms' own shape, so a path like "i" or "home" is never looked up. */
+const HANDLE = /^@([A-Za-z0-9_.]{2,30})$/;
+
+/** The links with their accounts' pictures where we hold them. Never fatal: a failed read leaves the links as they were. */
+export async function withLinkFaces(links: readonly AboutLink[], db: Db): Promise<readonly AboutLink[]> {
+  const asked = links.flatMap((l) => {
+    const m = (l.kind === 'x' || l.kind === 'tiktok') ? HANDLE.exec(l.label) : null;
+    return m === null ? [] : [{ handle: m[1]!.toLowerCase(), prefix: `${l.kind}:` }];
+  });
+  if (asked.length === 0) return links;
+  const rows = await db.query(LINK_FACES_SQL, [asked.map((a) => a.handle), asked.map((a) => a.prefix)]).catch(() => []);
+  return links.map((l) => {
+    const m = (l.kind === 'x' || l.kind === 'tiktok') ? HANDLE.exec(l.label) : null;
+    const r = m === null ? undefined : rows.find((x) => x['handle'] === m[1]!.toLowerCase() && x['platform'] === l.kind);
+    return r === undefined ? l : { ...l, ...faceOf(r) };
+  });
 }
 
 /**
@@ -372,6 +413,252 @@ export const NOTIFIED_SQL = `select (extract(epoch from notified_at) * 1000)::fl
  */
 export const STORY_POST_SQL = `select item_id from public.coin_call_alert where address = $1`;
 
+/** A post's views, the newer of its stored count and the readings loop's (0208), as LINKED_POST_SQL reads them. */
+const reachSql = (i: string, pv: string, as: string) => `
+       case when ${pv}.read_at is not null and extract(epoch from ${pv}.read_at) * 1000 > coalesce((${i}.counters #>> '{reach,observedAt}')::float8, 0)
+            then ${pv}.views else (${i}.counters #>> '{reach,value}')::float8 end as ${as}reach,
+       case when ${pv}.read_at is not null and extract(epoch from ${pv}.read_at) * 1000 > coalesce((${i}.counters #>> '{reach,observedAt}')::float8, 0)
+            then (extract(epoch from ${pv}.read_at) * 1000)::float8 else (${i}.counters #>> '{reach,observedAt}')::float8 end as ${as}reach_at`;
+
+/**
+ * ★ EVERY PUSH WE SENT ABOUT THIS COIN, WITH ITS POST (0228 public.coin_alert_push; the owner, 2026-12-12, after
+ * $Grokia's comeback push: the post that set the alert off was not on the page and the chart marked only the first
+ * time). Each push that reached a phone — the first, a comeback, an every-pick push — with when, the cap it carried,
+ * and the post it was about with its poster. The first notification the app listed (0172, STORY_POST_SQL's row) rides
+ * along unpushed, so the post our first push showed is tagged even when no phone got it. Filtered by address: one
+ * lookup on 0212's index and one on 0228's. Before 0228 the view is missing and the answer is none, never an error.
+ * ★ A REPOST OR A QUOTE CARRIES THE POST IT CARRIES (the owner, 2026-12-12: the pin is the reposter's face, the
+ * pop-up shows the original): the item's own pointer (`rebroadcast_of` a repost, `reproduction_of` a quote, as
+ * LINKED_POST_SQL follows them), read as `o_` columns with its poster. Both posts' media carry our copy of a video
+ * where we hold one (post-video.ts), so the pop-up plays the file every other surface plays.
+ * ★ A COMEBACK THE RULE NO LONGER MAKES IS LEFT OFF (0229; the owner, 2026-12-12: "why is it still showing the Roblox
+ * post on the Grokia chart"). A comeback row carries its author's post count over `authorPostsMs` ($2) and the coin's
+ * symbol, so alertsOf can ask core comebackPostFits the same question the runner asks today. A push the owner
+ * corrected (0230 internal.alert_post_fix, `fixed`) carries her post and is not asked: her word outranks the rule.
+ */
+export const ALERTS = copyRead('i', 'vc', (media, join) => {
+  const innerMedia = join === '' ? 'o.media' : mediaWithCopy('o', 'oc');
+  const innerJoin = join === '' ? '' : copyJoin('o', 'oc');
+  return `
+with p as (
+  select alerted_at as at, mc_usd, item_id, true as pushed, comeback, fixed from public.coin_alert_push where address = $1
+  union all
+  select notified_at, mc_usd, item_id, false, false, false from public.coin_call_alert where address = $1
+)
+select (extract(epoch from p.at) * 1000)::float8 as at_ms, p.mc_usd, p.item_id, p.pushed, p.comeback, p.fixed,
+       case when p.comeback then (select count(*) from public.item k
+                                   where k.author_key = i.author_key and k.first_seen_at <= i.first_seen_at
+                                     and k.first_seen_at > i.first_seen_at - make_interval(secs => $2::float8 / 1000))::int end as author_posts,
+       case when p.comeback then (select s.symbol from public.asset s where s.chain = 'solana' and s.address = $1 limit 1) end as symbol,
+       i.body, ${media} as media, i.posted_at, i.first_seen_at, a.handle, a.display_name,${reachSql('i', 'pv', '')},
+       to_jsonb(a) ->> 'picture_url' as picture_url, to_jsonb(a) ->> 'picture_copy' as picture_copy,
+       case when i.rebroadcast_of is not null then 'repost' when i.reproduction_of is not null then 'quote' end as carries,
+       coalesce(i.rebroadcast_of, i.reproduction_of) as o_pointer,
+       o.item_id as o_item_id, o.body as o_body, ${innerMedia} as o_media, o.posted_at as o_posted_at, o.first_seen_at as o_first_seen_at,
+       oa.handle as o_handle, oa.display_name as o_display_name,${reachSql('o', 'opv', 'o_')},
+       to_jsonb(oa) ->> 'picture_url' as o_picture_url, to_jsonb(oa) ->> 'picture_copy' as o_picture_copy,
+       (p.item_id is null or ${notAdult('p.item_id')}) and (o.item_id is null or ${notAdult('o.item_id')}) as shown
+  from p
+  left join public.item i on i.item_id = p.item_id
+  ${join}
+  left join public.author a on a.author_key = i.author_key
+  left join public.post_views pv on pv.item_id = i.item_id
+  left join public.item o on o.item_id = coalesce(i.rebroadcast_of, i.reproduction_of)
+  ${innerJoin}
+  left join public.author oa on oa.author_key = o.author_key
+  left join public.post_views opv on opv.item_id = o.item_id
+ order by p.at`;
+});
+export const ALERTS_SQL = ALERTS.sql;
+
+/**
+ * Two pushes of one post this close together are one alert told twice (an every-pick push and the coin push a minute
+ * apart, 9CyTbp… on 10 Dec): one pin, not two touching. The same post pushed again days later is a comeback, its own.
+ */
+export const SAME_ALERT_MS = 3_600_000;
+
+/** A post's words without the short links X appends to the end, as the post card shows them. */
+const wordsOf = (body: unknown): string => (text(body) ?? '').replace(/(\s*https?:\/\/t\.co\/\S+)+\s*$/u, '').trim();
+
+/** X's repost text: "RT @handle: the words". What a repost whose original we do not hold still says. */
+const RT = /^RT @([A-Za-z0-9_]{1,30}):\s*/u;
+
+/**
+ * ★ THE APP'S CENSOR READS POSTS TOO. Its value check (REFUSED_IN_VALUES) fails the WHOLE about reply on the phone,
+ * and a pushed post's raw words are not the feed's censored card: a "dexscreener.com/solana/…" link in one would
+ * blank the token page. Such a word goes with the run of text it sits in (in practice the link); anything else
+ * still naming one drops the post from the reply, never the reply.
+ */
+export function withoutRefusedWords(words: string): string {
+  const kept: string[] = [];
+  for (const part of words.split(/(\s+)/u)) {
+    if (!REFUSED_IN_VALUES.some((r) => part.toLowerCase().includes(r))) kept.push(part);
+    /* The space before a dropped run goes with it; a line break stays a line break. */
+    else if (kept.length > 0 && /^[ \t]+$/u.test(kept[kept.length - 1]!)) kept.pop();
+  }
+  return kept.join('').replace(/[ \t]+\n/gu, '\n').trim();
+}
+
+/**
+ * One stored post from ALERTS_SQL's row, its columns named with `pre` ('' the alerted post, 'o_' the one it carries),
+ * in the shape of the page's posts (postOf, linkedPostOf) with the poster's face and name, the whole words, and the
+ * video the app plays (sheet-media.ts: the poster as the thumb, the file as `video.playUrl`). Null when not held.
+ */
+function storedPostOf(r: Row, pre: '' | 'o_'): Record<string, unknown> | null {
+  const id = text(r[`${pre}item_id`]);
+  if (id === null || (text(r[`${pre}body`]) === null && !Array.isArray(r[`${pre}media`]))) return null;
+  const at = (v: unknown): number | null => (v instanceof Date ? v.getTime() : typeof v === 'string' ? Date.parse(v) : null);
+  const posted = at(r[`${pre}posted_at`]);
+  const found = at(r[`${pre}first_seen_at`]);
+  const m = sheetMedia(r[`${pre}media`]);
+  const handle = text(r[`${pre}handle`]);
+  const reachV = r[`${pre}reach`];
+  const reach = typeof reachV === 'number' && Number.isFinite(reachV) && reachV >= 0 ? reachV : null;
+  const sid = id.startsWith('x:') ? id.slice('x:'.length) : null;
+  return {
+    postId: id,
+    own: false,
+    sourceLabel: id.startsWith('tiktok:') ? 'TikTok' : 'X',
+    authorLabel: handle === null ? '' : `@${handle}`,
+    authorName: text(r[`${pre}display_name`]),
+    ...faceOf({ picture_url: r[`${pre}picture_url`], picture_copy: r[`${pre}picture_copy`] }),
+    permalink: sid === null ? null : handle === null ? `https://x.com/i/status/${sid}` : `https://x.com/${handle}/status/${sid}`,
+    excerpt: withoutRefusedWords(wordsOf(r[`${pre}body`])),
+    thumbUrl: m?.posterUrl ?? null,
+    thumbIsVideo: m?.kind === 'video',
+    thumbSize: m !== null && m.width !== null && m.height !== null && m.width > 0 && m.height > 0 ? { width: m.width, height: m.height } : null,
+    ...(m !== null && m.playUrl !== null ? { video: { playUrl: m.playUrl, loops: m.loops } } : {}),
+    postedAt: posted !== null && Number.isFinite(posted) ? { at: posted } : { at: null, why: 'not_reported' },
+    foundAt: found !== null && Number.isFinite(found) ? { at: found } : null,
+    views: reach === null ? { v: null, why: 'not_reported' } : { v: reach },
+    viewsReadAt: reach === null ? null : readAtOf(r[`${pre}reach_at`]),
+    story: null,
+    evidence: { linksPost: null, samePicture: null, launchedAfterMs: null },
+  };
+}
+
+/**
+ * A pushed post with its poster's face and name and its whole words — the chart's pop-up shows all of it — and, for a
+ * repost or a quote, `carries: { kind, held, post }`, the original post. A repost whose original we do not hold still
+ * says whose words it repeats: its "RT @handle:" text becomes that post, with no face (the app shows initials) and
+ * `held: false`. Null when we do not hold the alerted post, either post is hidden as adult, or a value would trip the
+ * app's censor.
+ */
+export function alertPostOf(r: Row): Record<string, unknown> | null {
+  if (r['shown'] === false) return null;
+  const outer = storedPostOf(r, '');
+  if (outer === null) return null;
+  const rt = RT.exec(text(r['body']) ?? '');
+  const kind = r['carries'] === 'repost' || r['carries'] === 'quote' ? r['carries'] : rt !== null ? 'repost' : null;
+  let inner = kind === null ? null : storedPostOf(r, 'o_');
+  const held = inner !== null;
+  if (inner === null && kind === 'repost' && rt !== null) {
+    inner = {
+      ...outer,
+      postId: text(r['o_pointer']),
+      authorLabel: `@${rt[1]}`,
+      authorName: null,
+      authorPictureUrl: null,
+      authorPictureFile: null,
+      permalink: null,
+      excerpt: withoutRefusedWords(wordsOf((text(r['body']) ?? '').slice(rt[0].length))),
+      postedAt: { at: null, why: 'not_reported' },
+      foundAt: null,
+      views: { v: null, why: 'not_reported' },
+      viewsReadAt: null,
+    };
+  }
+  const post = inner === null ? outer : { ...outer, carries: { kind, held, post: inner } };
+  const all = JSON.stringify(post).toLowerCase();
+  return REFUSED_IN_VALUES.some((word) => all.includes(word)) ? null : post;
+}
+
+export interface CoinAlert {
+  /** When the push first reached a phone (ms). */
+  readonly at: number;
+  /** The market cap the push carried; null when it carried none. */
+  readonly marketCapUsd: number | null;
+  /** The post the push was about; null when it named none. */
+  readonly postId: string | null;
+  /** That post (alertPostOf); null when we cannot show it. */
+  readonly post: Record<string, unknown> | null;
+}
+
+/**
+ * Whether today's comeback rule (policy.v320, core comebackPostFits) would still send this comeback push. The six
+ * sent before v320 all came from accounts posting 11–350 times a day about something else; their pins said we had
+ * a reason to call the coin again when we did not. The push stays recorded in people.alert; only the pin goes.
+ */
+function comebackStands(r: Row, address: string): boolean {
+  const n = r['author_posts'];
+  const post = { authorPosts: typeof n === 'number' ? n : Number(n ?? Number.POSITIVE_INFINITY), text: text(r['body']) ?? '', symbol: text(r['symbol']), address };
+  return comebackPostFits(post, DEFAULT_POLICY.runnerLink.comeback.maxAuthorPosts, DEFAULT_POLICY.attention) === null;
+}
+
+/**
+ * The coin's alerts, oldest first, from ALERTS_SQL's rows: each push once, the first listed notification only when
+ * no push was about its post, and the same post pushed twice within SAME_ALERT_MS kept once (the earlier).
+ */
+export function alertsOf(rows: readonly Row[], address: string): readonly CoinAlert[] {
+  /* A refused comeback takes its post's unpushed notice with it: the first listed notification (0172) can be that
+     same comeback ($Grokia's is), and left alone it would put the pin straight back. */
+  const refused = new Set(rows.flatMap((r) => (r['comeback'] === true && r['fixed'] !== true && !comebackStands(r, address) ? [text(r['item_id'])] : [])));
+  rows = rows.filter((r) => !refused.has(text(r['item_id'])));
+  /* An unpushed notice within SAME_ALERT_MS of a push is that push's own notice: where the owner corrected the
+     push's post (0230), the notice still names the old one and must not stand beside it as a second pin. */
+  const pushedAt = rows.flatMap((r) => (r['pushed'] === true && typeof r['at_ms'] === 'number' ? [r['at_ms']] : []));
+  rows = rows.filter((r) => r['pushed'] === true || typeof r['at_ms'] !== 'number' || !pushedAt.some((t) => Math.abs(t - (r['at_ms'] as number)) < SAME_ALERT_MS));
+  const pushedPosts = new Set(rows.flatMap((r) => (r['pushed'] === true && text(r['item_id']) !== null ? [text(r['item_id'])] : [])));
+  const out: CoinAlert[] = [];
+  const sorted = rows
+    .filter((r) => typeof r['at_ms'] === 'number' && Number.isFinite(r['at_ms']))
+    .filter((r) => r['pushed'] === true || (text(r['item_id']) !== null && !pushedPosts.has(text(r['item_id']))))
+    .sort((a, b) => (a['at_ms'] as number) - (b['at_ms'] as number));
+  for (const r of sorted) {
+    const at = Math.round(r['at_ms'] as number);
+    const postId = text(r['item_id']);
+    if (postId !== null && out.some((x) => x.postId === postId && at - x.at < SAME_ALERT_MS)) continue;
+    const cap = typeof r['mc_usd'] === 'number' && Number.isFinite(r['mc_usd']) && r['mc_usd'] > 0 ? r['mc_usd'] : null;
+    out.push({ at, marketCapUsd: cap, postId, post: alertPostOf(r) });
+  }
+  return out;
+}
+
+/**
+ * The post an alert puts in the coin's posts: a repost's original when we hold it (a repost has no words of its own;
+ * its reader wants the post), else the alerted post itself — a quote's own words are the quoter's.
+ */
+function listedOf(a: CoinAlert): Record<string, unknown> | null {
+  const carries = a.post?.['carries'] as { kind?: unknown; held?: unknown; post?: Record<string, unknown> } | undefined;
+  return carries?.kind === 'repost' && carries.held === true && carries.post !== undefined ? carries.post : a.post;
+}
+
+/**
+ * ★ AN ALERTED POST IS ON THE PAGE, MARKED (the owner, 2026-12-12, design C): every post we pushed about this coin is
+ * in its posts, even one the promotion rule would drop — we told people about it — carrying `alerted`, its latest
+ * alert's time and cap. A post already listed keeps its card and gains the mark; one never on a feed is added. The
+ * order is left as it was (the phone's viral post and Info list read it); the web sorts the marked ones itself.
+ */
+export function withAlertedPosts(posts: readonly Record<string, unknown>[], alerts: readonly CoinAlert[]): readonly Record<string, unknown>[] {
+  const latest = new Map<string, { alert: CoinAlert; post: Record<string, unknown> | null }>();
+  for (const a of alerts) {
+    const post = listedOf(a);
+    const id = text(post?.['postId']) ?? a.postId;
+    if (id !== null) latest.set(id, { alert: a, post });
+  }
+  const listed = new Set(posts.map((p) => p['postId']));
+  const added = [...latest.entries()].flatMap(([id, x]) => {
+    if (x.post === null || listed.has(id)) return [];
+    /* The listed card is the post alone: what it carries rides on the alert, not on the posts list. */
+    const { carries: _carries, ...card } = x.post;
+    return [card];
+  });
+  return [...posts, ...added].map((p) => {
+    const a = latest.get(String(p['postId']))?.alert;
+    return a === undefined ? p : { ...p, alerted: { at: a.at, marketCapUsd: a.marketCapUsd } };
+  });
+}
+
 /**
  * ★ A PAGE OPEN IS WRITTEN DOWN, AT MOST ONCE PER COIN EVERY `OPEN_NOTE_GAP_MS` IN THIS PROCESS
  * (0193 internal.coin_opened, through public.note_coin_opened): the runner re-reads the post a coin
@@ -403,7 +690,8 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
   const address = typeof held?.['address'] === 'string' ? held['address'] : assetKey.slice('solana:'.length);
   noteOpened(address, deps, Date.now());
 
-  const [rows, posts, story, profile, holders, notified, linked, pushedPost] = await Promise.all([
+  const subject = subjectAccountOf(address);
+  const [rows, posts, story, profile, holders, notified, linked, pushedPost, subjectRows, alertRows] = await Promise.all([
     deps.db.query(ABOUT_SQL, [assetKey]),
     deps.db.query(POSTS_SQL, [address]),
     deps.db.query(COIN_STORY_SQL, [address]),
@@ -423,7 +711,17 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
     deps.db.query(NOTIFIED_SQL, [address]).catch(() => []),
     deps.db.query(LINKED_POST_SQL, [assetKey]).catch(() => []),
     deps.db.query(STORY_POST_SQL, [address]).catch(() => []),
+    subject === undefined ? Promise.resolve([]) : deps.db.query(SUBJECT_POSTS_SQL, [subject.authorKeys]).catch(() => []),
+    readWithCopy(deps.db, ALERTS, [address, DEFAULT_POLICY.runnerLink.comeback.authorPostsMs]).catch(() => []),
   ]);
+  const alerts = alertsOf(alertRows, address);
+  const alertedIds = new Set(alerts.flatMap((a) => [a.postId, text(listedOf(a)?.['postId'])].flatMap((id) => (id === null ? [] : [id]))));
+  /* ★ A SUBJECT'S OWN ACCOUNT OUTRANKS THE LAUNCH'S LINK (subject-source.ts): the owner named the coin for the subject,
+     and the subject's own most-viewed post about itself is the Source. `subjectPost` tells the page to put it over the
+     feed card the coin was matched to. */
+  const subjectRow = subject === undefined ? undefined : subjectPostRow(subjectRows, subject);
+  const subjectLinked = linkedPostOf(subjectRow);
+  const linkedPost = subjectLinked === null ? linkedPostOf(linked[0]) : { ...subjectLinked, evidence: { ...(subjectLinked['evidence'] as Record<string, unknown>), subjectPost: true } };
   const storyPostId = text(pushedPost[0]?.['item_id']);
   /* No narrative names the coin: the one its posts are in, if one has formed. */
   const postIds = posts.flatMap((r) => (typeof r['item_id'] === 'string' ? [r['item_id']] : []));
@@ -434,33 +732,41 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
   const row = rows[0];
   const minted = row?.['minted_at'] instanceof Date ? row['minted_at'].getTime() : typeof row?.['minted_at'] === 'string' ? Date.parse(row['minted_at']) : null;
   const marketWhy = profile.ok ? 'not_reported' : 'unreadable';
+  const links = await withLinkFaces(mergeLinks(profile.p?.links ?? [], [text(row?.['social_link']), text(row?.['chat_link']), text(row?.['website'])]), deps.db);
   return {
     status: 200,
     body: JSON.stringify({
-      links: mergeLinks(profile.p?.links ?? [], [text(row?.['social_link']), text(row?.['chat_link']), text(row?.['website'])]),
+      links,
       volume24hUsd: measured(profile.p?.volume24hUsd, marketWhy),
       liquidityUsd: measured(profile.p?.liquidityUsd, marketWhy),
       marketCapUsd: measured(profile.p?.marketCapUsd, marketWhy),
       holders: measured(holders.n, holders.ok ? 'not_reported' : 'unreadable'),
       creator: text(row?.['creator']),
       launchedAt: minted !== null && Number.isFinite(minted) ? { at: minted } : { at: null, why: 'not_reported' },
-      posts: withLinkedPost(
-        posts.flatMap((r) => {
-          const p = postOf(r);
-          /* ★ NEVER A PROMOTION (the owner, 2026-11-04: "make sure we dont show promotional posts under
-             chart"): a post whose own words name a coin (a cashtag, an address, "CA": core's shill
-             rule) is someone selling it, not the viral post it was made for. The coin's own linked
-             post is kept whatever it says: the coin claims it. */
-          const linksIt = (p?.['evidence'] as { linksPost?: unknown } | undefined)?.linksPost === true;
-          return p === null || (!linksIt && isShillText(String(p['excerpt'] ?? ''), DEFAULT_POLICY.attention)) ? [] : [p];
-        }),
-        linkedPostOf(linked[0]),
+      posts: withAlertedPosts(
+        withLinkedPost(
+          posts.flatMap((r) => {
+            const p = postOf(r);
+            /* ★ NEVER A PROMOTION (the owner, 2026-11-04: "make sure we dont show promotional posts under
+               chart"): a post whose own words name a coin (a cashtag, an address, "CA": core's shill
+               rule) is someone selling it, not the viral post it was made for. The coin's own linked
+               post is kept whatever it says: the coin claims it; and so is a post we pushed (withAlertedPosts). */
+            const linksIt = (p?.['evidence'] as { linksPost?: unknown } | undefined)?.linksPost === true;
+            const alerted = p !== null && alertedIds.has(String(p['postId']));
+            return p === null || (!linksIt && !alerted && isShillText(String(p['excerpt'] ?? ''), DEFAULT_POLICY.attention)) ? [] : [p];
+          }),
+          linkedPost,
+        ),
+        alerts,
       ),
       storyId: text(story[0]?.['story_id']) ?? postsStory,
       /* When we first pushed it to phones and at what market cap; null when we never did. */
       notified: toldAt === null ? null : { at: toldAt, marketCapUsd: toldCap },
       /* The post our push showed: where the coin's story started (STORY_POST_SQL); null when never pushed. */
       storyPostId,
+      /* Every push about this coin that reached a phone, oldest first, with its post (ALERTS_SQL): the chart's pins
+         after the first. Empty, never missing, when there were none. */
+      alerts,
     }),
   };
 }

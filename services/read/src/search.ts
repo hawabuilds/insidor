@@ -47,6 +47,13 @@
  * Its coins are ones we already hold by name, so it widens nothing; it only remembers what the
  * market said so a coin opened from the list shows the same facts as one opened from Search.
  *
+ * ★ COINS DO NOT WAIT FOR POSTS (`part`; the owner, 2026-12-12: "search takes a long time to load a coin
+ * ... should do that instantly"). The posts scan reads every post ever on For You by its words and took
+ * 0.5-4.5 s on a common word, and the coins waited for it in the same reply. The website asks
+ * `part=coins` (narratives and coins, no posts scan) and `part=posts` (narratives and posts, no coin
+ * source) side by side and draws each as it lands; each part is kept and limited like a whole search.
+ * Without `part` the reply is the whole search, as the phone has always asked it.
+ *
  * ★ A SCAM COIN IS IN NONE OF THESE LISTS (the owner, 2026-11-18; scam-coins.ts). Every list here
  * drops the marked coins after its sources answer, ours and the market's alike, and a marked coin's
  * page is a 404 (`facts`, `open`), the same answer as a coin nobody lists, so the app shows nothing.
@@ -66,7 +73,7 @@ import { heldCoins, namesToSearch, SAME_NAME_SQL, withMarket } from './same-name
 import { scamAmong } from './scam-coins.ts';
 
 /** The board whose rows count as live (routes.ts BOARD_VIEW is the client's; the projector writes one). */
-const LIVE_VIEW = 'default';
+export const LIVE_VIEW = 'default';
 
 export const STORY_SEARCH_SQL = `
 select s.story_id, s.payload, (b.story_id is not null) as live
@@ -101,6 +108,19 @@ select s.story_id, s.payload, (b.story_id is not null) as live
  * a trigram index, and so would this once the members reach tens of thousands. `live` is the frame
  * holding the post now.
  */
+/** A found post as the Search tab shows it (`h.item_id`): its feed card or its narrative's evidence, and whether it is on the board now. */
+const POST_PAYLOAD = `
+select coalesce(
+         (select r.payload - 'sheet' from public.rising_row r where r.item_id = h.item_id limit 1),
+         (select f.payload - 'sheet' from public.feed_post f where f.feed_id = 'fyp' and f.item_id = h.item_id and f.payload is not null),
+         (select e.value
+            from public.story_post s
+            join public.story_view v on v.story_id = s.story_id
+            cross join lateral jsonb_array_elements(case when jsonb_typeof(v.payload -> 'evidence') = 'array' then v.payload -> 'evidence' else '[]'::jsonb end) e
+           where s.item_id = h.item_id and e.value ->> 'evidenceId' = h.item_id
+           limit 1)) as payload,
+       exists (select 1 from public.rising_row r where r.item_id = h.item_id) as live`;
+
 export const POST_SEARCH_SQL = `
 with member as (
   select r.item_id from public.rising_row r
@@ -121,32 +141,50 @@ hit as (
    order by at desc nulls last, m.item_id
    limit $2
 )
-select coalesce(
-         (select r.payload - 'sheet' from public.rising_row r where r.item_id = h.item_id limit 1),
-         (select f.payload - 'sheet' from public.feed_post f where f.feed_id = 'fyp' and f.item_id = h.item_id and f.payload is not null),
-         (select e.value
-            from public.story_post s
-            join public.story_view v on v.story_id = s.story_id
-            cross join lateral jsonb_array_elements(case when jsonb_typeof(v.payload -> 'evidence') = 'array' then v.payload -> 'evidence' else '[]'::jsonb end) e
-           where s.item_id = h.item_id and e.value ->> 'evidenceId' = h.item_id
-           limit 1)) as payload,
-       exists (select 1 from public.rising_row r where r.item_id = h.item_id) as live
+${POST_PAYLOAD}
   from hit h
  order by h.at desc nulls last, h.item_id`;
 
+/**
+ * The posts an instant search found (instant-search.ts), by id ($1, in the index's order), each as
+ * POST_SEARCH_SQL shows it, and only while it is still shown: a post withdrawn from For You or marked
+ * adult since it was indexed is left out here, so the index never has to be told at once.
+ */
+export const POSTS_BY_ID_SQL = `
+with hit as (
+  select x.item_id, x.n
+    from unnest($1::text[]) with ordinality as x(item_id, n)
+   where not exists (select 1 from public.feed_post w where w.item_id = x.item_id and w.withdrawn_at is not null)
+     and ${notAdult('x.item_id')}
+)
+${POST_PAYLOAD}
+  from hit h
+ order by h.n`;
+
+/** The narratives an instant search found, by id, observed only, with whether each is live. */
+export const STORIES_BY_ID_SQL = `
+select s.story_id, s.payload, (b.story_id is not null) as live
+  from public.story_view s
+  left join public.board_row b on b.story_id = s.story_id and b.view_id = $2
+ where s.story_id = any($1) and s.payload #>> '{provenance,kind}' = 'observed'`;
+
 /* Chainwatch's own coins, from the name index (0037), which outlives each coin's full row: a coin
    deleted by the keep rule is still found here, and its picture is used only while the full row
-   lasts. Exact ticker or exact name only — the index holds every launch ever, and a fuzzy match
+   lasts. The newest are picked before the picture join, so a common ticker (955 coins named PUNCH)
+   joins 30 rows, not every one of them: the join was most of a cold search's second (2026-12-12).
+   Exact ticker or exact name only — the index holds every launch ever, and a fuzzy match
    over it is not a list. A ticker its creator wrote with the dollar sign ("$NANA": 310 of the
    42,000 launches on 2026-10-24) is that ticker: the person's dollar sign is stripped from the
    term, so without the second spelling a fresh launch named so was never found. */
 export const ASSET_SEARCH_SQL = `
 select n.address, n.ticker as symbol, n.name, a.image_uri, n.launched_at as minted_at
-  from public.coin_name n
+  from (select address, ticker, name, launched_at
+          from public.coin_name
+         where upper(ticker) in ($1, '$' || $1) or lower(name) = lower($3)
+         order by launched_at desc nulls last
+         limit $2) n
   left join public.asset a on a.chain = 'solana' and a.address = n.address
- where upper(n.ticker) in ($1, '$' || $1) or lower(n.name) = lower($3)
- order by n.launched_at desc nulls last
- limit $2`;
+ order by n.launched_at desc nulls last`;
 
 /* Past narratives (0038) by name, or by the ticker of one of their coins. */
 export const HISTORY_SEARCH_SQL = `
@@ -264,8 +302,8 @@ export interface SearchReply {
 type Measured = { readonly v: number } | { readonly v: null; readonly why: string };
 type Instant = { readonly at: number } | { readonly at: null; readonly why: string };
 
-const measured = (v: number | null | undefined, why: string): Measured => (v === null || v === undefined || !Number.isFinite(v) ? { v: null, why } : { v });
-const instant = (at: number | null | undefined, why: string): Instant => (at === null || at === undefined || !Number.isFinite(at) ? { at: null, why } : { at });
+export const measured = (v: number | null | undefined, why: string): Measured => (v === null || v === undefined || !Number.isFinite(v) ? { v: null, why } : { v });
+export const instant = (at: number | null | undefined, why: string): Instant => (at === null || at === undefined || !Number.isFinite(at) ? { at: null, why } : { at });
 
 const json = (status: number, value: unknown): SearchReply => ({ status, body: JSON.stringify(value) });
 
@@ -312,7 +350,7 @@ export function normaliseTerm(raw: string | null, policy: SearchPolicy): string 
   return term;
 }
 
-interface StoryHit {
+export interface StoryHit {
   readonly storyId: string;
   readonly title: string;
   readonly thumbUrl: string | null;
@@ -328,7 +366,7 @@ const arr = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-function storyHit(row: Row): StoryHit | null {
+export function storyHit(row: Row): StoryHit | null {
   const p = rec(row['payload']);
   const storyId = str(row['story_id']);
   const title = str(p['title']);
@@ -378,6 +416,41 @@ function pastNarrative(r: Row) {
 }
 
 /** Why there is no first coin: none was minted, or we have not finished looking. */
+/** A found post as the Search tab lists it, from its payload; null without an address, words or author. */
+export function postItem(r: Row, live: boolean) {
+  const key = str(r['permalink']) ?? str(r['id']) ?? str(r['evidenceId']);
+  const excerpt = str(r['excerpt']);
+  const authorLabel = str(r['authorLabel']);
+  if (key === null || excerpt === null || authorLabel === null) return null;
+  /* Deliberately NOT carried: the post's narrative and its coin. Search is a list. */
+  return {
+    id: key,
+    sourceLabel: str(r['sourceLabel']) ?? '',
+    authorLabel,
+    permalink: str(r['permalink']),
+    excerpt,
+    thumbUrl: str(r['thumbUrl']),
+    postedAt: rec(r['postedAt'])['at'] === undefined ? instant(null, 'not_reported') : (r['postedAt'] as Instant),
+    live,
+  };
+}
+
+/** A narrative as the Search tab lists it; `peak` only for the one whose peak was read. */
+export function narrativeItem(s: StoryHit, peak: Measured | null) {
+  const firstCoin = s.settled.reduce<number | null>((m, c) => (c.mintedAt === null ? m : m === null ? c.mintedAt : Math.min(m, c.mintedAt)), null);
+  return {
+    storyId: s.storyId,
+    title: s.title,
+    thumbUrl: s.thumbUrl,
+    live: s.live,
+    firstPostAt: instant(s.earliestPostAt, 'not_read_yet'),
+    firstCoinAt: instant(firstCoin, s.settled.length === 0 ? firstCoinWhy(s.coinsKind) : 'not_reported'),
+    peakMarketCapUsd: peak !== null ? peak : measured(null, s.settled.length === 0 ? firstCoinWhy(s.coinsKind) : 'not_read_yet'),
+    originPost: null,
+    originGap: null,
+  };
+}
+
 function firstCoinWhy(kind: string): string {
   return kind === 'none' ? 'not_minted' : 'not_read_yet';
 }
@@ -608,68 +681,49 @@ export function createSearch(deps: SearchDeps) {
    * and the reply is that one coin and the posts that quote it — no narrative is named by an
    * address, and a source's fuzzy neighbours are not the coin.
    */
-  async function run(term: string, now: number, address: string | null): Promise<SearchReply> {
+  async function run(term: string, now: number, address: string | null, part: SearchPart): Promise<SearchReply> {
     const p = deps.policy;
     const like = likePattern(term);
     const ticker = term.toUpperCase();
     const none = Promise.resolve<readonly Row[]>([]);
+    const started = Date.now();
+    const withCoins = part !== 'posts';
+    const withPosts = part !== 'coins';
+    const sources = withCoins ? deps.sources : [];
 
     const [storyRows, historyRows, postRows, assetRows, answers] = await Promise.all([
       address !== null ? none : deps.db.query(STORY_SEARCH_SQL, [like, ticker, LIVE_VIEW, p.storiesShown + 1]),
-      address !== null ? none : deps.db.query(HISTORY_SEARCH_SQL, [like, ticker, p.storiesShown + 1]),
-      deps.db.query(POST_SEARCH_SQL, [like, p.postsShown + 1]),
-      address !== null ? deps.db.query(ASSET_FACTS_SQL, [address]) : deps.db.query(ASSET_SEARCH_SQL, [ticker, p.coinsShown, term]),
-      Promise.allSettled(deps.sources.map((s) => s.source.search(term))),
+      /* Past narratives by name are drawn from the posts half only (the coins half's narratives are not drawn). */
+      address !== null || !withPosts ? none : deps.db.query(HISTORY_SEARCH_SQL, [like, ticker, p.storiesShown + 1]),
+      withPosts ? deps.db.query(POST_SEARCH_SQL, [like, p.postsShown + 1]) : none,
+      !withCoins ? none : address !== null ? deps.db.query(ASSET_FACTS_SQL, [address]) : deps.db.query(ASSET_SEARCH_SQL, [ticker, p.coinsShown, term]),
+      Promise.allSettled(sources.map((s) => s.source.search(term))),
     ]);
 
     /* ── narratives ── */
     const stories = storyRows.map(storyHit).filter((s): s is StoryHit => s !== null);
     const shownStories = stories.slice(0, p.storiesShown);
     const peakFor = shownStories.find((s) => !s.live && s.settled.length > 0) ?? null;
-    const peak = peakFor === null ? null : await peakOf(peakFor);
-    const narratives = shownStories.map((s) => {
-      const firstCoin = s.settled.reduce<number | null>((m, c) => (c.mintedAt === null ? m : m === null ? c.mintedAt : Math.min(m, c.mintedAt)), null);
-      return {
-        storyId: s.storyId,
-        title: s.title,
-        thumbUrl: s.thumbUrl,
-        live: s.live,
-        firstPostAt: instant(s.earliestPostAt, 'not_read_yet'),
-        firstCoinAt: instant(firstCoin, s.settled.length === 0 ? firstCoinWhy(s.coinsKind) : 'not_reported'),
-        peakMarketCapUsd: s === peakFor && peak !== null ? peak : measured(null, s.settled.length === 0 ? firstCoinWhy(s.coinsKind) : 'not_read_yet'),
-        originPost: null,
-        originGap: null,
-      };
-    });
+    /* The coins part's narratives are not drawn (the posts part's are), so its peak is not read. */
+    const peak = peakFor === null || !withPosts ? null : await peakOf(peakFor);
+    const narratives = shownStories.map((s) => narrativeItem(s, s === peakFor ? peak : null));
 
     /* ── posts: every post ever on For You or in a narrative, then matching narratives' own evidence ── */
     const lower = term.toLowerCase();
     const found = postRows.map((r) => ({ r: rec(r['payload']), live: r['live'] === true }));
-    const historical = stories.flatMap((s) => s.evidence).filter((e) => (str(e['excerpt']) ?? '').toLowerCase().includes(lower));
+    const historical = !withPosts ? [] : stories.flatMap((s) => s.evidence).filter((e) => (str(e['excerpt']) ?? '').toLowerCase().includes(lower));
     const seen = new Set<string>();
     const posts = [...found, ...historical.map((r) => ({ r, live: false }))].flatMap(({ r, live: isLive }) => {
-      const key = str(r['permalink']) ?? str(r['id']) ?? str(r['evidenceId']);
-      const excerpt = str(r['excerpt']);
-      const authorLabel = str(r['authorLabel']);
-      if (key === null || excerpt === null || authorLabel === null || seen.has(key)) return [];
-      seen.add(key);
-      /* Deliberately NOT carried: the post's narrative and its coin. Search is a list. */
-      return [{
-        id: key,
-        sourceLabel: str(r['sourceLabel']) ?? '',
-        authorLabel,
-        permalink: str(r['permalink']),
-        excerpt,
-        thumbUrl: str(r['thumbUrl']),
-        postedAt: rec(r['postedAt'])['at'] === undefined ? instant(null, 'not_reported') : (r['postedAt'] as Instant),
-        live: isLive,
-      }];
+      const item = postItem(r, isLive);
+      if (item === null || seen.has(item.id)) return [];
+      seen.add(item.id);
+      return [item];
     }).sort((a, b) => (b.postedAt.at ?? 0) - (a.postedAt.at ?? 0)); // newest posted first; an unknown time last
 
     /* ── coins ── */
-    const failed = deps.sources.filter((_, i) => answers[i]?.status === 'rejected').map((s) => s.name);
+    const failed = sources.filter((_, i) => answers[i]?.status === 'rejected').map((s) => s.name);
     for (const [i, a] of answers.entries()) {
-      if (a.status === 'rejected') deps.log.info('coin search source unavailable', { source: deps.sources[i]?.name, err: a.reason instanceof Error ? a.reason.message : String(a.reason) });
+      if (a.status === 'rejected') deps.log.info('coin search source unavailable', { source: sources[i]?.name, err: a.reason instanceof Error ? a.reason.message : String(a.reason) });
     }
     let read: { readonly hits: readonly CoinSearchHit[]; readonly capped: boolean }[] = answers.flatMap((a) => (a.status === 'fulfilled' ? [a.value] : []));
     const ours: CoinSearchHit[] = assetRows.flatMap((r) => {
@@ -678,7 +732,7 @@ export function createSearch(deps: SearchDeps) {
       const minted = r['minted_at'] instanceof Date ? r['minted_at'].getTime() : null;
       return [{ address: a, name: str(r['name']), ticker: str(r['symbol']), venue: 'curve' as const, marketAddress: null, createdAt: minted, marketCapUsd: null, imageUrl: str(r['image_uri']), source: 'chainwatch' }];
     });
-    if (address !== null) {
+    if (address !== null && withCoins) {
       /* The coin itself, or the coin whose pair this is (a market page's link names the pair). */
       read = read.map((r) => ({ capped: false, hits: r.hits.filter((h) => h.address === address || h.marketAddress === address) }));
       /* No search source lists it: the token page's own lookup by address, under its own limit. */
@@ -691,12 +745,16 @@ export function createSearch(deps: SearchDeps) {
     /* Only coins that went through pump.fun's curve (the header), each where the chain says it
        trades, whatever a lagging listing still calls its venue. */
     const everyHit = mergeHits([...read.map((r) => r.hits), ours]);
-    const scam = await scamAmong(deps.db, everyHit.map((h) => h.address));
+    /* The scam list and the chain's curves are asked side by side, and the three reads after them too:
+       each waited on the last, a second or more of the coins' wait ("instantly", the owner, 2026-12-12). */
+    const t1 = Date.now();
+    const [scam, placesAll] = await Promise.all([scamAmong(deps.db, everyHit.map((h) => h.address)), pumpFunPlaces(everyHit, listed, now)]);
     const all = everyHit.filter((h) => !scam.has(h.address));
-    const places = await pumpFunPlaces(all, listed, now);
+    const places = placesAll;
     const merged = all.filter((h) => places.has(h.address));
     const matched = new Map<string, { storyId: string | null; title: string }>(shownStories.flatMap((s) => s.settled.map((c) => [c.address, { storyId: s.storyId, title: s.title }] as const)));
     const ranked = [...merged].sort((a, b) => (b.marketCapUsd ?? -1) - (a.marketCapUsd ?? -1)).slice(0, p.coinsShown);
+    const t2 = Date.now();
 
     /* A listed coin a past narrative names shows that narrative too, even when the term did not
        match the narrative's own name: today's market cap and where it came from, together. */
@@ -705,7 +763,8 @@ export function createSearch(deps: SearchDeps) {
       const n = pastNarrative(r);
       if (n.narrativeId !== null) past.set(n.narrativeId, n);
     }
-    if (ranked.length > 0) {
+    const byCoin = async (): Promise<void> => {
+      if (ranked.length === 0) return;
       for (const r of await deps.db.query(HISTORY_BY_COIN_SQL, [ranked.map((h) => h.address)])) {
         const n = pastNarrative(r);
         const a = str(r['address']);
@@ -713,11 +772,11 @@ export function createSearch(deps: SearchDeps) {
         if (!past.has(n.narrativeId)) past.set(n.narrativeId, n);
         if (!matched.has(a)) matched.set(a, { storyId: null, title: n.title });
       }
-    }
-    const pastShown = [...past.values()].slice(0, Math.max(0, p.storiesShown - narratives.length));
+    };
 
     const curves = new Map<string, Measured>();
-    if (deps.curveProgress !== null) {
+    const readCurves = async (): Promise<void> => {
+      if (deps.curveProgress === null) return;
       const reader = deps.curveProgress;
       const toRead = ranked.filter((h) => places.get(h.address) === 'curve' && h.venue === 'curve' && h.marketAddress !== null).slice(0, p.curvesRead);
       await Promise.all(toRead.map(async (h) => {
@@ -727,11 +786,12 @@ export function createSearch(deps: SearchDeps) {
           curves.set(h.address, measured(null, 'not_read_yet'));
         }
       }));
-    }
+    };
 
     const pictures = new Map<string, string>();
     const listedRanked = ranked.filter((h) => listed.has(h.address)).map((h) => h.address);
-    if (listedRanked.length > 0) {
+    const readPictures = async (): Promise<void> => {
+      if (listedRanked.length === 0) return;
       for (const r of await deps.db.query(ASSET_IMAGES_SQL, [listedRanked])) {
         const a = str(r['address']);
         const i = str(r['image_uri']);
@@ -745,11 +805,17 @@ export function createSearch(deps: SearchDeps) {
           deps.log.info('coin pictures unavailable', { err: e instanceof Error ? e.message : String(e) });
         }
       }
-    }
+    };
+    await Promise.all([byCoin(), readCurves(), readPictures()]);
+    const pastShown = [...past.values()].slice(0, Math.max(0, p.storiesShown - narratives.length));
+    /* Where a search's time goes, for the next "search is slow" (2026-12-12): the first reads, the scam and curve checks, the rest. */
+    deps.log.info('search timed', { part, firstMs: t1 - started, checksMs: t2 - t1, restMs: Date.now() - t2, hits: everyHit.length });
     const pictured = ranked.map((h) => ({ ...h, imageUrl: listed.has(h.address) ? (pictures.get(h.address) ?? null) : h.imageUrl }));
     for (const h of pictured) openable.set(h.address, { at: now, hit: h });
 
-    const coins = read.length === 0 && ours.length === 0 && deps.sources.length > 0
+    const coins = !withCoins
+      ? { kind: 'read' as const, capped: false, sourcesMissing: 0, items: [] }
+      : read.length === 0 && ours.length === 0 && deps.sources.length > 0
       ? { kind: 'unavailable' as const }
       : {
           kind: 'read' as const,
@@ -782,19 +848,35 @@ export function createSearch(deps: SearchDeps) {
   }
 
   return {
+    /**
+     * The coins half for a term, kept as the route keeps it but outside the per-client limit: the instant
+     * search's market read (instant-search.ts), asked once per term for everyone, so its one answer carries
+     * the coins the market ranks highest and their caps, not only the names our own engine holds.
+     */
+    async coinsOf(term: string): Promise<SearchReply> {
+      const now = deps.now();
+      sweep(now);
+      const key = `coins:${term.toLowerCase()}`;
+      const held = kept.get(key);
+      if (held !== undefined) return held.reply;
+      const reply = await run(term, now, null, 'coins');
+      kept.set(key, { at: now, reply });
+      return reply;
+    },
+
     /** The whole route. `client` is who is asking, for the per-client limit. */
-    async search(rawTerm: string | null, client: string): Promise<SearchReply> {
+    async search(rawTerm: string | null, client: string, part: SearchPart = 'all'): Promise<SearchReply> {
       const now = deps.now();
       sweep(now);
       const address = addressIn(rawTerm);
       const term = address ?? normaliseTerm(rawTerm, deps.policy);
       if (term === null) return json(400, { error: 'bad request' });
       if (!allow(client, now)) return json(429, { error: 'slow down' });
-      /* An address is case-sensitive: two that differ only in case are two coins. */
-      const key = address !== null ? `address:${address}` : term.toLowerCase();
+      /* An address is case-sensitive: two that differ only in case are two coins. Each part is kept on its own. */
+      const key = `${part === 'all' ? '' : `${part}:`}${address !== null ? `address:${address}` : term.toLowerCase()}`;
       const held = kept.get(key);
       if (held !== undefined) return held.reply;
-      const reply = await run(term, now, address);
+      const reply = await run(term, now, address, part);
       kept.set(key, { at: now, reply });
       return reply;
     },
@@ -943,3 +1025,9 @@ export function createSearch(deps: SearchDeps) {
 }
 
 export type Search = ReturnType<typeof createSearch>;
+
+/** Which half of a search to answer (header): the whole of it, the coins without the posts scan, or the posts without the coin sources. */
+export type SearchPart = 'all' | 'coins' | 'posts';
+
+/** The `part` a request names; anything else is the whole search. */
+export const searchPartOf = (v: string | null): SearchPart => (v === 'coins' || v === 'posts' ? v : 'all');

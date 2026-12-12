@@ -109,7 +109,7 @@ const wordsOf = (text: string | null): string[] =>
   text === null ? [] : [...new Set(text.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2))].slice(0, WORDS_READ);
 
 export interface OneCoinDeps {
-  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'> & Partial<Pick<PgOneCoinRepo, 'narrativePosts' | 'heldPostPicks' | 'waitingPostPicks' | 'lastHours' | 'launchesLinking' | 'coinFacts' | 'frozenPrices' | 'heldFrozenNarrativePicks' | 'heldOffLaunchpadPicks' | 'heldPicksOn' | 'heldPickCoins' | 'botMinutes' | 'launchTimes' | 'markScams' | 'scamCoins' | 'measuringNow'>>;
+  readonly repo: Pick<PgOneCoinRepo, 'recentLaunches' | 'recentPosts' | 'postsByIds' | 'similarities' | 'unembedded' | 'upsertCandidates' | 'watch' | 'openCandidates' | 'candidatesOf' | 'narrativesOf' | 'tradeFeedAt' | 'watched' | 'tradeFacts' | 'marketFacts' | 'coinsNamed' | 'coinsLaunchedBetween' | 'picks' | 'writePicks' | 'appliedFit'> & Partial<Pick<PgOneCoinRepo, 'narrativePosts' | 'heldPostPicks' | 'waitingPostPicks' | 'lastHours' | 'launchesLinking' | 'coinFacts' | 'frozenPrices' | 'heldFrozenNarrativePicks' | 'heldOffLaunchpadPicks' | 'heldPicksOn' | 'heldPickCoins' | 'botMinutes' | 'launchTimes' | 'markScams' | 'scamCoins' | 'measuringNow' | 'freshLinkedPosts'>>;
   /**
    * The coin-first route's launches (store `coinFirstLaunches`): coins tying a post the route recorded,
    * looked at for the whole watch rather than `rematchMs`, since such a post is judged only once its
@@ -205,9 +205,15 @@ export interface OneCoinState {
   /** The coins held by any pick of the last two days, and when they were listed (`bundleSweep`). */
   heldCoins: readonly string[];
   bundleHeldAt: number;
+  /**
+   * The posts the link fast lane picked, and when (`linkFastPass`). The full pass judged them from picks it read before
+   * that write, so a write of its own for such a post, from a pass that began before the fast pick, is dropped: the next
+   * full pass judges it with the fast pick as its holder. Kept for the watch, then forgotten.
+   */
+  readonly fastPicked: Map<string, number>;
 }
 
-export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, pvpRace: newPvpRaceState(), appScreenshot: newAppScreenshotState(), linkingAt: 0, matchedAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0 });
+export const newOneCoinState = (): OneCoinState => ({ postsReadAt: 0, posts: [], existingDone: new Set(), watchMissingSaid: false, handoverAt: 0, pvpRace: newPvpRaceState(), appScreenshot: newAppScreenshotState(), linkingAt: 0, matchedAt: 0, candleCaps: null, bundles: new Map(), volumeBots: new Set(), unbought: new Map(), plainCurves: new Set(), scams: new Set(), scamsReadAt: 0, volumeCheckedAt: new Map(), heldCoins: [], bundleHeldAt: 0, fastPicked: new Map() });
 
 /**
  * How often every post of the window meets the coins linking it (a post new to the pass meets them at
@@ -1350,7 +1356,9 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
   });
   const { narrativePicks, followers, prevFollowers } = await withNarrativeCoins(deps, judgedNarratives, judgedOver, prevNarratives, ownPicks, prevPosts, rowsByItem, appRows.length === 0 ? allRows : [...allRows, ...appRows], called, earlyIds, (a) => tradesUsd?.get(a)?.capUsd ?? ruled.get(a)?.capUsd ?? null, now, appCoins);
   const followed = new Set(followers.map((w) => w.subjectId));
-  const postPicks = [...ownPicks.filter((w) => !followed.has(w.subjectId)), ...followers];
+  /* ★ A post the link fast lane picked after this pass read its picks is not written over with that older view (`fastPicked`). */
+  const fastSince = (id: string): boolean => (state.fastPicked.get(id) ?? -Infinity) >= now;
+  const postPicks = [...ownPicks.filter((w) => !followed.has(w.subjectId)), ...followers].filter((w) => !fastSince(w.subjectId));
   const changedPosts = await repo.writePicks('post', postPicks, new Map([...prevFollowers, ...prevPosts]), P.mode, now);
   /* An early pick the bundle screen held back was written as waiting: it is not told. */
   early = early.filter((d) => !screen.heldBack.has(d.itemId));
@@ -1459,4 +1467,119 @@ export async function oneCoinPass(deps: OneCoinDeps, state: OneCoinState): Promi
     deps.log.info('one coin: launches matched and picks judged', { launches: launches.length, candidates: rows.length, existing, posts: postPicks.length, narratives: narrativePicks.length, changed, basis, mode: P.mode });
   }
   return { launches: launches.length, candidates: rows.length, existing, judged: postPicks.length + narrativePicks.length, changed, basis, handovers, early: early.map((d) => ({ itemId: d.itemId, address: d.pick.address, capUsd: d.pick.capUsd, ageMs: d.pick.ageMs })) };
+}
+
+/* ── the link fast lane (Policy.oneCoin.fastLink) ─────────────────────── */
+
+export interface LinkFastResult {
+  /** Posts coins linked in the window that were read (coinable, observed). */
+  readonly posts: number;
+  /** New post-coin pairs made candidates this pass. */
+  readonly candidates: number;
+  /** Posts judged, and first picks written. */
+  readonly judged: number;
+  readonly picked: number;
+}
+
+/**
+ * ★ THE LINK FAST LANE: A COIN THAT LINKS ITS POST IS MATCHED AND JUDGED WITHIN SECONDS, NOT ON THE NEXT FULL PASS.
+ *
+ * The full pass above matches every launch against every post and runs every sweep, so on a loaded database it took
+ * 5-12 minutes (12 Dec: $MOPWHEEL linked @JustinUgochukw4's post at +2 min, was a candidate at +7 and picked at +20,
+ * the push at +48). A coin whose own metadata links a post needs none of that: the link is the creators naming their
+ * post. Every `fastLink.everyMs` this pass reads the posts coins linked in the last `windowMs` (store
+ * `freshLinkedPosts`, by key), and, by the full pass's own steps:
+ *   match   each coin linking one of those posts, by `launchMatches` (a link tie only), made a candidate and its trades
+ *           watched — the same rows, ties and watch the full pass writes, which then finds them already there;
+ *   decide  each such post with no pick yet, on all its candidates, by the same `pickOneCoin` bars, the owner's coin
+ *           for its name, the bundle and unbought screens (`passRepo`: the write is gated as every write is), and the
+ *           race evidence. Only a PICK is written; waiting is the full pass's to say.
+ * Left to the full pass, whole: a post that already holds a pick (hand-overs, rugs and switches need the holder rule's
+ * whole view), a post the owner made a coin call on, the narratives (a member post never takes a narrative's coin over
+ * its own proof, and a link is proof: core `followsNarrative`), the early pick, and the coins a name or a picture ties. So the fast lane can
+ * only make a first pick sooner, never a different one than the full pass would make on the same trades.
+ *
+ * Shares the full pass's state (its bundle, unbought and scam reads) and repo, so a coin read once is read for both.
+ * What breaks if changed carelessly: writing anything but a first pick here. Two writers judging a held post would
+ * each start from a holder the other had just moved, and the card would flip between them.
+ */
+export async function linkFastPass(deps: OneCoinDeps, state: OneCoinState): Promise<LinkFastResult> {
+  const P = deps.policy.oneCoin;
+  const F = P.fastLink;
+  const none: LinkFastResult = { posts: 0, candidates: 0, judged: 0, picked: 0 };
+  if (!F.on || deps.repo.freshLinkedPosts === undefined || deps.repo.launchesLinking === undefined) return none;
+  const now = deps.now();
+  for (const [id, at] of state.fastPicked) if (now - at > P.watchMs) state.fastPicked.delete(id);
+  const screen: BundleScreen = { left: P.bundle.perPass, heldBack: new Set(), failed: 0 };
+  await readScams(deps, state, now);
+  const repo = passRepo(deps, state, screen, now);
+
+  /* ── match: the coins linking the posts linked lately ── */
+  const ids = await deps.repo.freshLinkedPosts(now - F.windowMs, now - P.watchMs, F.perPass);
+  if (ids.length === 0) return none;
+  const posts = await repo.postsByIds(ids, HASH_VERSION);
+  if (posts.length === 0) return none;
+  const S = deps.policy.runnerLink.stated;
+  const statedBars = S.on ? { minVariantLength: deps.policy.postCoin.minVariantLength, genericWords: S.genericWords, withinMs: S.withinMs } : undefined;
+  const bars = { launchLeadMs: P.launchLeadMs, postWindowMs: P.postWindowMs, linkMaxAgeMs: P.linkMaxAgeMs, maxHashDistance: P.picture.maxHashDistance, minSimilarity: P.picture.minSimilarity, minVariantLength: deps.policy.postCoin.minVariantLength, ...(statedBars === undefined ? {} : { stated: statedBars }) };
+  const linking = (await deps.repo.launchesLinking(posts.map((p) => p.itemId), P.perPass.launches, HASH_VERSION, now - P.watchMs)).filter((c) => now - c.launchedAtMs <= P.watchMs);
+  const before = await deps.repo.candidatesOf(posts.map((p) => p.itemId));
+  const had = new Set(before.map((r) => `${r.itemId}|${r.address}`));
+  const noSimilarity = new Map<string, number>();
+  const rows: CandidateRow[] = [];
+  const watch = new Map<string, number>();
+  for (const c of linking) {
+    for (const m of launchMatches(sideOf(c, noSimilarity), posts, bars)) {
+      if (!m.evidence.includes('link')) continue;
+      watch.set(c.address, c.launchedAtMs + P.watchMs);
+      if (had.has(`${m.itemId}|${c.address}`)) continue;
+      had.add(`${m.itemId}|${c.address}`);
+      rows.push({ itemId: m.itemId, address: c.address, path: 'launch', evidence: evidenceOf(m), launchedAtMs: c.launchedAtMs, foundAtMs: now });
+    }
+  }
+  if (rows.length > 0) await repo.upsertCandidates(rows, now);
+  for (const until of new Set(watch.values())) await repo.watch([...watch].filter(([, u]) => u === until).map(([a]) => a), 'one_coin', now, until);
+
+  /* ── decide: those posts with a link coin inside its watch and no pick yet ── */
+  const linked = new Set([...before, ...rows].filter((r) => watch.has(r.address)).map((r) => r.itemId));
+  if (linked.size === 0) return { ...none, posts: posts.length, candidates: rows.length };
+  const prevPosts = await repo.picks('post', [...linked]);
+  const called = deps.ownerCalled === undefined ? new Set<string>() : await deps.ownerCalled([...linked]);
+  const open = [...linked].filter((id) => prevPosts.get(id)?.outcome !== 'picked' && !called.has(id));
+  if (open.length === 0) return { ...none, posts: posts.length, candidates: rows.length };
+  const all = await repo.candidatesOf(open);
+  const byPost = new Map<string, CandidateRow[]>();
+  for (const r of all) byPost.set(r.itemId, [...(byPost.get(r.itemId) ?? []), r]);
+  const addresses = [...new Set(all.map((r) => r.address))];
+  const [{ trades, watched, market, measuring }, feedAt, fit] = await Promise.all([
+    factsOf(repo, addresses, now, { marketSinceMs: now - P.postWindowMs - P.watchMs, trades: true, hoursSinceMs: null }),
+    repo.tradeFeedAt(),
+    repo.appliedFit(),
+  ]);
+  const running = trades !== null && feedAt !== null && now - feedAt <= P.tradeFeedFreshMs;
+  const flagged = await withFrozenPrices(repo, all, market);
+  /* The full pass's candles where it read them lately (never read here: a whole read is the full pass's cost). */
+  const ruled = P.candles.on && state.candleCaps !== null && now - state.candleCaps.atMs <= P.candles.freshMs ? withCandleCaps(flagged, state.candleCaps.caps, now, P.candles.freshMs) : flagged;
+  const solUsd = trades === null ? null : solPriceOf(trades, market);
+  const tradesUsd = trades === null ? null : withDollarCaps(trades, market, solUsd);
+  const judge = withOwnerCoin((rs: readonly CandidateRow[], prev: StoredPick | undefined): OneCoinOutcome =>
+    pickOneCoin(contendersOf(rs, running ? tradesUsd : null, watched, ruled, tradesUsd, measuring), holderOf(prev), now, running, oneCoinBars(P, fit)), now);
+  const raceBars = { ...P.race, rugShareOfPeak: P.rugShareOfPeak, creatorDumpShareOfPeak: P.creatorDumpShareOfPeak };
+  const writes: PickWrite[] = [];
+  for (const [id, rs] of byPost) {
+    if (heldByRunner(prevPosts.get(id))) continue;
+    const w = pickWrite(id, judge(rs, prevPosts.get(id)), prevPosts.get(id), now, P.mode);
+    if (w.outcome !== 'picked') continue;
+    const racing = P.race.on ? racingCoins(contendersOf(rs, running ? tradesUsd : null, watched, ruled), now, raceBars) : [];
+    writes.push({ ...w, evidence: { ...w.evidence, fastLink: true, ...(racing.length === 0 ? {} : { racing }) } });
+  }
+  if (writes.length === 0) return { posts: posts.length, candidates: rows.length, judged: byPost.size, picked: 0 };
+  await repo.writePicks('post', writes, prevPosts, P.mode, now);
+  const written = writes.filter((w) => !screen.heldBack.has(w.subjectId));
+  for (const w of written) state.fastPicked.set(w.subjectId, now);
+  for (const w of written) {
+    const launched = all.find((r) => r.itemId === w.subjectId && r.address === w.address)?.launchedAtMs ?? null;
+    deps.log.info('one coin: link fast lane picked', { itemId: w.subjectId, address: w.address, afterLaunchMs: launched === null ? null : now - launched, basis: w.basis });
+  }
+  return { posts: posts.length, candidates: rows.length, judged: byPost.size, picked: written.length };
 }

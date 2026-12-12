@@ -11,9 +11,12 @@ import { PostViewsBadge } from '@/components/shared/PostViews'
 import { Button } from '@/components/ui/Button'
 import { AssetIcon, PlatformIcon } from '@/components/ui/Icon'
 import { Pills } from '@/components/ui/Pills'
-import { Stat } from '@/components/ui/Primitives'
+import { Skeleton, Stat } from '@/components/ui/Primitives'
+import { Reveal } from '@/components/shared/Reveal'
+import { usePrepared } from '@/hooks/usePrepared'
+import { prefetchKey } from '@/lib/prefetch'
 import { Squircle } from '@/components/ui/Squircle'
-import { ensurePost, formatUnixClock, type ViewsRange } from '@/data/live'
+import { ensurePost, formatUnixClock, preparePost, type ViewsRange } from '@/data/live'
 import { ago, compact, formatTime, shortAddress, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
@@ -24,7 +27,38 @@ import { PostText } from './PostText'
 import { postLink } from './postLink'
 import { AUTO_BUY_OPEN } from '@/lib/features'
 
+/**
+ * ★ THE DRAWER DRAWS ONCE, WHOLE (the owner, 2026-12-12: "everything loading together like bang"). The post's own
+ * page read and its coin land before the drawer's contents are shown; its shape meanwhile, for at most 2.5 s.
+ */
 export function PostDetail({ post }: { post: Post }) {
+  const ready = usePrepared(prefetchKey('post', post.id), () => preparePost(post.id))
+  return (
+    <Reveal ready={ready} placeholder={<PostDetailPlaceholder />}>
+      <PostDetailBody post={post} />
+    </Reveal>
+  )
+}
+
+function PostDetailPlaceholder() {
+  return (
+    <div className="flex flex-col gap-4 px-5 pt-5" aria-busy>
+      <div className="flex items-center gap-3">
+        <Skeleton className="size-9 shrink-0 rounded-full" />
+        <div className="flex flex-1 flex-col gap-2">
+          <Skeleton className="h-3.5 w-32" />
+          <Skeleton className="h-3 w-44" />
+        </div>
+      </div>
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-3/4" />
+      <Skeleton className="h-64 w-full" />
+      <Skeleton className="h-24 w-full" />
+    </div>
+  )
+}
+
+function PostDetailBody({ post }: { post: Post }) {
   const { tick } = useStore()
   const author = postService.getAccountById(post.accountId)
   const narrative = post.narrativeId ? narrativeService.getById(post.narrativeId) : undefined
@@ -130,7 +164,7 @@ export function PostDetail({ post }: { post: Post }) {
       {narrative && narrativeStats && (
         <button
           type="button"
-          onClick={() => nav.openNarrative(narrative.id)}
+          data-prefetch={prefetchKey('story', narrative.id)} onClick={() => nav.openNarrative(narrative.id)}
           className="group flex items-center gap-3 border-t border-line px-5 py-4 text-left transition-colors hover:bg-surface"
         >
           <NarrativeThumb media={narrativeStats.cover?.media} size={40} />
@@ -224,7 +258,7 @@ function MatchedBlock({ post, token }: { post: Post; token: Token }) {
 
   return (
     <Squircle cornerRadius={24} desktopCornerRadius={16} cornerSmoothing={0.6} className="bg-raised/70 p-4 lg:bg-surface">
-      <button type="button" onClick={() => nav.openToken(token.id)} className="group flex w-full items-center gap-3 text-left">
+      <button type="button" data-prefetch={prefetchKey('coin', token.id)} onClick={() => nav.openToken(token.id)} className="group flex w-full items-center gap-3 text-left">
         <CoinImage token={token} size={36} />
         <div className="min-w-0 flex-1">
           <div className="ios-callout truncate font-normal text-fg group-hover:text-grey-0 lg:text-14 lg:leading-4 lg:font-medium lg:tracking-normal">${token.ticker}</div>
@@ -261,7 +295,7 @@ function MatchedBlock({ post, token }: { post: Post; token: Token }) {
       </div>
 
       <div className="mt-4 flex gap-2">
-        <Button variant="secondary" size="md" className="h-11 flex-1 py-0 leading-4" onClick={() => nav.openToken(token.id)}>
+        <Button variant="secondary" size="md" className="h-11 flex-1 py-0 leading-4" data-prefetch={prefetchKey('coin', token.id)} onClick={() => nav.openToken(token.id)}>
           View coin
         </Button>
         <Button

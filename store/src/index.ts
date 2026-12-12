@@ -49,7 +49,7 @@ export type { CandleCap } from './repo/candle-caps.ts';
 export { PgStorySurgeRepo } from './repo/story-surge.ts';
 export type { BurstMinute, CoinClose, StoryTie } from './repo/story-surge.ts';
 export { PgComebackRepo } from './repo/comeback.ts';
-export type { ComebackCandle, ComebackPair, ComebackRecord } from './repo/comeback.ts';
+export type { ComebackCandle, ComebackPair, ComebackRecord, KeyWakePair } from './repo/comeback.ts';
 export { PgPvpRaceRepo } from './repo/pvp-race.ts';
 export type { PushedPost, PvpRaceRecord, RaceCandle } from './repo/pvp-race.ts';
 export { PgAppScreenshotRepo } from './repo/app-screenshot.ts';

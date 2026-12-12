@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
-import { capAtPost, comebackWake, type ComebackMinute } from './comeback.ts';
+import { capAtPost, comebackPostFits, comebackWake, type ComebackMinute } from './comeback.ts';
 
 const B = DEFAULT_POLICY.runnerLink.comeback;
 const MIN = 60_000;
@@ -51,4 +51,27 @@ test('the baseline is the newest close at the post, within its look-back', () =>
   const minutes = [m('2026-12-05T09:00:00Z', 5_000, 1), m('2026-12-05T09:50:00Z', 8_000, 1), m('2026-12-05T10:01:00Z', 99_000, 1)];
   assert.equal(capAtPost(minutes, post, B.baselineMs), 8_000);
   assert.equal(capAtPost(minutes, post, 5 * MIN), null, 'nothing in the last five minutes');
+});
+
+const A = DEFAULT_POLICY.attention;
+const fits = (authorPosts: number, text: string, symbol: string | null = 'Grokia') =>
+  comebackPostFits({ authorPosts, text, symbol, address: '4htgg1WaAis8nui7d5PrHiou6YyNykzzA35yA53Vpump' }, B.maxAuthorPosts, A);
+
+test('★ $GROKIA 12 Dec: @genyrational (21 posts that day) and its Roblox "$Man" post are not a comeback', () => {
+  assert.equal(fits(21, "WE'RE RUNNING ROBLOX MEMES\n\nTHE 'MAN' FACE IS LITERALLY THE BIGGEST MEME IN ROBLOX\n\n$Man https://t.co/dp87OYcTsi"), 'busy_author');
+  assert.equal(fits(3, "THE 'MAN' FACE IS LITERALLY THE BIGGEST MEME IN ROBLOX $Man"), 'other_coin');
+});
+
+test('★ news accounts posting all day are never a comeback (@MarioNawfal 358, @Polymarket 108, @bpthaber 11)', () => {
+  for (const n of [358, 108, 11]) assert.equal(fits(n, 'JUST IN: Indian Prime Minister Narendra Modi hosts rally in Toronto.', 'Solve'), 'busy_author');
+});
+
+test('★ $LAURA 5 Dec: Saylor (3 posts that day) posting "Déjà FUD" is weighed, as before', () => {
+  assert.equal(fits(3, '"Déjà FUD" https://t.co/r35vAuA39P', 'LAURA'), null);
+  assert.equal(fits(B.maxAuthorPosts, 'One dot at a time.', 'LAURA'), null);
+});
+
+test('a post naming the coin itself, by ticker or address, still fits', () => {
+  assert.equal(fits(2, 'still holding $GROKIA'), null);
+  assert.equal(fits(2, 'CA 4htgg1WaAis8nui7d5PrHiou6YyNykzzA35yA53Vpump'), null);
 });

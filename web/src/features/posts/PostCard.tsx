@@ -11,30 +11,67 @@ import { PostVideo } from './PostVideo'
 import { postLink } from './postLink'
 import { Button } from '@/components/ui/Button'
 import { AssetIcon, PlatformIcon } from '@/components/ui/Icon'
-import { LiveNum, SmoothCollapse } from '@/components/ui/Primitives'
+import { LiveNum, SmoothCollapse, Tooltip } from '@/components/ui/Primitives'
 import { age, ago, compact, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
-import type { Post, Token } from '@/types/domain'
+import type { Account, Post, Token } from '@/types/domain'
 import { AUTO_BUY_OPEN } from '@/lib/features'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { ensurePost } from '@/data/live'
 import { OwnerPostStrip } from '@/features/owner/OwnerPost'
 import { useIsOwner } from '@/features/owner/ownerStore'
+import { prefetchKey } from '@/lib/prefetch'
 
 const stop = (fn: () => void) => (e: React.MouseEvent) => (e.stopPropagation(), fn())
 
-export function PostHeader({ post }: { post: Post }) {
+/* `cards`: the @handle opens the account's card on hover (desktop only; a coin page's Source, the owner 2026-12-12).
+   Off everywhere else, so the feed's headers are unchanged. */
+export function PostHeader({ post, cards }: { post: Post; cards?: boolean }) {
   const author = postService.getAccountById(post.accountId)
+  const handle = <span className="ios-footnote truncate text-fg-4 lg:text-12 lg:leading-4 lg:text-fg-5 lg:tracking-normal">@{author.handle}</span>
   return (
     <div className="flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap lg:items-center lg:gap-2">
         <span className="ios-subhead truncate font-normal text-fg lg:text-12 lg:leading-4 lg:tracking-normal">{author.name}</span>
-        <span className="ios-footnote truncate text-fg-4 lg:text-12 lg:leading-4 lg:text-fg-5 lg:tracking-normal">@{author.handle}</span>
+        {cards ? (
+          <Tooltip float card content={<AccountCard account={author} />}>
+            <span className="-mx-1 min-w-0 truncate rounded-md px-1 transition-colors hover:bg-raised [&>span]:hover:text-fg">{handle}</span>
+          </Tooltip>
+        ) : (
+          handle
+        )}
         <span className="ios-footnote shrink-0 text-fg-4 lg:text-12 lg:leading-4 lg:text-fg-5 lg:tracking-normal">{ago(post.postedMin)}</span>
       </div>
       <SourceLink post={post} handle={author.handle} platform={author.platform} />
     </div>
+  )
+}
+
+/* An account's card: picture, name, handle and followers. A follower count we never read is said so, never 0. */
+function AccountCard({ account }: { account: Account }) {
+  return (
+    <span className="flex min-w-[200px] max-w-72 flex-col gap-3 p-3.5">
+      <span className="flex items-center gap-2.5">
+        <Avatar account={account} size={36} />
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="truncate text-14 leading-5 text-fg">{account.name}</span>
+          <span className="flex items-center gap-1.5 text-12 leading-4 text-fg-3">
+            <span className="truncate">@{account.handle}</span>
+            <PlatformIcon platform={account.platform} className="text-fg-3" />
+          </span>
+        </span>
+      </span>
+      <span className="text-12 leading-4 text-fg-3">
+        {account.followers === null ? (
+          'Followers not read'
+        ) : (
+          <>
+            <span className="text-fg tabular-nums">{compact(account.followers)}</span> followers
+          </>
+        )}
+      </span>
+    </span>
   )
 }
 
@@ -76,6 +113,9 @@ const CARD_DESKTOP = { tallest: 420, widest: 300 }
 const LARGE = { tallest: 560, widest: 566 }
 /** A coin page's Source card: about the card's old height again, never the feed's size. */
 const SMALL = { tallest: 140, widest: 220 }
+/** The Source's video plays once a quarter of it is in view (the owner, 2026-12-12: "autoplay under source"): at
+    140px tall and at the foot of a laptop's screen, the feed's 60% left it still. */
+const SMALL_SEEN = 0.25
 
 export function PostMedia({ post, large, small }: { post: Post; large?: boolean; small?: boolean }) {
   const [playing, setPlaying] = useState(false)
@@ -104,7 +144,7 @@ export function PostMedia({ post, large, small }: { post: Post; large?: boolean;
         }}
       />
       {/* Our stored copy plays by itself over the picture (PostVideo.tsx), whole, in the same box. */}
-      {post.video && <PostVideo key={post.video} src={post.video} controls={large} onShowing={setPlaying} />}
+      {post.video && <PostVideo key={post.video} src={post.video} controls={large} onShowing={setPlaying} seenAt={small ? SMALL_SEEN : undefined} />}
       {post.media.kind === 'video' && !playing && (
         <span
           aria-hidden
@@ -220,7 +260,7 @@ export function MatchedCoinRow({ token, matchedMin }: { token: Token; matchedMin
   const mcap = useLiveMcap(token)
   return (
     <div className="flex items-center justify-between gap-3">
-      <button onClick={stop(() => nav.openToken(token.id))} className="group flex min-w-0 items-center gap-2.5 text-left lg:gap-2">
+      <button data-prefetch={prefetchKey('coin', token.id)} onClick={stop(() => nav.openToken(token.id))} className="group flex min-w-0 items-center gap-2.5 text-left lg:gap-2">
         <CoinImage token={token} />
         <span className="flex min-w-0 flex-col gap-0.5 lg:gap-1">
           <span className="ios-subhead truncate font-normal text-fg transition-colors group-hover:text-grey-0 lg:text-12 lg:leading-4 lg:tracking-normal">${token.ticker}</span>
@@ -239,7 +279,7 @@ export function SimilarCoinRow({ token }: { token: Token }) {
   const nav = useNav()
   return (
     <div className="flex items-center justify-between gap-3">
-      <button onClick={stop(() => nav.openToken(token.id))} className="group flex min-w-0 items-center gap-2.5 text-left lg:gap-2">
+      <button data-prefetch={prefetchKey('coin', token.id)} onClick={stop(() => nav.openToken(token.id))} className="group flex min-w-0 items-center gap-2.5 text-left lg:gap-2">
         <CoinImage token={token} />
         <span className="flex min-w-0 flex-col gap-0.5 lg:gap-1">
           <span className="ios-subhead truncate font-normal text-fg transition-colors group-hover:text-grey-0 lg:text-12 lg:leading-4 lg:tracking-normal">${token.ticker}</span>

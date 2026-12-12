@@ -50,8 +50,10 @@ import {
 import type { UserProfile } from '@/types/domain'
 import { FollowListDialog, type FollowListKind } from './FollowListDialog'
 import { InvitesDialog } from './InvitesDialog'
-import { RankTag, useLoad } from './PeopleParts'
-import { ProfilePortfolio, RankCard } from './ProfilePortfolio'
+import { ProfilePlaceholder, RankTag, useLoad } from './PeopleParts'
+import { prepareCatches, ProfilePortfolio, RankCard } from './ProfilePortfolio'
+import { Reveal } from '@/components/shared/Reveal'
+import { usePrepared } from '@/hooks/usePrepared'
 import { countWords } from './profileMetrics'
 import { UploadImageModal, type UploadImageMode } from './UploadImageModal'
 
@@ -72,6 +74,14 @@ export function ProfileView() {
   /* My card, read again when the profile's words change so the two never show different people. */
   const [mine, reloadMine] = useLoad(signedIn ? `me:${sess.address ?? ''}:${profile.handle}` : null, fetchMyCard)
   const card = mine.state === 'ready' ? mine.value : null
+
+  /*
+   * ★ DRAWN ONCE, WHOLE (the owner, 2026-12-12). My card and every read my catches list makes land before any of the
+   * page is shown; until then its shape. The wallet is known from my sign-in or, failing that, from my card.
+   */
+  const readyWallet = card?.wallet ?? sess.readAs
+  const prepKey = !signedIn ? null : readyWallet !== null ? `profile-mine:${readyWallet}` : mine.state === 'loading' ? null : 'profile-mine:none'
+  const ready = usePrepared(prepKey, () => (readyWallet === null ? Promise.resolve() : prepareCatches(readyWallet))) && mine.state !== 'loading'
 
   const mobileScrollRef = useRef<HTMLDivElement>(null)
   const [mobileTab, setMobileTab] = useState<'catches' | 'watchlist'>('catches')
@@ -131,6 +141,7 @@ export function ProfileView() {
 
   return (
     <>
+      <Reveal ready={ready} className="h-full min-h-0 w-full bg-canvas" placeholder={<div className="mx-auto h-full w-full max-w-xl overflow-hidden px-4 lg:max-w-[760px]"><ProfilePlaceholder /></div>}>
       <div className="h-full min-h-0 w-full bg-canvas">
         <div ref={mobileScrollRef} className="scrollbar-thin h-full overflow-y-auto overscroll-contain lg:hidden">
           <div className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 pt-1 pb-[max(40px,env(safe-area-inset-bottom))]">
@@ -171,6 +182,7 @@ export function ProfileView() {
           </section>
         </div>
       </div>
+      </Reveal>
 
       <EditProfileDialog
         open={editOpen}

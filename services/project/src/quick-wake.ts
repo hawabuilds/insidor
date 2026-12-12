@@ -21,6 +21,14 @@
  * caps clients per user (DEPLOY.md); this service's DATABASE_URL is the transaction pooler. One
  * pooled client asking a few index reads every five seconds costs less than a held session.
  *
+ * ★ A BACKLOG IS RETRIED ONCE, THEN LEFT TO THE FULL FRAME (`RETRIES_BEFORE_DROP`; 12 Dec). Putting the cursor back
+ * after every failure turned one slow frame into hours of none: each retry read everything since the same old
+ * cursor, so each was slower than the last, and from 16:00 every quick frame hit the 60 s statement limit while
+ * coins linked to new posts waited ~17 minutes for the full frame ($MOPWHEEL's push waited on it 15:05-15:29). With
+ * a fresh cursor the same frame read in ~21 s. So a failed frame's posts are tried once more, and if that fails too
+ * the cursor moves to the probe that run read: those posts are the full frame's, which places every post each time
+ * it runs, and the next quick frame reads only what came since.
+ *
  * What breaks if changed carelessly: the cursor must move BEFORE the frame runs, not after it. After,
  * an answer filed while the frame ran (after it had read its posts) would be behind the cursor and
  * wait for the next full frame — the minute this exists to save.
@@ -48,11 +56,15 @@ export interface QuickWake {
 
 const cursorOf = (p: QuickProbe): QuickCursor => ({ answerId: p.answerId, atMs: p.atMs });
 
+/** Failed quick frames in a row on the same backlog before it is left to the full frame (see the header). */
+export const RETRIES_BEFORE_DROP = 2;
+
 export function quickWake(deps: QuickWakeDeps, close: () => Promise<void> = async () => {}): QuickWake {
   let cursor: QuickCursor | null = null;
   let lastQuickAt: number | null = null;
   let lastCheckAt: number | null = null;
   let lastOk = true;
+  let failedInRow = 0;
   let failing = false;
   const probe = async (): Promise<QuickProbe | null> => {
     try {
@@ -87,7 +99,13 @@ export function quickWake(deps: QuickWakeDeps, close: () => Promise<void> = asyn
       cursor = cursorOf(p);
       lastQuickAt = now;
       lastOk = await deps.run(from);
-      if (!lastOk) cursor = from;
+      if (lastOk) failedInRow = 0;
+      else if ((failedInRow += 1) < RETRIES_BEFORE_DROP) cursor = from;
+      else {
+        /* The backlog to the full frame; the cursor stays on the probe this run read (see the header). */
+        deps.log({ level: 'warn', msg: 'quick frame failed twice on the same backlog; it is left to the full frame', fromAtMs: from.atMs, toAtMs: cursor.atMs });
+        failedInRow = 0;
+      }
     },
     close,
   };

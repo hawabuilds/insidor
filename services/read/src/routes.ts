@@ -43,7 +43,8 @@ import { withTranslations } from './translations.ts';
 import { withCardVideos } from './card-video.ts';
 import { errorText, type Logger } from './log.ts';
 import type { PostSheet } from './post-sheet.ts';
-import type { Search } from './search.ts';
+import { searchPartOf, type Search } from './search.ts';
+import type { InstantSearch } from './instant-search.ts';
 import type { TradeCard } from './trade-card.ts';
 import type { ThesesReply } from './theses.ts';
 import { isDepositChain, type Deposits } from './deposits.ts';
@@ -86,6 +87,8 @@ export interface Deps {
   readonly holders?: Omit<HoldersDeps, 'db' | 'log'>;
   /** The Search tab's live search (search.ts). Absent: /search and /coin/:id are 404s. */
   readonly search?: Search;
+  /** Search as you type, from our own engine (instant-search.ts). Absent: /search/instant is a 404. */
+  readonly instantSearch?: InstantSearch;
   /** The Portfolio tab (wallet.ts). Absent: /wallet/:address is a 404. */
   readonly wallet?: WalletRoute;
   /** The flex card's facts for one sell (trade-card.ts). Absent: /sell/:signature/card is a 404. */
@@ -672,8 +675,14 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
       return await deps.postSheet.story(id);
     }
 
+    if (deps.instantSearch !== undefined && segments.length === 2 && head === 'search' && param === 'instant') {
+      return await deps.instantSearch.search(new URLSearchParams(rawUrl.split('?')[1] ?? '').get('q'));
+    }
     if (deps.search !== undefined) {
-      if (segments.length === 1 && head === 'search') return await deps.search.search(new URLSearchParams(rawUrl.split('?')[1] ?? '').get('q'), client);
+      if (segments.length === 1 && head === 'search') {
+        const params = new URLSearchParams(rawUrl.split('?')[1] ?? '');
+        return await deps.search.search(params.get('q'), client, searchPartOf(params.get('part')));
+      }
       if (segments.length === 2 && head === 'coin' && param !== undefined) {
         const search = deps.search;
         /* `?held=1`: the person's own Portfolio row, which opens even a scam coin (search.ts `facts`). */

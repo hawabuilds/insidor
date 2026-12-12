@@ -25,6 +25,7 @@
  */
 import { Activity, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { HeldStore } from '@/app/providers/StoreProvider'
+import { Reveal } from '@/components/shared/Reveal'
 
 export function KeptPage({ show, children }: { show: boolean; children: ReactNode }) {
   const [opened, setOpened] = useState(show)
@@ -55,7 +56,11 @@ export function KeptPage({ show, children }: { show: boolean; children: ReactNod
           if (show && e.target instanceof Element) places.current.set(e.target, e.target.scrollTop)
         }}
       >
-        <HeldStore held={!show}>{shown.current}</HeldStore>
+        {/* ★ A page opened the first time shows with its pictures in, not before them (the owner, 2026-12-12: "like
+            bang"); Reveal keeps it unseen until the pictures in view have loaded, for at most 1.5 s. */}
+        <Reveal ready placeholder={null} className="h-full">
+          <HeldStore held={!show}>{shown.current}</HeldStore>
+        </Reveal>
       </div>
     </Activity>
   )

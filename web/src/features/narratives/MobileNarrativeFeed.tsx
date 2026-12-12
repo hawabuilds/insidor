@@ -23,6 +23,7 @@ import { NARRATIVE_LISTS, useNarrativeList } from './useNarrativeList'
 import { useIsOwner } from '@/features/owner/ownerStore'
 import { NotANarrativeButton, useHiddenNarratives } from '@/features/owner/OwnerNarrative'
 import { VideoMark } from '@/features/posts/VideoMark'
+import { prefetchKey } from '@/lib/prefetch'
 
 type NarrativeSort = NarrativeList
 
@@ -161,7 +162,7 @@ function InlineCoinRow({ token, kind }: { token: Token; kind: 'matched' | 'story
     <div className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0">
       <button
         type="button"
-        onClick={() => nav.openToken(token.id)}
+        data-prefetch={prefetchKey('coin', token.id)} onClick={() => nav.openToken(token.id)}
         className="group flex min-w-0 flex-1 items-center gap-2.5 text-left"
       >
         <CoinImage token={token} size={32} />
@@ -188,7 +189,7 @@ function PrimaryCoinMeta({ token }: { token: Token }) {
   return (
     <button
       type="button"
-      onClick={() => nav.openToken(token.id)}
+      data-prefetch={prefetchKey('coin', token.id)} onClick={() => nav.openToken(token.id)}
       className="group flex min-w-0 flex-1 items-center gap-2.5 text-left active:opacity-80"
     >
       <CoinImage token={token} size={36} />

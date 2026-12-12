@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 import type { Pool } from '@insidor/market-geckoterminal';
 
-import { CANDLES_SQL, CHART_SQL, HOUR_LOWS_SQL, KEPT_HOURS_SQL, covers, ownMarket, streamPool, WANT_BARS, type HeldTrades } from './own-market.ts';
+import { CANDLES_SQL, CHART_SQL, HOUR_LOWS_SQL, KEPT_HOURS_SQL, cleanSeries, covers, ownMarket, streamPool, tameWick, WANT_BARS, type HeldTrades } from './own-market.ts';
 import type { Db } from './queries.ts';
 
 const MINT = 'Cg9zDsrNUzkm7cUgrXyv5TaKpbH5dpnr4E7pFAZYpump';
@@ -125,14 +125,47 @@ test("★ a called coin recorded mid-life: the hours kept for it go in front of 
 test("★ a minute that dived to a tenth and came back inside the minute is drawn at its body ($Punch, 2026-12-11)", async () => {
   const rows = [
     { t: NOW - 3 * MIN, o: 0.00287, h: 0.0032, l: 0.000281, c: 0.00279 },
-    /* A real crash: it closed at its low, so it stays as it is. */
+    /* A real crash: it closed at its low and the next minute opened down there, so it stays as it is. */
     { t: NOW - 2 * MIN, o: 0.00279, h: 0.0028, l: 0.0002, c: 0.00021 },
-    { t: NOW - MIN, o: 0.0029, h: 0.003, l: 0.0027, c: 0.0028 },
+    { t: NOW - MIN, o: 0.00021, h: 0.00025, l: 0.00019, c: 0.0002 },
   ];
   const r = await ownMarket(MINT, '1m', { db: fakeDb(launchRow, rows), heldTrades: held({ held: true, whole: true, trades: [] }), pool: noPool, now: () => NOW });
   assert.equal(r?.candles[0]?.l, 0.00279, 'the misread low is drawn at the lower of its open and close');
   assert.equal(r?.candles[1]?.l, 0.0002, 'a crash that held is a price');
-  assert.equal(r?.candles[2]?.l, 0.0027);
+  assert.equal(r?.candles[1]?.c, 0.00021);
+  assert.equal(r?.candles[2]?.l, 0.00019);
+});
+
+test("★ a minute that closed on a misread and the next opened back at the price is drawn at that open ($Punch 08:05, 2026-12-12)", () => {
+  const rows = [
+    { t: NOW - 4 * MIN, o: 0.0027, h: 0.00272, l: 0.00269, c: 0.002686 },
+    { t: NOW - 3 * MIN, o: 0.002686, h: 0.002706, l: 0.00027961, c: 0.00027961 },
+    { t: NOW - 2 * MIN, o: 0.00269, h: 0.0027, l: 0.00268, c: 0.00269 },
+    /* One trade, misread: it opened and closed a tenth down, and the price came back. */
+    { t: NOW - MIN, o: 0.00027, h: 0.00027, l: 0.00027, c: 0.00027 },
+    { t: NOW, o: 0.0027, h: 0.0027, l: 0.0027, c: 0.0027 },
+  ];
+  const out = cleanSeries(rows);
+  assert.deepEqual(out[1], { t: NOW - 3 * MIN, o: 0.002686, h: 0.002706, l: 0.002686, c: 0.00269 });
+  assert.deepEqual(out[3], { t: NOW - MIN, o: 0.00269, h: 0.0027, l: 0.00269, c: 0.0027 });
+  assert.deepEqual(out[0], rows[0]);
+  assert.deepEqual(out[4], rows[4]);
+});
+
+test('the newest minute closing low has no next minute to tell it from a crash, so it is drawn as written', () => {
+  const rows = [
+    { t: NOW - MIN, o: 0.0027, h: 0.0027, l: 0.0027, c: 0.0027 },
+    { t: NOW, o: 0.0027, h: 0.0027, l: 0.00027, c: 0.00027 },
+  ];
+  assert.deepEqual(cleanSeries(rows), rows);
+});
+
+test('a real pump from the last close is a price, not a misread open', () => {
+  const rows = [
+    { t: NOW - MIN, o: 0.001, h: 0.001, l: 0.001, c: 0.001 },
+    { t: NOW, o: 0.001, h: 0.003, l: 0.001, c: 0.0029 },
+  ];
+  assert.deepEqual(cleanSeries(rows), rows);
 });
 
 test("★ an hour with a misread low is drawn with its cleaned minutes' low; one with nothing to clean asks nothing", async () => {
@@ -158,4 +191,24 @@ test('an hour older than the kept minutes is drawn as written: there is nothing 
   const r = await ownMarket(MINT, '1h', { db, heldTrades: held({ held: true, whole: true, trades: [] }), pool: noPool, now: () => NOW });
   assert.equal(r?.candles[0]?.l, 0.000281);
   assert.equal(db.asked.length, 2);
+});
+
+test("★ an hour older than the kept minutes with a wick wildly off its body is drawn at that body ($Punch 15 Nov, 2026-12-12)", async () => {
+  const H = 3_600_000;
+  const old = [
+    { t: NOW - 27 * 24 * H, o: 0.000237, h: 1.17, l: 0.000237, c: 0.000248 },
+    { t: NOW - 26 * 24 * H, o: 0.000325, h: 0.000325, l: 0.00000421, c: 0.000315 },
+    { t: NOW - 25 * 24 * H, o: 0.000315, h: 0.0009, l: 0.0001, c: 0.0003 },
+  ];
+  const db = fakeDb(launchRow, old);
+  const r = await ownMarket(MINT, '1h', { db, heldTrades: held({ held: true, whole: true, trades: [] }), pool: noPool, now: () => NOW });
+  assert.equal(r?.candles[0]?.h, 0.000248, 'the $1.17B high is drawn at its close');
+  assert.equal(r?.candles[1]?.l, 0.000315, 'a low 75x under the body is drawn at its close');
+  assert.deepEqual(r?.candles[2], old[2], 'a real 3x wick is left as written');
+});
+
+test('a high under a hundredfold over its body, or a low under twentyfold under it, is a price', () => {
+  const k = { t: NOW, o: 0.001, h: 0.099, l: 0.0000501, c: 0.001 };
+  assert.equal(tameWick(k), k);
+  assert.deepEqual(tameWick({ ...k, h: 0.11, l: 0.0000499 }), { ...k, h: 0.001, l: 0.001 });
 });

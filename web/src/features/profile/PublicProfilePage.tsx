@@ -36,7 +36,10 @@ import { pic } from '@/data/live/read'
 import { fetchProfile, setFollow, type ProfileCard } from '@/session/people'
 import { COULD_NOT_ASK, SocialError } from '@/session/social'
 import { FollowListDialog, type FollowListKind } from './FollowListDialog'
-import { Face, nameOf, profilePath, RankTag, useLoad } from './PeopleParts'
+import { Face, nameOf, ProfilePlaceholder, profilePath, RankTag, useLoad } from './PeopleParts'
+import { prepareCatches } from './ProfilePortfolio'
+import { Reveal } from '@/components/shared/Reveal'
+import { usePrepared } from '@/hooks/usePrepared'
 import { ProfilePortfolio, RankCard } from './ProfilePortfolio'
 import { countWords, followLabel, mutualsLine } from './profileMetrics'
 
@@ -143,11 +146,16 @@ export function PersonProfile({ handle, onNavigateApp }: { handle: string; onNav
   const [loaded, reload] = useLoad(`profile:${handle}:${signedIn ? 'member' : 'visitor'}`, () => fetchProfile(handle))
   const card = loaded.state === 'ready' ? loaded.value.profile : null
   const missing = loaded.state === 'failed' && loaded.error instanceof SocialError && loaded.error.status === 404
+  /* The whole profile, catches included, is read before any of it is drawn (ProfilePortfolio.tsx `prepareCatches`). */
+  const wallet = card !== null && card.portfolio === 'shown' ? card.wallet : null
+  const ready = usePrepared(card === null ? null : `profile-page:${card.userId}:${wallet ?? ''}`, () => (wallet === null ? Promise.resolve() : prepareCatches(wallet)))
+  if (loaded.state === 'loading') return <ProfilePlaceholder />
   return card !== null ? (
-    <Profile key={card.userId} card={card} reload={reload} onNavigateApp={onNavigateApp} />
+    <Reveal ready={ready} placeholder={<ProfilePlaceholder />}>
+      <Profile key={card.userId} card={card} reload={reload} onNavigateApp={onNavigateApp} />
+    </Reveal>
   ) : (
     <section className="flex flex-col items-center gap-3 rounded-panel border border-line px-6 py-16 text-center">
-      {loaded.state === 'loading' && <p className="text-12 leading-4 text-fg-3">Reading this profile</p>}
       {missing && (
         <>
           <p className="text-14 leading-5 text-fg">{/^[A-Za-z0-9_]{1,15}$/.test(handle) ? `There is no member called @${handle}.` : 'There is no member at this address.'}</p>

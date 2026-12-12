@@ -1,4 +1,5 @@
-import { ACCOUNTS, LIVE_WINDOW_MIN, NARRATIVES, POSTS, TOKENS, getFound, narrativeById, postById, tokenById } from '@/data/live'
+import { useSyncExternalStore } from 'react'
+import { ACCOUNTS, LIVE_WINDOW_MIN, NARRATIVES, POSTS, TOKENS, foundVersion, getFound, narrativeById, onFound, postById, tokenById } from '@/data/live'
 import type { Account, Narrative, Post, Token } from '@/types/domain'
 
 export type SearchScope = 'all' | 'coins' | 'posts' | 'narratives' | 'people'
@@ -32,6 +33,9 @@ const saveRecents = (list: string[]) => {
 }
 
 let sessionRecents: string[] = typeof window === 'undefined' ? [...RECENT_SEARCHES] : loadRecents()
+
+/** Draws the calling search box again the moment a search answer lands, not at the next screen tick (data/live/store.ts `onFound`). */
+export const useFoundRedraw = (): number => useSyncExternalStore(onFound, foundVersion)
 
 export const searchService = {
   getRecents(): string[] {
@@ -87,6 +91,20 @@ export const searchService = {
     }
   },
 
+  /**
+   * The results for what is typed, or null while the service's answer for it has not landed (a term under two
+   * letters, or a pasted address of a coin already loaded, needs no answer). ★ The search box draws only a
+   * whole answer (the owner, 2026-12-12): what is loaded and what the service found, together, never the one
+   * and then the other.
+   */
+  answer(raw: string, scope: SearchScope = 'all'): SearchResults | null {
+    if (!raw.trim()) return this.browse(raw, scope)
+    const r = this.search(raw, scope)
+    const term = raw.trim().replace(/^[$@]/, '')
+    if (r.exactCa || term.length < 2) return r
+    return getFound(term) === undefined ? null : r
+  },
+
   search(raw: string, scope: SearchScope = 'all'): SearchResults {
     const q = raw.trim().replace(/^[$@]/, '').toLowerCase()
     if (!q) return EMPTY_RESULTS
@@ -96,7 +114,7 @@ export const searchService = {
 
     const rank = (t: Token) => (t.postId ? 2 : t.narrativeId ? 1 : 0)
     const coins = TOKENS.filter((t) => t.ticker.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)).sort(
-      (a, b) => rank(b) - rank(a) || Number(b.ticker.toLowerCase() === q) - Number(a.ticker.toLowerCase() === q) || (b.mcap ?? -1) - (a.mcap ?? -1),
+      (a, b) => rank(b) - rank(a) || Number(b.ticker.trim().toLowerCase() === q) - Number(a.ticker.trim().toLowerCase() === q) || (b.mcap ?? -1) - (a.mcap ?? -1),
     )
     const people = ACCOUNTS.filter((a) => a.handle.includes(q) || a.name.toLowerCase().includes(q))
     const posts = POSTS.filter((p) => p.postedMin <= LIVE_WINDOW_MIN * 14 && (p.text.toLowerCase().includes(q) || people.some((a) => a.id === p.accountId)))
@@ -109,7 +127,13 @@ export const searchService = {
       const extra = (ids ?? []).map((id) => byId.get(id)).filter((x): x is T => Boolean(x) && !seen.has(x!.id))
       return [...mine, ...extra]
     }
-    const allCoins = join(coins, more?.coins, tokenById)
+    /*
+     * ★ THE SERVICE'S COIN ORDER LEADS (the owner, 2026-12-12, "fartcoin" listed four dead $1.6K copies and not the
+     * $57M coin). Its answer already puts the exact name first and then the biggest cap, from the market as well as
+     * our own rows; a copy that is only loaded here because a feed post named it goes after it, never before.
+     */
+    const served = (more?.coins ?? []).map((id) => tokenById.get(id)).filter((t): t is Token => Boolean(t))
+    const allCoins = more === undefined ? coins : join(served, coins.map((t) => t.id), tokenById)
     const allPosts = join(posts, more?.posts, postById)
     const allNarratives = join(narratives, more?.narratives, narrativeById)
 

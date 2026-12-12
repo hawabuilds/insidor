@@ -57,3 +57,13 @@ export const KEY_PEOPLE: readonly string[] = [
   'jessepollak',
   'vitalikbuterin',
 ];
+
+/**
+ * THE PEOPLE WHOSE ANY POST CAN WAKE AN OLDER COIN (the owner, 2026-12-12, $Grokia: @elonmusk reposted a song by
+ * six AI models at 16:57, Grok sung by a woman in it, and Grokia — a coin of Grok as a woman — went from $11K to
+ * $27K the next minute and to $122K). The key people, and Elon: his posts move coins whatever they are about, so
+ * he is watched here and NOT added to KEY_PEOPLE (that list's posts are judged and pushed to everyone; his 50-80
+ * posts a day would be). Read by the runner's key wake (services/runner work/comeback.ts), which only tells the
+ * owner. Posts, reposts, quotes and replies all count: what moved the coin is for the owner to say.
+ */
+export const KEY_WAKE_PEOPLE: readonly string[] = [...KEY_PEOPLE, 'elonmusk'];

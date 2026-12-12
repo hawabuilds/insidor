@@ -30,6 +30,7 @@ import { geckoterminalTokenPrices } from '@insidor/market-geckoterminal/prices.t
 import { chainClient, coinHolders as chainHolders, curveAddress, curveProgressOf, holderList as chainHolderList, INITIAL_REAL_TOKEN_UNITS } from '@insidor/venue-solana-pumpfun';
 import { curvePlaces } from '@insidor/venue-solana-pumpfun/curve-rpc.ts';
 
+import { createInstantSearch, meiliEngine, startSearchSync } from './instant-search.ts';
 import { loadReadConfig } from './config.ts';
 import { BOARD_CHANNEL, createNotifier, type ListenSocket } from './listen.ts';
 import { SOL } from './holding-prices.ts';
@@ -426,7 +427,11 @@ async function main(): Promise<void> {
     price: async (mint: string) => (await lookupQuotes.quotes([mint])).get(mint)?.priceUsd ?? null,
     ...(cfg.liveUpstreamUrl === null ? {} : { volume: chainwatchVolume(cfg.liveUpstreamUrl) }),
   };
-  const routeDeps = { ...deps, market, search, wallet, tradeCard, about, holders: holderList, postSheet, sorts: createSorts(), desktopColumns: createDesktopColumns(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps, coinCaps };
+  /* ★ Search as you type, from our own engine (instant-search.ts), and the loops that keep it filled. */
+  const engine = cfg.searchEngine === null ? null : meiliEngine(cfg.searchEngine.url, cfg.searchEngine.key);
+  if (engine !== null) startSearchSync({ db: deps.db, engine, log: deps.log, now: Date.now });
+  const instantSearch = createInstantSearch({ db: deps.db, engine, log: deps.log, policy: DEFAULT_POLICY.search, now: Date.now, caps: coinCaps, market: async (term) => { const r = JSON.parse((await search.coinsOf(term)).body) as { coins?: { items?: Record<string, unknown>[] } }; return r.coins?.items ?? []; }, images: chain === null ? null : (mints) => chain.imageUris(mints) });
+  const routeDeps = { ...deps, market, search, instantSearch, wallet, tradeCard, about, holders: holderList, postSheet, sorts: createSorts(), desktopColumns: createDesktopColumns(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps, coinCaps };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */

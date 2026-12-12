@@ -19,8 +19,10 @@
  *   surge   core `surges`; the rivals are the coins tied to the same posts that closed a minute in the
  *           last `freshMs` (core `rivalsOf`)
  *   pvp     each surged story is followed for `pvpWithinMs`: its posts' coins' newest closes, and the
- *           coin worth most (core `leaderOf`). A new leader is the PvP alert; the first look only
- *           remembers who leads, so the surge alert and the first PvP never say the same thing.
+ *           coin worth most (core `leaderOf`). A new leader is the PvP alert once it has led for
+ *           `pvpHoldMs` in a row (policy.v318: PATRICK changed hands four times in 25 minutes on 11 Dec);
+ *           the first look only remembers who leads, so the surge alert and the first PvP never say the
+ *           same thing.
  *   tell    the owner only (kind 'outage', as the early pick and the missed-runner net), opening the
  *           coin's chart. Once a coin a UTC day for the surge, once a coin a story a UTC day for the
  *           PvP: the subject carries the day, and the deliverer's claim drops a repeat (0044), so a
@@ -59,6 +61,8 @@ interface Followed {
   readonly itemIds: ReadonlySet<string>;
   untilMs: number;
   leader: string | null;
+  /** The coin that has led since `sinceMs` without being told yet (`surge.pvpHoldMs`); null when the leader still leads. */
+  challenger: { readonly address: string; readonly sinceMs: number } | null;
 }
 
 export interface StorySurgeState {
@@ -135,7 +139,7 @@ export async function storySurgePass(deps: StorySurgeDeps, state: StorySurgeStat
       /* Follow the story for the PvP; its first look remembers the leader and says nothing. */
       const followed = state.followed.get(story);
       const lead = leaderOf(story, caps.caps, now - P.freshMs, P.minCapUsd);
-      if (followed === undefined) state.followed.set(story, { story, label, itemIds, untilMs: now + P.pvpWithinMs, leader: lead?.address ?? null });
+      if (followed === undefined) state.followed.set(story, { story, label, itemIds, untilMs: now + P.pvpWithinMs, leader: lead?.address ?? null, challenger: null });
       else followed.untilMs = now + P.pvpWithinMs;
     }
   }
@@ -148,8 +152,22 @@ export async function storySurgePass(deps: StorySurgeDeps, state: StorySurgeStat
     }
     const caps = await storyCaps(deps, story, f.itemIds, now - P.postsWithinMs, now - P.freshMs);
     const lead = leaderOf(story, caps.caps, now - P.freshMs, P.minCapUsd);
-    if (lead === null || lead.address === f.leader) continue;
+    if (lead === null) continue;
+    if (lead.address === f.leader) {
+      /* The leader took it back inside the hold: the flip was never news. */
+      f.challenger = null;
+      continue;
+    }
     const before = f.leader === null ? undefined : caps.caps.find((c) => c.address === f.leader);
+    /* ★ THE HOLD (policy.v318): a new leader must lead `pvpHoldMs` in a row before it is told. */
+    if (f.leader !== null && before !== undefined && P.pvpHoldMs > 0) {
+      if (f.challenger?.address !== lead.address) {
+        f.challenger = { address: lead.address, sinceMs: now };
+        continue;
+      }
+      if (now - f.challenger.sinceMs < P.pvpHoldMs) continue;
+    }
+    f.challenger = null;
     const subject = pvpSubject(story, lead.address, now);
     if (f.leader !== null && before !== undefined && !state.told.has(subject)) {
       const facts = {

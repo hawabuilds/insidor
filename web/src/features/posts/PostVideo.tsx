@@ -39,14 +39,15 @@ const useSound = () =>
     () => soundOn,
   )
 
-/** How much of the video must be on screen before it plays. */
+/** How much of the video must be on screen before it plays. A caller whose video is small and low on its page
+    (a coin page's Source) passes less, so it plays as soon as it is plainly in view. */
 const SEEN = 0.6
 
 /**
  * Laid over the still picture. `onShowing` says whether a frame is on screen, so the caller can
  * take its play mark away only when the video is really playing.
  */
-export function PostVideo({ src, controls, onShowing }: { src: string; controls?: boolean; onShowing: (showing: boolean) => void }) {
+export function PostVideo({ src, controls, onShowing, seenAt = SEEN }: { src: string; controls?: boolean; onShowing: (showing: boolean) => void; seenAt?: number }) {
   const ref = useRef<HTMLVideoElement | null>(null)
   /* Whether most of it is on screen now, and whether it ever has been (which is when its source is set). */
   const [seen, setSeen] = useState(false)
@@ -64,15 +65,15 @@ export function PostVideo({ src, controls, onShowing }: { src: string; controls?
     if (!el || broken || typeof IntersectionObserver === 'undefined') return
     const io = new IntersectionObserver(
       (entries) => {
-        const on = entries[0]?.isIntersecting === true && entries[0].intersectionRatio >= SEEN
+        const on = entries[0]?.isIntersecting === true && entries[0].intersectionRatio >= seenAt
         setSeen(on)
         if (on) setNear(true)
       },
-      { threshold: [0, SEEN, 1] },
+      { threshold: [0, seenAt, 1] },
     )
     io.observe(el)
     return () => io.disconnect()
-  }, [broken])
+  }, [broken, seenAt])
 
   /*
    * ★ PLAY ONLY ONCE THE SOURCE IS ON THE ELEMENT. The source is set by the render that follows the

@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { App } from '@/app/App'
 import { hydrate, hydrateKept } from '@/data/live'
+import { startPrefetch } from '@/lib/prefetch'
 import { keepCode } from '@/session/session'
 import { cleanCode } from '@/session/social'
 import { SIGN_IN_CONFIGURED } from '@/session/wallet'
@@ -125,6 +126,9 @@ function LaterWallet() {
     </React.Suspense>
   )
 }
+
+/* Pages read while the pointer is on its way to them (lib/prefetch.ts). */
+startPrefetch()
 
 const root = ReactDOM.createRoot(document.getElementById('root')!)
 const mount = () =>

@@ -11,8 +11,10 @@
  * ★ WHAT IS DRAWN IS WHAT TRADED. Candles and volume are the read's (services/read own-market.ts),
  *   with each live trade laid over the last one (store.ts `withLive`). Volume is drawn only when every
  *   bar of the view carries it (series.ts `coinBars`): a gap would read as nothing traded.
- * ★ ONLY FACTS ON THE CHART: when the coin was created, when its post was posted, and the keyhole pin
- *   where Insidor notified it. No trader faces, no drawing tools, no indicators (the owner's call).
+ * ★ ONLY FACTS ON THE CHART: when the coin was created, when its post was posted, the keyhole pin
+ *   where Insidor notified it, and a pin for every later push we sent about it (a comeback, an every-pick
+ *   push) carrying the picture of the account whose post set it off (the owner, 2026-12-12, design A,
+ *   after $Grokia's comeback push left no mark). No trader faces, no drawing tools, no indicators.
  * ★ LOCAL TIME. The library labels its axis in UTC; every time is shifted by this browser's offset
  *   before it goes in (`toChart`), so the axis, the crosshair and the markers all read local time.
  *
@@ -22,7 +24,7 @@
  * is the "Charts by TradingView" link in the landing page's footer (the owner, 2026-12-11: not on the
  * chart). Keep it.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   CandlestickSeries,
   ColorType,
@@ -39,9 +41,13 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import { CALLS, FULL_READ, coinBars, fetchTimeframe, getCoinDetail, type ChartView, type CoinBar } from '@/data/live'
-import { ago, multiple, usd } from '@/lib/format'
-import type { Token } from '@/types/domain'
+import { useLiveMcap } from '@/app/providers/StoreProvider'
+import { Avatar } from '@/components/shared/Avatar'
+import { CALLS, FULL_READ, coinBars, fetchTimeframe, getCoinDetail, pictureFallback, type ChartView, type CoinBar } from '@/data/live'
+import { alertPins, alertWhen, isPhoneWidth, placePopup, POPUP_PLAYING_PX, popupWidth, popupWords, sinceMultiple, type CoinAlert } from '@/lib/alerts'
+import { ago, multiple, multipleDown, usd } from '@/lib/format'
+import { postService } from '@/services/postService'
+import type { Post, Token } from '@/types/domain'
 
 const UP = '#2dff54'
 const DOWN = '#ff2d41'
@@ -56,7 +62,7 @@ const OPEN_BARS = 96
 /** The pin (the owner, 2026-12-09): the keyhole in a 24px circle on a 13px stem touching the wick. */
 const PIN_PX = 24
 const PIN_STEM = 13
-const PIN_ICON = '/icons/icon-512.png?v=keyhole'
+export const PIN_ICON = '/icons/icon-512.png?v=keyhole'
 
 export type ScaleMode = 'normal' | 'log' | 'percent'
 
@@ -115,10 +121,14 @@ export function CoinChart({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per full read of a view and step, not per render
   }, [full, view, step])
   const detail = getCoinDetail(token.id)
-  const callAt = detail?.notifiedAt ?? null
+  /* The keyhole where we first showed the coin, as always; every later push its own picture pin (lib/alerts.ts).
+     `alerts` is undefined on a coin detail made before this read field existed: none. */
+  const pins = alertPins(detail?.alerts ?? [], detail?.notifiedAt ?? null)
+  const callAt = pins.keyhole?.at ?? null
   /* The Board's own numbers for the call (services/read calls.ts), so the chart and the Board agree. */
   const call = CALLS.filter((c) => c.tokenId === token.id).sort((a, b) => a.discoveredMin - b.discoveredMin)[0]
-  const callMcap = call?.entryMcap ?? detail?.notifiedMcap ?? null
+  const callMcap = call?.entryMcap ?? detail?.notifiedMcap ?? pins.keyhole?.marketCapUsd ?? null
+  const nowCap = useLiveMcap(token)
   const peakX = call?.multiple ?? null
   if (!bars) {
     return (
@@ -145,6 +155,8 @@ export function CoinChart({
       callAt={callAt}
       callMcap={callMcap}
       peakX={peakX}
+      alerts={pins.later}
+      nowCap={nowCap}
     />
   )
 }
@@ -165,6 +177,8 @@ function Plot({
   callAt,
   callMcap,
   peakX,
+  alerts,
+  nowCap,
 }: {
   bars: CoinBar[]
   barSecs: number
@@ -181,6 +195,10 @@ function Plot({
   callAt: number | null
   callMcap: number | null
   peakX: number | null
+  /** The pushes after the first, oldest first: one picture pin each. */
+  alerts: CoinAlert[]
+  /** The coin's market cap now, for each pin's "since"; null when not known. */
+  nowCap: number | null
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -197,6 +215,10 @@ function Plot({
   const createdRef = useRef<HTMLDivElement>(null)
   const postedRef = useRef<HTMLDivElement>(null)
   const [pinOpen, setPinOpen] = useState(false)
+  const alertRefs = useRef(new Map<number, HTMLDivElement>())
+  const [alertOpen, setAlertOpen] = useState<number | null>(null)
+  const alertKey = alerts.map((a) => a.at).join(',')
+  const closeAlert = useCallback(() => setAlertOpen(null), [])
 
   const byTime = useMemo(() => new Map(bars.map((b) => [toChart(b.t) as number, b])), [bars])
   const byTimeRef = useRef(byTime)
@@ -398,7 +420,14 @@ function Plot({
       const y = b ? price.priceToCoordinate(mode === 'candle' ? b.h : b.c) : null
       place(pinRef.current, b ? xOf(callAt) : null, y === null ? null : Math.max(PIN_PX + PIN_STEM, y) - PIN_PX - PIN_STEM)
     }
-  }, [layout, bars, barSecs, mode, createdAt, postedAt, callAt])
+    /* Each later push on the candle of its moment, the keyhole's geometry. */
+    for (const a of alerts) {
+      const b = a.at >= firstMs ? barAt(a.at) : undefined
+      const y = b ? price.priceToCoordinate(mode === 'candle' ? b.h : b.c) : null
+      place(alertRefs.current.get(a.at) ?? null, b ? xOf(a.at) : null, y === null ? null : Math.max(PIN_PX + PIN_STEM, y) - PIN_PX - PIN_STEM)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- alertKey stands for the alerts
+  }, [layout, bars, barSecs, mode, createdAt, postedAt, callAt, alertKey])
 
   useEffect(() => {
     if (!pinOpen) return
@@ -408,6 +437,15 @@ function Plot({
     document.addEventListener('pointerdown', away)
     return () => document.removeEventListener('pointerdown', away)
   }, [pinOpen])
+
+  useEffect(() => {
+    if (alertOpen === null) return
+    const away = (e: PointerEvent) => {
+      if (!alertRefs.current.get(alertOpen)?.contains(e.target as Node)) setAlertOpen(null)
+    }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [alertOpen])
 
   const shown = hover ?? { bar: bars[bars.length - 1], live: true }
   const tone = shown.bar.c >= shown.bar.o ? 'text-up' : 'text-down'
@@ -470,8 +508,311 @@ function Plot({
             </span>
           </div>
         )}
+        {alerts.map((a) => (
+          <AlertPin
+            key={a.at}
+            alert={a}
+            nowCap={nowCap}
+            open={alertOpen === a.at}
+            onToggle={() => setAlertOpen((o) => (o === a.at ? null : a.at))}
+            onOpen={() => setAlertOpen(a.at)}
+            onClose={closeAlert}
+            refEl={(el) => {
+              if (el) alertRefs.current.set(a.at, el)
+              else alertRefs.current.delete(a.at)
+            }}
+          />
+        ))}
       </div>
     </div>
+  )
+}
+
+/*
+ * ★ A LATER PUSH'S PIN, AS DESIGN A DREW IT (the owner, 2026-12-12; the pop-up shrunk twice, nothing taken out):
+ * the keyhole pin's circle and stem with the face of the account whose post set the push off — the same picture,
+ * fallback and initials every handle shows (Avatar). Hover, or a tap on a phone, opens a small card beside it, on
+ * the side away from the edge: who posted and when, the post's words and first picture, when we alerted, the cap
+ * then, and how many times that cap it is now. A push with no post we hold shows the keyhole: never a made-up face.
+ * ★ A REPOST OR A QUOTE, LIKE X (the owner's pick, "reposter on top"): the pin is the reposter's or quoter's face,
+ * and so is the card's top row, with a small repost mark at its end for a repost; the original post sits folded in a
+ * ringed box under it. A quote looks the same with the quoter's own words between their row and the box.
+ * ★ A VIDEO PLAYS IN THE CARD ("Play 1, the pop-up grows in place"): its strip shows the poster with a play button;
+ * a click widens the card to 340px (the screen less 32px on a phone) and plays it there, with sound and the
+ * browser's controls, the post still around it. While it plays the card stays open whatever the mouse does; ✕,
+ * Escape or a click outside closes it, and the video goes with it. The file is the one every feed card plays
+ * (`post.video`, our own copy where we hold one).
+ */
+function AlertPin({
+  alert,
+  nowCap,
+  open,
+  onToggle,
+  onOpen,
+  onClose,
+  refEl,
+}: {
+  alert: CoinAlert
+  nowCap: number | null
+  open: boolean
+  onToggle: () => void
+  onOpen: () => void
+  onClose: () => void
+  refEl: (el: HTMLDivElement | null) => void
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const [playing, setPlaying] = useState<string | null>(null)
+  const cardRef = useRef<HTMLSpanElement | null>(null)
+  const [hovered, setHovered] = useState(false)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const alerted = alert.postId ? postService.getById(alert.postId) : undefined
+  const face = alerted ? postService.getAccountById(alerted.accountId) : undefined
+  const carried = alert.carries ? postService.getById(alert.carries.postId) : undefined
+  const kind = carried ? alert.carries!.kind : null
+  const since = sinceMultiple(nowCap, alert.marketCapUsd)
+  const when = alertWhen(alert.at)
+  const viewport = typeof window === 'undefined' ? POPUP_PLAYING_PX + 32 : window.innerWidth
+  const width = popupWidth(playing !== null, viewport)
+  /* A phone's card is smaller (alerts.ts popupWidth): its words cut to a few lines, its strip thinner. */
+  const phone = isPhoneWidth(viewport)
+  const lines = phone ? (playing !== null ? 2 : 3) : undefined
+  const strip = phone ? 30 : 44
+  const nestedStrip = phone ? 26 : 38
+
+  /* Closed from outside (a click elsewhere, another pin): the video stops with it. */
+  useEffect(() => {
+    if (!open && playing !== null) setPlaying(null)
+  }, [open, playing])
+
+  /* Escape closes a playing card before the page hears it (the token page closes on Escape). */
+  useEffect(() => {
+    if (playing === null) return
+    const on = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      setPlaying(null)
+      onClose()
+    }
+    window.addEventListener('keydown', on, true)
+    return () => window.removeEventListener('keydown', on, true)
+  }, [playing, onClose])
+
+  /* ★ The card's place (alerts.ts placePopup): measured whenever it shows, and again as it grows (a picture or the
+     video loading, Play widening it), as the page scrolls and as the window changes size. */
+  const shown = open || hovered || playing !== null
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    const card = cardRef.current
+    if (!shown || !el || !card) return
+    const measure = () => {
+      const pin = el.getBoundingClientRect()
+      const bounds = visibleBounds(el)
+      const p = placePopup(pin, { w: card.offsetWidth, h: card.offsetHeight }, bounds)
+      setPos((old) => (old && old.left === p.left - pin.left && old.top === p.top - pin.top ? old : { left: p.left - pin.left, top: p.top - pin.top }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(card)
+    window.addEventListener('resize', measure)
+    window.addEventListener('scroll', measure, true)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', measure)
+      window.removeEventListener('scroll', measure, true)
+    }
+  }, [shown, width])
+
+  const play = (id: string) => {
+    setPlaying(id)
+    if (!open) onOpen()
+  }
+  const close = () => {
+    setPlaying(null)
+    onClose()
+  }
+
+  return (
+    <div
+      ref={(el) => {
+        rootRef.current = el
+        refEl(el)
+      }}
+      data-open={open || playing !== null || undefined}
+      data-shown={shown || undefined}
+      onPointerEnter={(e) => e.pointerType === 'mouse' && setHovered(true)}
+      onPointerLeave={(e) => e.pointerType === 'mouse' && setHovered(false)}
+      className="group/alert absolute top-0 z-[2] flex -translate-x-1/2 flex-col items-center hover:z-[3] data-[shown]:z-[5] data-[open]:z-[5]"
+      style={{ width: PIN_PX, visibility: 'hidden' }}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`Insidor alerted this coin at ${when}${face ? ` on @${face.handle}'s post` : ''}`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onClick={(e) => (e.stopPropagation(), playing !== null ? close() : onToggle())}
+        className="relative z-[1] block cursor-pointer rounded-full p-0 shadow-[0_0_0_1px_var(--color-canvas),0_0_0_2.5px_var(--color-accent-text),0_4px_14px_2px_rgba(0,0,0,0.7)] transition-shadow duration-200 ease-[var(--ease-out-quint)] before:absolute before:-inset-2.5 before:content-[''] group-hover/alert:shadow-[0_0_0_0px_var(--color-canvas),0_0_0_1.5px_var(--color-accent-text),0_0_12px_3px_rgb(185_138_255/0.6)] group-data-[open]/alert:shadow-[0_0_0_0px_var(--color-canvas),0_0_0_1.5px_var(--color-accent-text),0_0_12px_3px_rgb(185_138_255/0.6)]"
+        style={{ width: PIN_PX, height: PIN_PX }}
+      >
+        {face ? <Avatar account={face} size={PIN_PX} /> : <img src={PIN_ICON} alt="" draggable={false} className="size-full rounded-full object-cover" />}
+      </button>
+      <span aria-hidden className="w-[2px] rounded-full bg-accent-text" style={{ height: PIN_STEM }} />
+      <span
+        ref={cardRef}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className={`pointer-events-none absolute z-[2] box-border translate-y-1 cursor-default rounded-[8px] bg-surface text-left opacity-0 shadow-[0_0_0_1px_var(--color-line),0_12px_32px_-8px_rgba(0,0,0,0.75),0_4px_12px_-2px_rgba(0,0,0,0.45)] transition-[opacity,transform] duration-150 group-hover/alert:pointer-events-auto group-hover/alert:translate-y-0 group-hover/alert:opacity-100 group-data-[open]/alert:pointer-events-auto group-data-[open]/alert:translate-y-0 group-data-[open]/alert:opacity-100 ${
+          playing !== null ? 'px-[9px] py-2' : 'px-2 py-[7px]'
+        }`}
+        style={{ width, left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos === null ? 'hidden' : undefined }}
+      >
+        {playing !== null && (
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={close}
+            className="absolute top-1.5 right-1.5 z-[2] flex size-[22px] cursor-pointer items-center justify-center rounded-full bg-raised"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+              <path d="M1 1L9 9M9 1L1 9" stroke="#ababab" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
+        {alerted && face && kind !== null && carried ? (
+          <>
+            {/* A repost's own text is only "RT @…": its row stands alone, the words are the original's below. */}
+            <PopupPost post={alerted} size={15} thumbPx={strip} lines={lines} playing={playing} onPlay={play} bare={kind === 'repost'} mark={kind === 'repost' ? <RepostIcon /> : null} top />
+            <span className="mt-[5px] block rounded-[6px] px-[7px] py-1.5 shadow-[0_0_0_1px_var(--color-line-strong)]">
+              <PopupPost post={carried} size={13} thumbPx={nestedStrip} lines={lines} playing={playing} onPlay={play} />
+            </span>
+          </>
+        ) : alerted && face ? (
+          <PopupPost post={alerted} size={15} thumbPx={strip} lines={lines} playing={playing} onPlay={play} top />
+        ) : null}
+        {/* Each part stays whole: on a phone's narrow card the line breaks between parts ("2.0× since" drops a
+            line), never inside one, which left "at" alone under "Alerted 16:59". */}
+        <span className={`flex flex-wrap items-baseline gap-x-1 text-[10px] leading-[13px] tabular-nums ${alerted && face ? (playing !== null ? 'mt-1.5' : 'mt-[5px]') : ''}`}>
+          <span className="whitespace-nowrap text-fg-3">Alerted {when}{alert.marketCapUsd !== null ? ' at' : ''}</span>
+          {alert.marketCapUsd !== null && <span className="whitespace-nowrap text-fg">{usd(alert.marketCapUsd)}</span>}
+          {since !== null && <span className="ml-auto whitespace-nowrap text-up">{multipleDown(since)} since</span>}
+        </span>
+      </span>
+    </div>
+  )
+}
+
+/** The part of the page the reader can see around `el`: the window, cut to every scrolling box it sits in. */
+function visibleBounds(el: HTMLElement): { left: number; top: number; right: number; bottom: number } {
+  let b = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p)
+    if (!/(auto|scroll)/.test(`${o.overflowY}${o.overflowX}`)) continue
+    const r = p.getBoundingClientRect()
+    b = { left: Math.max(b.left, r.left), top: Math.max(b.top, r.top), right: Math.min(b.right, r.right), bottom: Math.min(b.bottom, r.bottom) }
+  }
+  return b
+}
+
+/** One post in the pop-up: its poster's row, its words, and its picture or video strip — or the video playing. */
+function PopupPost({
+  post,
+  size,
+  thumbPx,
+  lines,
+  playing,
+  onPlay,
+  bare,
+  mark,
+  top,
+}: {
+  post: Post
+  size: number
+  thumbPx: number
+  /** Cut the words to this many lines (a phone); all of them when unset. */
+  lines?: number
+  playing: string | null
+  onPlay: (id: string) => void
+  /** The row alone, no words or media (a repost's own post). */
+  bare?: boolean
+  /** Drawn at the row's far end (the repost mark). */
+  mark?: React.ReactNode
+  /** The card's first row: room is left at its end for the ✕ while a video plays. */
+  top?: boolean
+}) {
+  const author = postService.getAccountById(post.accountId)
+  const posted = postedAtOf(post)
+  const isVideo = post.media?.kind === 'video' && post.video !== undefined
+  return (
+    <>
+      <span className={`flex min-w-0 items-center gap-[5px] ${playing !== null && top ? 'pr-6' : ''}`}>
+        <Avatar account={author} size={size} />
+        <span className="shrink-0 truncate text-[11px] leading-[14px] whitespace-nowrap text-fg">{author.name}</span>
+        <span className="min-w-0 truncate text-[10px] leading-[14px] whitespace-nowrap text-fg-3">
+          @{author.handle}
+          {posted !== null && ` · ${alertWhen(posted)}`}
+        </span>
+        {mark && <span className="ml-auto flex shrink-0 items-center pl-1">{mark}</span>}
+      </span>
+      {bare ? null : post.text.trim() !== '' && <span className="mt-1 block text-[10px] leading-[13px] break-words whitespace-pre-line text-fg" style={lines ? { display: '-webkit-box', WebkitLineClamp: lines, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined}>{popupWords(post.text)}</span>}
+      {playing === post.id && post.video ? (
+        /* Started by the click that opened it, so the browser lets it play with sound. */
+        <video
+          src={post.video}
+          poster={post.media?.src}
+          autoPlay
+          controls
+          playsInline
+          className="mt-[5px] block max-h-[40vh] w-full rounded-[6px] bg-black object-contain sm:max-h-[60vh]"
+        />
+      ) : !bare && post.media ? (
+        <PopupThumb src={post.media.src} height={thumbPx} onPlay={isVideo ? () => onPlay(post.id) : undefined} />
+      ) : null}
+    </>
+  )
+}
+
+/** When a post went up, as a moment; null for a post whose time the read did not say (a repost's unheld original). */
+const postedAtOf = (post: Post): number | null => (post.postedMin > 0 ? Date.now() - post.postedMin * 60_000 : null)
+
+function RepostIcon() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#777" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
+      <path d="M17 2l4 4-4 4" />
+      <path d="M3 11V9a3 3 0 0 1 3-3h15" />
+      <path d="M7 22l-4-4 4-4" />
+      <path d="M21 13v2a3 3 0 0 1-3 3H3" />
+    </svg>
+  )
+}
+
+/**
+ * The post's first picture or video frame as a strip: theirs first, our stored copy when theirs does not answer. A
+ * video's strip is a button with a small round play mark; a click plays it in the card.
+ */
+function PopupThumb({ src, height, onPlay }: { src: string; height: number; onPlay?: () => void }) {
+  const [failed, setFailed] = useState(0)
+  const shown = failed === 0 ? src : failed === 1 ? pictureFallback.get(src) : undefined
+  if (!shown) return null
+  const img = <img src={shown} alt="" draggable={false} onError={() => setFailed((n) => n + 1)} className="block size-full object-cover" />
+  if (!onPlay) return <span className="mt-[5px] block w-full overflow-hidden rounded-[5px]" style={{ height }}>{img}</span>
+  return (
+    <button
+      type="button"
+      aria-label="Play video"
+      onClick={onPlay}
+      className="relative mt-[5px] block w-full cursor-pointer overflow-hidden rounded-[5px] bg-black p-0"
+      style={{ height }}
+    >
+      {img}
+      <span className="absolute inset-0 flex items-center justify-center">
+        <span className="flex size-[22px] items-center justify-center rounded-full bg-black/60">
+          <svg width="9" height="10" viewBox="0 0 9 10" aria-hidden>
+            <path d="M0 0L9 5L0 10Z" fill="#fff" />
+          </svg>
+        </span>
+      </span>
+    </button>
   )
 }
 

@@ -10,17 +10,19 @@ import { PostViewsBadge } from '@/components/shared/PostViews'
 import { IconButton } from '@/components/ui/Button'
 import { AssetIcon } from '@/components/ui/Icon'
 import { Pills } from '@/components/ui/Pills'
-import { LiveNum, Stat } from '@/components/ui/Primitives'
+import { LiveNum, Stat, Tooltip } from '@/components/ui/Primitives'
 import { Squircle } from '@/components/ui/Squircle'
-import { CHART_VIEWS, ensureCoin, getCoinDetail, mintedAtOf, viewLabel, type ChartView } from '@/data/live'
+import { accountById, CHART_VIEWS, ensureCoin, getCoinDetail, mintedAtOf, viewLabel, type ChartView } from '@/data/live'
 import { followCoin } from '@/data/live/live-trades'
 import { PostHeader, PostMedia } from '@/features/posts/PostCard'
+import { PostText } from '@/features/posts/PostText'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { ago, compact, price, shortAddress, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
 import type { Post, Token } from '@/types/domain'
+import { prefetchKey } from '@/lib/prefetch'
 
 export function TokenIdentity({ token, size = 40, hideWatch }: { token: Token; size?: number; hideWatch?: boolean }) {
   const { isWatched, toggleWatch } = useStore()
@@ -48,7 +50,7 @@ export function TokenIdentity({ token, size = 40, hideWatch }: { token: Token; s
             {shortAddress(token.ca)}
             {copied ? <Check className="size-3 text-up" strokeWidth={2} /> : <Copy className="size-3" strokeWidth={1.5} />}
           </button>
-          <span>{ago(token.ageMin)}</span>
+          <CreatedAge token={token} />
           <CoinLinks token={token} />
         </div>
       </div>
@@ -80,17 +82,68 @@ function CoinLinks({ token }: { token: Token }) {
           href={l.url}
           target="_blank"
           rel="noopener noreferrer"
-          title={l.label}
           aria-label={l.label}
           className="inline-flex size-4 items-center justify-center opacity-60 transition-opacity hover:opacity-100"
         >
-          {LINK_MARK[l.kind] ? (
-            <img src={LINK_MARK[l.kind]} alt="" className={`brightness-0 invert ${l.kind === 'x' ? 'size-3' : 'size-3.5'}`} draggable={false} />
-          ) : (
-            <Globe className="size-3.5 text-fg" strokeWidth={1.75} />
-          )}
+          <Tooltip below card content={<LinkWhere kind={l.kind} label={l.label} />}>
+            {LINK_MARK[l.kind] ? (
+              <img src={LINK_MARK[l.kind]} alt="" className={`brightness-0 invert ${l.kind === 'x' ? 'size-3' : 'size-3.5'}`} draggable={false} />
+            ) : (
+              <Globe className="size-3.5 text-fg" strokeWidth={1.75} />
+            )}
+          </Tooltip>
         </a>
       ))}
+    </span>
+  )
+}
+
+/*
+ * ★ HOVER POP-UPS IN THE HEADER (the owner, 2026-12-12, from coin page option A; desktop only, as Tooltip opens for
+ * a mouse alone). The age names the minute the coin was made; a link mark says where it goes: an account with its
+ * picture (every @handle shown gets its picture), else the link's own label. An age we do not hold gets no pop-up,
+ * never a guessed date.
+ */
+const CREATED = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+function CreatedAge({ token }: { token: Token }) {
+  const at = mintedAtOf(token.id)
+  if (at === undefined || !Number.isFinite(at)) return <span>{ago(token.ageMin)}</span>
+  /* The hovered age sits on a soft pill, as in the mockup; the negative margin keeps the row where it was. */
+  const shown = <span className="-mx-1.5 -my-0.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-raised hover:text-fg">{ago(token.ageMin)}</span>
+  return (
+    <Tooltip
+      below
+      card
+      content={
+        <span className="flex flex-col gap-0.5 px-3 py-2.5 leading-4">
+          <span className="text-fg-3">Coin created</span>
+          <span className="text-fg tabular-nums">{CREATED.format(at)}</span>
+        </span>
+      }
+    >
+      {shown}
+    </Tooltip>
+  )
+}
+
+/* One line per mark, its own pop-up: the site's mark, then the account's picture and @handle, or the link's label. */
+function LinkWhere({ kind, label }: { kind: string; label: string }) {
+  const mark = LINK_MARK[kind] ? (
+    <img src={LINK_MARK[kind]} alt="" className={`shrink-0 brightness-0 invert opacity-50 ${kind === 'x' ? 'size-3' : 'size-3.5'}`} draggable={false} />
+  ) : (
+    <Globe className="size-3.5 shrink-0 text-fg-3" strokeWidth={1.75} />
+  )
+  let face = null
+  if ((kind === 'x' || kind === 'tiktok') && label.startsWith('@')) {
+    const id = `${kind}:${label.slice(1).toLowerCase()}`
+    /* An account we have not read yet gets Avatar's initials, as everywhere else; never a made-up picture. */
+    face = <Avatar account={accountById.get(id) ?? { id, name: label.slice(1), handle: label.slice(1), platform: kind, followers: null, hue: 270 }} size={18} />
+  }
+  return (
+    <span className="flex items-center gap-2 px-3 py-2 leading-4">
+      {mark}
+      {face}
+      <span className="text-fg">{label}</span>
     </span>
   )
 }
@@ -131,7 +184,10 @@ export function ChartPanel({ token, height }: { token: Token; height: number }) 
   const fmt = (v: number) => (metric === 'mcap' ? usd(v, 2) : price(perCap === null ? null : v * perCap))
   return (
     <div className="flex h-full flex-col">
-      <div className="flex flex-nowrap items-center justify-between gap-2 pb-3">
+      {/* isolate: each pill button is z-10 to sit above its own sliding indicator. Without a stacking
+          context here that z-10 also beats an open alert pop-up (z-[4]) and the pill words show
+          through the card when it opens upward over this row. */}
+      <div className="isolate flex flex-nowrap items-center justify-between gap-2 pb-3">
         <Pills
           contained
           compact={!isTabletOrUp}
@@ -305,16 +361,41 @@ export function SafetyList({ token }: { token: Token }) {
   )
 }
 
-function OriginPostCard({ post }: { post: Post }) {
+/* X's own short links (t.co) carry nothing a reader can use on a two-line card: the zoo's death notice opened
+   with one. Taken off the shown words only; the post itself is unchanged. */
+const SHORT_LINK = /\s*https?:\/\/t\.co\/\S+\s*/g
+const withoutShortLinks = (s: string) => s.replace(SHORT_LINK, ' ').trim()
+/* "Caught at launch" is only true near the launch: a post found 310 days after its coin (the zoo's, on $Punch) was
+   not caught at launch. Past this, the Source card says nothing rather than the feed's "after" tag. */
+const AT_LAUNCH_MIN = 60
+
+function OriginPostCard({ post: raw }: { post: Post }) {
   const nav = useNav()
-  const views = useLiveViews(post)
+  const views = useLiveViews(raw)
+  const post = { ...raw, text: withoutShortLinks(raw.text), original: raw.original === undefined ? undefined : withoutShortLinks(raw.original) }
+  const caught = post.catch === 'pre' || (post.catch === 'after' && post.leadMin !== undefined && post.leadMin <= AT_LAUNCH_MIN) ? post.catch : undefined
   return (
     <Squircle cornerRadius={24} desktopCornerRadius={12} cornerSmoothing={0.6} className="overflow-hidden bg-surface">
-      <button onClick={() => nav.openPost(post.id)} className="flex w-full gap-3 p-4 text-left transition-colors hover:bg-raised lg:p-3.5">
+      {/* A div acting as the button, not a <button>: "Show original" and the video's speaker are buttons inside it,
+          and a button inside a button is invalid HTML (browsers may hoist the inner one out of the card). */}
+      <div
+        role="button"
+        tabIndex={0}
+        data-prefetch={prefetchKey('post', post.id)} onClick={() => nav.openPost(post.id)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+          e.preventDefault()
+          nav.openPost(post.id)
+        }}
+        className="flex w-full cursor-pointer gap-3 p-4 text-left transition-colors hover:bg-raised lg:p-3.5"
+      >
         <Avatar account={postService.getAccountById(post.accountId)} size={24} />
         <div className="min-w-0 flex-1">
-          <PostHeader post={post} />
-          <p className="clamp-2 mt-2 text-12 text-fg-2">{post.text}</p>
+          <PostHeader post={post} cards />
+          {/* In English with the feed's "Translated from … · Show original" line (the owner, 2026-12-12). */}
+          <div className="mt-2">
+            <PostText post={post} className="clamp-2 text-12 text-fg-2" />
+          </div>
           {/* The post's picture or video, small (the owner, 2026-12-11: "similar size or little bigger"
               than the card was): the feed's own box held to PostMedia's `small` limits. */}
           {post.media && (
@@ -324,10 +405,10 @@ function OriginPostCard({ post }: { post: Post }) {
           )}
           <div className="mt-3 flex items-center justify-between gap-2">
             <PostViewsBadge views={views} />
-            {post.catch && <CatchTag type={post.catch} leadMin={post.leadMin} long />}
+            {caught && <CatchTag type={caught} leadMin={post.leadMin} long />}
           </div>
         </div>
-      </button>
+      </div>
     </Squircle>
   )
 }
@@ -340,7 +421,7 @@ export function TokenSource({ token }: { token: Token }) {
   if (narrative)
     return (
       <Squircle cornerRadius={24} desktopCornerRadius={12} cornerSmoothing={0.6} className="overflow-hidden bg-surface">
-        <button onClick={() => nav.openNarrative(narrative.id)} className="flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-raised lg:p-3.5">
+        <button data-prefetch={prefetchKey('story', narrative.id)} onClick={() => nav.openNarrative(narrative.id)} className="flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-raised lg:p-3.5">
           <AssetIcon name="layers" size={20} />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-12 text-fg">
@@ -369,7 +450,7 @@ export function TokenSource({ token }: { token: Token }) {
       <CoinStatus kind={coinService.getStatus(token)} />
       <p className="mt-2 text-12 text-fg-3">This coin has not been verified for any post or narrative.</p>
       {resembles && (
-        <button onClick={() => nav.openPost(resembles.id)} className="mt-2.5 inline-flex items-center text-12 text-accent-text transition-colors hover:text-fg">
+        <button data-prefetch={prefetchKey('post', resembles.id)} onClick={() => nav.openPost(resembles.id)} className="mt-2.5 inline-flex items-center text-12 text-accent-text transition-colors hover:text-fg">
           Uses a name similar to @{postService.getAccountById(resembles.accountId).handle}’s post
           <ChevronRight className="size-3.5" strokeWidth={1.5} />
         </button>

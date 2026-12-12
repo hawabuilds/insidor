@@ -37,10 +37,27 @@
  * crash does not come back inside its minute, its close sits at the low, so a minute whose low is under
  * half the lower of its open and close is drawn with its low at that body; an hour with that tell is
  * drawn with the low of its cleaned minutes while we keep them (a week), and left as written after.
+ * ★ AND A MINUTE THAT OPENED OR CLOSED ON ONE (the owner, 2026-12-12: "still seeing lines on punch"). When the
+ * misread trade was a minute's last, the candle closes at the low and looks like a crash on its own; its
+ * neighbour tells: after a real crash the next minute opens down there, after a misread it opens back at
+ * the real price ($Punch 08:05 and 10:24 on 12 Dec, both back up 10x). So an open under half the close
+ * before it, which the minute came back from, is drawn at that close; a close under half its open, which
+ * the next minute opened back above twice over, is drawn at that next open (`cleanSeries`). The same
+ * rule is run in SQL for the minutes an hour is cleaned from, and on the hours themselves. The newest
+ * minute has no next one yet and is drawn as written until it does.
  * Only the drawing changes: the rows keep what the feed wrote (training data is never rewritten), and
- * the feed's misread itself is still open in chainwatch. Highs are not touched: a launch minute's real
- * spike and back looks the same as a misread one from the candle alone (the board's peaks use dollars
- * traded for that, calls.ts LONE_PRINT_OVER_BODY).
+ * the feed's misread itself is still open in chainwatch. Highs under `WILD_HIGH` are not touched: a
+ * launch minute's real spike and back looks the same as a misread one from the candle alone (the board's
+ * peaks use dollars traded for that, calls.ts LONE_PRINT_OVER_BODY).
+ * ★ A WICK FAR OFF ITS OWN BODY IS NEVER A PRICE, AT ANY AGE (WILD_HIGH, WILD_LOW; the owner,
+ * 2026-12-12, $Punch on All: one hour, 15 Nov 02:00 UTC, drew a high of $1.17B on a ~$250K coin, 4,700x
+ * its open and close, and squashed the whole chart flat). The cleaning above needs the minutes, kept a
+ * week, so an older hour kept its misread wicks (its lows too: 13 Nov 75x and 23 Nov 46x under the body).
+ * No coin goes up a hundredfold and back inside one candle (a curve coin cannot: a hundredfold off the
+ * curve's start is past graduation; the same bound as the 1s chart's fills, web series.ts OUTLIER), nor
+ * loses 95% and wins it all back. So any candle's high above a hundred times the higher of its open and
+ * close, or low under a twentieth of the lower, is drawn at that body, before the views are built. Highs
+ * get the wider bound because a launch's real spike and fall is the one move that comes close.
  *
  * What breaks if changed carelessly: the timeframes. 5m and 15m are built from minute rows and the
  * minute rows are kept a week; anything from an hour up is built from the hourly rows, kept for good.
@@ -62,6 +79,10 @@ const POOL_WAIT_MS = 150;
 
 /** A candle's low under this share of the lower of its open and close is a misread print, not a price. */
 export const LONE_LOW_UNDER_BODY = 0.5;
+/** A high this many times above its candle's body is a misread at any age (header). */
+export const WILD_HIGH = 100;
+/** A low this many times under its candle's body is a misread at any age (header). */
+export const WILD_LOW = 20;
 /** Minute rows are kept this long (chainwatch); an hour older than this has no minutes to clean it from. */
 const MINUTES_KEPT_MS = 7 * 24 * 3_600_000;
 
@@ -108,13 +129,29 @@ select extract(epoch from bucket) * 1000 as t, o, h, l, c
  where address = $1 and minutes = $2 and bucket >= to_timestamp($3::float8 / 1000)
  order by bucket`;
 
-/** The cleaned low of each asked hour from its minutes ($2: the hours' starts, ms), for hours with a misread low. */
+/**
+ * The cleaned low of each asked hour from its minutes ($2: the hours' starts, ms), for hours with a misread low.
+ * The minutes are cleaned as `cleanSeries` does, their neighbours read one minute past each end of the range.
+ */
 export const HOUR_LOWS_SQL = `
+with m as (
+  select bucket, o, l, c, lag(c) over w as pc, lead(o) over w as nx
+    from public.coin_candle
+   where address = $1 and minutes = 1
+     and bucket >= to_timestamp($4::float8 / 1000) - interval '1 minute' and bucket < to_timestamp($5::float8 / 1000) + interval '1 minute'
+  window w as (order by bucket)
+), op as (
+  select bucket, l, c, nx,
+         case when pc is not null and o < pc * $3 and (c * $3 >= o or (nx is not null and nx * $3 >= o)) then pc else o end as o
+    from m
+), cl as (
+  select bucket, l, o, case when nx is not null and c < o * $3 and nx * $3 >= c then nx else c end as c
+    from op
+)
 select extract(epoch from date_trunc('hour', bucket)) * 1000 as t,
        min(case when l < least(o, c) * $3 then least(o, c) else l end) as l
-  from public.coin_candle
- where address = $1 and minutes = 1
-   and bucket >= to_timestamp($4::float8 / 1000) and bucket < to_timestamp($5::float8 / 1000)
+  from cl
+ where bucket >= to_timestamp($4::float8 / 1000) and bucket < to_timestamp($5::float8 / 1000)
    and (extract(epoch from date_trunc('hour', bucket)) * 1000) = any($2::float8[])
  group by 1`;
 
@@ -123,6 +160,33 @@ export const misreadLow = (k: Candle): boolean => k.l < Math.min(k.o, k.c) * LON
 
 /** A minute drawn with a misread low at the bottom of its body. Pure. */
 export const cleanMinute = (k: Candle): Candle => (misreadLow(k) ? { ...k, l: Math.min(k.o, k.c) } : k);
+
+/** A candle drawn without a wick wildly off its body (header). Pure. */
+export function tameWick(k: Candle): Candle {
+  const top = Math.max(k.o, k.c);
+  const bottom = Math.min(k.o, k.c);
+  const h = k.h > top * WILD_HIGH ? top : k.h;
+  const l = k.l * WILD_LOW < bottom ? bottom : k.l;
+  return h === k.h && l === k.l ? k : { ...k, h, l };
+}
+
+/**
+ * Candles in time order, each drawn without a misread open, close or low (header). An open under half the
+ * close before it is a misread when the price came back from it, within the candle or at the next open; a
+ * close under half its (cleaned) open is one when the next candle opened back above it twice over. The
+ * neighbours read are the rows as written, so one cleaning never feeds the next. Pure.
+ */
+export function cleanSeries(list: readonly Candle[]): Candle[] {
+  const r = LONE_LOW_UNDER_BODY;
+  return list.map((k, i) => {
+    const pc = list[i - 1]?.c;
+    const nx = list[i + 1]?.o;
+    const o = pc !== undefined && k.o < pc * r && (k.c * r >= k.o || (nx !== undefined && nx * r >= k.o)) ? pc : k.o;
+    const c = nx !== undefined && k.c < o * r && nx * r >= k.c ? nx : k.c;
+    if (o === k.o && c === k.c) return cleanMinute(k);
+    return cleanMinute({ ...k, o, c, h: Math.max(k.h, o, c) });
+  });
+}
 
 /**
  * ★ A CALLED COIN'S WHOLE LIFE FROM THE HOURS WE KEEP (0177; the owner, 2026-11-14, on $Chubby: "Chart
@@ -222,8 +286,10 @@ export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps
   if (minute.length === 0) return null;
   /* Misread lows: a minute is cleaned from itself, an hour from its minutes while we keep them (header). */
   if (view.rows === 1) {
-    for (let i = 0; i < minute.length; i++) minute[i] = cleanMinute(minute[i]!);
+    minute.splice(0, minute.length, ...cleanSeries(minute));
   } else {
+    /* The hours' own misread opens and closes (an hour that began or ended on one); their lows from their minutes below. */
+    minute.splice(0, minute.length, ...cleanSeries(minute).map((k, i) => ({ ...k, l: minute[i]!.l })));
     /* A whole hour of minutes only: the oldest kept hour has lost its first minutes. */
     const suspect = minute.filter((k) => misreadLow(k) && k.t >= now - MINUTES_KEPT_MS + HOUR).map((k) => k.t);
     if (suspect.length > 0) {
@@ -264,6 +330,8 @@ export async function ownMarket(mint: string, tf: Timeframe, deps: OwnMarketDeps
       fromMs = reachesLaunch || covers({ recordedFromMs: kept[0]!.t, fromLaunch: false }, tf, now) ? null : kept[0]!.t;
     }
   }
+  /* Any row, minute, hour or kept hour, before the views are built from them. */
+  minute.splice(0, minute.length, ...minute.map(tameWick));
   const trades = await held;
   if (trades === null) return null;
   /* Covered, our trades stand only when they are the coin's; a mid-life chart takes whatever latest trades we hold. */

@@ -116,11 +116,14 @@ export function langEveryMs(lang: string, usdPerPost: number, p: Policy): number
  * What breaks if changed carelessly: a cap on the reach-back shorter than `everyMs` leaves posts no
  * ask of that language ever looks at.
  */
-export function langBandWindow(ageMin: number, lastUntil: number | null, now: number, everyMs: number, p: Policy): { readonly since: number; readonly until: number } | null {
+export function langBandWindow(ageMin: number, lastUntil: number | null, now: number, everyMs: number, p: Policy, catchUpMin = 0): { readonly since: number; readonly until: number } | null {
   const until = now - ageMin * MS_PER_MINUTE;
   const reach = p.feed.fresh.maxWindowMin * MS_PER_MINUTE;
   if (lastUntil === null) return { since: until - reach - Math.max(0, everyMs), until };
-  const since = Math.max(lastUntil, until - reach - Math.max(0, everyMs));
+  /* ★ A HELD-BACK ASK'S CATCH-UP (`fresh.late.catchUpMin`): from where the last ask ended, up to that far,
+     when it reaches further than the usual reach. A restart (no `lastUntil`) is unchanged above. */
+  const catchUp = Number.isFinite(catchUpMin) ? Math.max(0, catchUpMin) * MS_PER_MINUTE : 0;
+  const since = Math.max(lastUntil, until - Math.max(reach + Math.max(0, everyMs), catchUp));
   if (until - since < Math.max(0, everyMs) || since >= until) return null;
   return { since, until };
 }
@@ -303,6 +306,12 @@ export function lateLangs(p: Policy): readonly string[] {
 export function lateBandEveryMs(p: Policy): number {
   const every = p.feed.fresh.late.everyMs ?? 0;
   return Number.isFinite(every) && every > 0 ? every : 0;
+}
+
+/** How far a held-back late band's language reads back (`fresh.late.catchUpMin`), in minutes; 0 when absent or off. */
+export function lateBandCatchUpMin(p: Policy): number {
+  const m = p.feed.fresh.late?.catchUpMin;
+  return p.feed.fresh.late?.on === true && m !== undefined && Number.isFinite(m) && m > 0 ? m : 0;
 }
 
 /**

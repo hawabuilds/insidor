@@ -63,16 +63,20 @@ test('★ $FIONA: the owner hears of both Fiona coins surging at 20:53, each nam
   await storySurgePass(again.deps, state);
   assert.equal(again.queued.length, 0);
 
-  /* 21:00: FIONA $169K, Hippowifhat $158K. The lead changed hands: the PvP. */
-  const pass = world('2026-11-19T21:00:30Z', 169_038, 157_974, 347);
+  /* 21:00: FIONA $169K, Hippowifhat $158K. The lead changed hands: held (v318), not told yet. */
+  const first_lead = world('2026-11-19T21:00:30Z', 169_038, 157_974, 347);
+  assert.equal((await storySurgePass(first_lead.deps, state)).passes.length, 0);
+  assert.equal(first_lead.queued.length, 0);
+  /* 21:10:30, FIONA still ahead the whole hold: the PvP. */
+  const pass = world('2026-11-19T21:10:30Z', 169_038, 157_974, 347);
   const p = await storySurgePass(pass.deps, state);
   assert.deepEqual(p.passes.map((x) => [x.address, x.passed]), [[FIONA, HIPPO_WIF_HAT]]);
-  const pvp = pass.queued.find((q) => q.subject === pvpSubject('FIONA', FIONA, at('2026-11-19T21:00:30Z')));
+  const pvp = pass.queued.find((q) => q.subject === pvpSubject('FIONA', FIONA, at('2026-11-19T21:10:30Z')));
   assert.ok(pvp !== undefined);
   assert.equal((pvp.facts['passed'] as { ticker: string }).ticker, 'Fiona');
 
-  /* 21:01, still ahead: nothing said twice. */
-  const still = world('2026-11-19T21:01:30Z', 133_570, 130_000, 571);
+  /* 21:11, still ahead: nothing said twice. */
+  const still = world('2026-11-19T21:11:30Z', 133_570, 130_000, 571);
   assert.equal((await storySurgePass(still.deps, state)).passes.length, 0);
   assert.equal(still.queued.length, 0);
 });
@@ -99,4 +103,26 @@ test('a queue that fails is tried again on the next pass', async () => {
   fail = false;
   await storySurgePass(flaky, state);
   assert.equal(state.told.size, 2);
+});
+
+test('★ a lead that flips back inside the hold is never told (PATRICK, 11 Dec: four changes in 25 minutes)', async () => {
+  const state = newStorySurgeState();
+  await storySurgePass(world('2026-11-19T20:53:30Z', 44_151, 266_485).deps, state);
+  /* FIONA ahead at 21:00, Hippowifhat back ahead at 21:04, FIONA again at 21:06: no PvP while nobody holds it. */
+  for (const [t, fiona, hippo] of [['2026-11-19T21:00:30Z', 169_038, 157_974], ['2026-11-19T21:04:30Z', 140_000, 160_000], ['2026-11-19T21:06:30Z', 170_000, 150_000], ['2026-11-19T21:12:30Z', 171_000, 150_000]] as const) {
+    const w = world(t, fiona, hippo, 347);
+    assert.equal((await storySurgePass(w.deps, state)).passes.length, 0, t);
+    assert.equal(w.queued.length, 0, t);
+  }
+  /* 21:16:30: FIONA has led since 21:06:30, the whole hold: told once. */
+  const told = world('2026-11-19T21:16:30Z', 172_000, 150_000, 347);
+  assert.equal((await storySurgePass(told.deps, state)).passes.length, 1);
+});
+
+test('with the hold at 0 a new leader is told at once, as before v318', async () => {
+  const state = newStorySurgeState();
+  const policy = { ...DEFAULT_POLICY, runnerLink: { ...DEFAULT_POLICY.runnerLink, surge: { ...DEFAULT_POLICY.runnerLink.surge, pvpHoldMs: 0 } } };
+  await storySurgePass({ ...world('2026-11-19T20:53:30Z', 44_151, 266_485).deps, policy }, state);
+  const w = world('2026-11-19T21:00:30Z', 169_038, 157_974, 347);
+  assert.equal((await storySurgePass({ ...w.deps, policy }, state)).passes.length, 1);
 });

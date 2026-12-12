@@ -6,6 +6,7 @@ import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
 import type { SearchResults } from '@/services/searchService'
+import { prefetchKey } from '@/lib/prefetch'
 
 /** `member`: an Insidor member, by the address of their profile (/@handle or /u/id). `person`: an X account. */
 export type SearchItem = { kind: 'coin' | 'post' | 'narrative' | 'person' | 'member'; id: string }
@@ -49,7 +50,7 @@ export function SearchResultsList({
                 type="button"
                 className={row(active === i)}
                 onMouseMove={() => onHover?.(i)}
-                onClick={() => onSelect({ kind: 'coin', id: t.id })}
+                data-prefetch={prefetchKey('coin', t.id)} onClick={() => onSelect({ kind: 'coin', id: t.id })}
               >
                 <CoinImage token={t} size={32} />
                 <div className="min-w-0 flex-1">
@@ -89,7 +90,7 @@ export function SearchResultsList({
                 type="button"
                 className={row(active === i)}
                 onMouseMove={() => onHover?.(i)}
-                onClick={() => onSelect({ kind: 'post', id: p.id })}
+                data-prefetch={prefetchKey('post', p.id)} onClick={() => onSelect({ kind: 'post', id: p.id })}
               >
                 <Avatar account={author} size={32} />
                 <div className="min-w-0 flex-1">
@@ -121,7 +122,7 @@ export function SearchResultsList({
                 type="button"
                 className={row(sel)}
                 onMouseMove={() => onHover?.(i)}
-                onClick={() => onSelect({ kind: 'narrative', id: n.id })}
+                data-prefetch={prefetchKey('story', n.id)} onClick={() => onSelect({ kind: 'narrative', id: n.id })}
               >
                 <NarrativeThumb media={stats.cover?.media} size={32} />
                 <div className="min-w-0 flex-1">

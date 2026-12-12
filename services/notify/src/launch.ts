@@ -964,6 +964,12 @@ async function queuePvpSwitches(db: Db, ports: LaunchPorts, switches: readonly P
     return f !== undefined && raceOf.get(p.itemId)?.get(f.address) === undefined ? [f.address] : [];
   });
   const fresh = await coinFacts(db, ports.quotes, unread);
+  /* ★ Screened as every coin push is, and said at our own trades' caps (the owner, 2026-12-12): this alert ran
+     unscreened beside the race's (pvp-race-push.ts), which screens. Chainwatch down: nothing judged, nothing spent. */
+  const nowMs = ports.now();
+  const S = ports.policy.launch.screens;
+  if (chainDown(await newestCandleMs(db, ports.log), nowMs, S.outageHold)) return 0;
+  const screened = await screenFacts(db, [...new Set(switches.flatMap((p) => [p.address, firsts.get(p.itemId)?.address ?? p.address]))], nowMs, S, ports.log);
   const spend: string[] = [];
   let queued = 0;
   for (const p of switches) {
@@ -973,8 +979,16 @@ async function queuePvpSwitches(db: Db, ports: LaunchPorts, switches: readonly P
       continue;
     }
     const race = raceOf.get(p.itemId);
-    const first: FirstPushed = { ...f, capUsd: race?.get(f.address) ?? fresh.get(f.address)?.mcUsd ?? null };
-    const now: Picked = { ...p, capUsd: race?.get(p.address) ?? p.capUsd };
+    const firstFacts = screened.get(f.address) ?? NO_FACTS;
+    const first: FirstPushed = { ...f, capUsd: firstFacts.tradeCapUsd ?? firstFacts.lastTradeCapUsd ?? race?.get(f.address) ?? fresh.get(f.address)?.mcUsd ?? null };
+    const card = race?.get(p.address) ?? p.capUsd;
+    const screen = screenPush(screened.get(p.address) ?? NO_FACTS, card, nowMs, S);
+    if (screen.refused !== null) {
+      ports.log?.('pvp switch screened out', { address: p.address, item: p.itemId, why: screen.refused, capUsd: card });
+      spend.push(pvpSwitchKey(p.itemId));
+      continue;
+    }
+    const now: Picked = { ...p, capUsd: screen.capUsd };
     if (!pvpSwitchDue(now, first, minCapUsd)) continue;
     const facts = {
       pvpSwitch: true,

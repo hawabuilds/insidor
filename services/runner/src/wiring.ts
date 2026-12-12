@@ -75,7 +75,7 @@ import { anthropicNamer } from '@insidor/judge-anthropic/name-guess.ts';
 import { anthropicTranslator } from '@insidor/judge-anthropic/translate.ts';
 import type { NamePort } from '@insidor/contracts/ports/names.ts';
 import type { TranslatePort } from '@insidor/contracts/ports/translate.ts';
-import { followLink, KEY_ACCOUNTS, KEY_PEOPLE, LINK_PARSERS, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SHORT_VIDEO_GATE, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
+import { followLink, KEY_ACCOUNTS, KEY_PEOPLE, KEY_WAKE_PEOPLE, LINK_PARSERS, resolvePlatforms, SECOND_VIDEO_VENDOR, SHORT_LINKS, SHORT_VIDEO_GATE, SUPPLIER_VENDORS, type PlatformRegistry, type PlatformRuntime } from '@insidor/platform-registry';
 import {
   DB_ROLE,
   PgAssetRepo,
@@ -205,7 +205,7 @@ import { measureDiscovery } from './work/discovery-settings.ts';
 import { sourceHandles } from './work/handle-cache.ts';
 import { readOutages, SPEND_WINDOW_MS, workMissedPosts, type MissedResult } from './work/missed-posts.ts';
 import { embedCoinPictures, pictureCoinMatches } from './work/coin-match.ts';
-import { newOneCoinState, oneCoinPass, type OneCoinResult } from './work/one-coin.ts';
+import { linkFastPass, newOneCoinState, oneCoinPass, type LinkFastResult, type OneCoinResult } from './work/one-coin.ts';
 import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
 import { keyPeoplePass, keyPeopleState, type KeyPeopleResult } from './work/key-people.ts';
 import { makerCoinPass, makerCoinState, type MakerCoinResult } from './work/maker-coin.ts';
@@ -303,6 +303,8 @@ export interface Runtime {
   readonly coinModel: () => Promise<CoinModelResult>;
   /** One post, one coin: launches matched to posts, their trades watched, each post's coin judged. See work/one-coin.ts. */
   readonly oneCoin: () => Promise<OneCoinResult>;
+  /** The link fast lane (work/one-coin.ts `linkFastPass`): the same deps and state as `oneCoin`, so a coin read once is read for both. */
+  readonly linkFast: () => Promise<LinkFastResult>;
   /** Name-only coins on screen put to the judge with both sides' words and pictures. See work/coin-post-check.ts. */
   readonly coinPostCheck: () => Promise<CoinPostCheckResult>;
   /** The ways to find a post besides the searches (Policy.finders). See loops/finders.ts. */
@@ -1009,6 +1011,7 @@ export async function withRuntime<T>(
       if (policy.runnerLink.comeback.on) {
         const comebackRepo = new PgComebackRepo(db);
         const comebackLog = log.child({ step: 'comeback' });
+        const keyWakeTold = new Set<string>();
         let comebackBusy = false;
         const comebackRun = async (): Promise<void> => {
           if (comebackBusy) return;
@@ -1016,15 +1019,21 @@ export async function withRuntime<T>(
           try {
             const found = await comebackPass({
               busy: (sinceMs, minBuys, minCapUsd, olderThanMs) => comebackRepo.busy(sinceMs, minBuys, minCapUsd, olderThanMs),
-              pairs: (addresses, postsSinceMs, earlierThanMs) => comebackRepo.pairs(addresses, postsSinceMs, earlierThanMs),
+              pairs: (addresses, postsSinceMs, earlierThanMs, authorPostsMs) => comebackRepo.pairs(addresses, postsSinceMs, earlierThanMs, authorPostsMs),
               minutes: (addresses, sinceMs) => comebackRepo.minutes(addresses, sinceMs),
               recorded: (itemIds) => comebackRepo.recorded(itemIds),
               record: (r) => comebackRepo.record(r),
+              /* The key wake (policy.v322): the owner alone is told. */
+              keyPairs: (addresses, postsSinceMs, earlierThanMs, handles) => comebackRepo.keyPairs(addresses, postsSinceMs, earlierThanMs, handles),
+              keyPeople: KEY_WAKE_PEOPLE,
+              owner,
+              ownerWallets: cfg.ownerWallets,
+              told: keyWakeTold,
               policy,
               log: comebackLog,
               now: () => Date.now(),
             });
-            comebackLog.info('comeback pass', { busy: found.busy, pairs: found.pairs, woke: found.woke.length });
+            comebackLog.info('comeback pass', { busy: found.busy, pairs: found.pairs, woke: found.woke.length, keyWoke: found.keyWoke.length });
           } catch (e) {
             comebackLog.error('comeback pass failed', { err: errorText(e) });
           } finally {
@@ -2011,7 +2020,8 @@ export async function withRuntime<T>(
             const repo = new PgCoinPostCheckRepo(db);
             return () => coinPostCheckPass({ judge, repo, mode: cfg.spend.kind, policy, log: log.child({ step: 'coin-post-check' }), now: () => Date.now() as Millis });
           })(),
-          oneCoin: (() => {
+          /* The full one-coin pass and the link fast lane share one deps and one state: a coin's bundle, unbought and scam reads are made once for both. */
+          ...(() => {
             const state = newOneCoinState();
             const embed =
               embedding;
@@ -2032,9 +2042,7 @@ export async function withRuntime<T>(
               now: () => Date.now(),
             });
             holderLog.info('holder reads', { book: cfg.chainwatchUrl !== null, chain: cfg.chainRpcUrl !== null });
-            return () =>
-              oneCoinPass(
-                {
+            const deps: Parameters<typeof oneCoinPass>[0] = {
                   repo: oneCoinRepo,
                   coinFirstLaunches: (sinceMs, limit, hashVersion) => new PgOneCoinRepo(db).coinFirstLaunches(sinceMs, limit, hashVersion),
                   candleCaps: (addresses, sinceMs) => candleCaps.caps(addresses, sinceMs),
@@ -2077,9 +2085,8 @@ export async function withRuntime<T>(
                   policy,
                   log: log.child({ step: 'one-coin' }),
                   now: () => Date.now() as Millis,
-                },
-                state,
-              );
+                };
+            return { oneCoin: () => oneCoinPass(deps, state), linkFast: () => linkFastPass(deps, state) };
           })(),
           finders: {
             coinLinks: () =>

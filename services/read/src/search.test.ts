@@ -138,7 +138,7 @@ test('only observed narratives and only chainwatch\'s own coins are searched —
 });
 
 test('a ticker its creator wrote with a dollar sign is found by the ticker typed without one', () => {
-  assert.match(ASSET_SEARCH_SQL, /upper\(n\.ticker\) in \(\$1, '\$' \|\| \$1\)/);
+  assert.match(ASSET_SEARCH_SQL, /upper\(ticker\) in \(\$1, '\$' \|\| \$1\)/);
 });
 
 test('★ an outage is not an empty list: every source down is "unavailable", one down is counted', async () => {
@@ -521,4 +521,35 @@ test('★ Create: a scam coin is neither listed under its ticker nor counted as 
   assert.deepEqual(listed.items.map((c: any) => c.address).sort(), ['A', 'C']);
   const names = body(await search.postNames('x:1', 'c2'));
   assert.deepEqual(names.items[0].use, { kind: 'taken', count: 2, more: false }, 'the count and the list it opens agree');
+});
+
+test("★ coins do not wait for the posts scan: part=coins skips it, part=posts skips the coin sources, each kept on its own (2026-12-12)", async () => {
+  const dex = source(async () => ({ hits: [hit({ address: 'A' })], capped: false }));
+  const postRow: Row = { payload: { id: 'p1', permalink: 'https://x.com/a/status/9', authorLabel: '@a', excerpt: 'jim again', postedAt: { at: 700 }, sourceLabel: 'X' }, live: true };
+  const { search, queries } = harness({ sources: [{ name: 'dex', source: dex }], rows: { [POST_SEARCH_SQL]: [postRow], [STORY_SEARCH_SQL]: [STORY_ROW] } });
+
+  const coins = body(await search.search('jim', 'c1', 'coins'));
+  assert.deepEqual(coins.coins.items.map((c: any) => c.address), ['A']);
+  assert.deepEqual(coins.posts.items, []);
+  assert.equal(queries.includes(POST_SEARCH_SQL), false, 'no posts scan for the coins part');
+
+  const posts = body(await search.search('jim', 'c1', 'posts'));
+  assert.equal(dex.calls, 1, 'no coin source for the posts part');
+  assert.equal(queries.includes(ASSET_SEARCH_SQL) && queries.filter((q) => q === ASSET_SEARCH_SQL).length, 1);
+  assert.deepEqual(posts.coins, { kind: 'read', capped: false, sourcesMissing: 0, items: [] });
+  assert.deepEqual(posts.posts.items.map((p: any) => p.id), ['https://x.com/a/status/9', 'https://x.com/a/status/1']);
+  assert.equal(posts.narratives.items.length, 1);
+
+  const whole = body(await search.search('jim', 'c1'));
+  assert.equal(dex.calls, 2, 'the whole search is its own answer, as the phone asks it');
+  assert.equal(whole.coins.items.length, 1);
+  assert.equal(whole.posts.items.length, 2);
+});
+
+test('the route reads `part`; anything else is the whole search', async () => {
+  const { searchPartOf } = await import('./search.ts');
+  assert.equal(searchPartOf('coins'), 'coins');
+  assert.equal(searchPartOf('posts'), 'posts');
+  assert.equal(searchPartOf(null), 'all');
+  assert.equal(searchPartOf('everything'), 'all');
 });

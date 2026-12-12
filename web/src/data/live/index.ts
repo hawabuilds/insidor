@@ -12,9 +12,13 @@ export {
   ensureCoin,
   ensureNarrative,
   ensurePost,
+  readPostSheet,
+  takePostSheet,
   getCoinDetail,
   mintedAtOf,
   getFound,
+  onFound,
+  foundVersion,
   getMarket,
   hydrate,
   hydrateKept,
@@ -67,3 +71,4 @@ import { live as state } from './store'
 /** SOL in dollars at the last read price; null when the price has not been read (shown as a dash). */
 export const inUsd = (solAmount: number | null | undefined): number | null =>
   solAmount == null || state.solUsd === null ? null : solAmount * state.solUsd
+export { postPictures, prepareCoin, prepareNarrative, preparePost } from './prepare'

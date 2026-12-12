@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { BlurImage } from '@/components/ui/BlurImage'
 import { AssetIcon } from '@/components/ui/Icon'
 import { pictureFallback } from '@/data/live'
-import { coinLogoSources } from '@/lib/coinLogo'
+import { coinLogoSources, logoNext, logoStart, logoWorked } from '@/lib/coinLogo'
 import { pct } from '@/lib/format'
 import type { Account, Media, Token } from '@/types/domain'
 
@@ -12,6 +12,7 @@ export function Avatar({ account, size = 32 }: { account: Account; size?: number
   const second = account.avatar ? pictureFallback.get(account.avatar) : undefined
   const src = tries === 0 ? account.avatar : tries === 1 ? second : undefined
   const setFailed = (_: boolean) => setTries((t) => t + 1)
+  const [loaded, setLoaded] = useState(false)
   if (src) {
     return (
       <img
@@ -22,6 +23,8 @@ export function Avatar({ account, size = 32 }: { account: Account; size?: number
         loading="lazy"
         decoding="async"
         onError={() => setFailed(true)}
+        onLoad={() => setLoaded(true)}
+        data-pending={loaded ? undefined : ''}
         className="shrink-0 rounded-full bg-surface object-cover ring-1 ring-inset ring-line"
         style={{ width: size, height: size }}
       />
@@ -60,10 +63,16 @@ export function CoinImage({
   transitionName?: string
 }) {
   /* The same chain of pictures as the phone (lib/coinLogo.ts): our copy, the launchpad's, then the coin's own on several gateways. */
-  const [tries, setTries] = useState(0)
-  useEffect(() => setTries(0), [token.id])
-  const src = coinLogoSources(token.id, token.logo, token.logoAlt)[tries]
-  const setFailed = (_: boolean) => setTries((t) => t + 1)
+  const sources = coinLogoSources(token.id, token.logo, token.logoAlt)
+  const [tries, setTries] = useState(() => logoStart(token.id, sources))
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    setTries(logoStart(token.id, coinLogoSources(token.id, token.logo, token.logoAlt)))
+    setLoaded(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new coin starts its own chain
+  }, [token.id])
+  const src = sources[tries]
+  const setFailed = (_: boolean) => setTries((t) => logoNext(sources, t))
   const r = round ? 9999 : size <= 20 ? 4 : size <= 40 ? 6 : 8
   const vtStyle = transitionName ? ({ viewTransitionName: transitionName } as React.CSSProperties) : undefined
   if (src) {
@@ -76,6 +85,8 @@ export function CoinImage({
         loading="lazy"
         decoding="async"
         onError={() => setFailed(true)}
+        onLoad={() => (logoWorked(token.id, src), setLoaded(true))}
+        data-pending={loaded ? undefined : ''}
         className={`shrink-0 ${round ? 'rounded-full' : 'rounded-coin'} bg-surface object-cover ring-1 ring-inset ring-line`}
         style={{ width: size, height: size, borderRadius: r, ...vtStyle }}
       />

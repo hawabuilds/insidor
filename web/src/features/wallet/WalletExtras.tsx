@@ -38,6 +38,7 @@ import { postService } from '@/services/postService'
 import { autoBuyWords, type AutoBuyState } from '@/session/autobuy'
 import { COIN_DECIMALS, SOL_DECIMALS, fromBaseUnits } from '@/session/trade'
 import { wallet } from '@/session/wallet'
+import { prefetchKey } from '@/lib/prefetch'
 
 /* ── export the private key: the wallet port's showKeyExport, nothing else ── */
 
@@ -388,7 +389,7 @@ export function TradeHistoryList({ address, filter, onFilter, onOpenCoin }: { ad
               <li key={h.signature ?? `${h.at}:${h.kind}`}>
                 <button
                   type="button"
-                  onClick={() => (h.mint !== null ? onOpenCoin(h.mint) : h.signature && window.open(explorerUrl(h.signature), '_blank', 'noopener'))}
+                  data-prefetch={h.mint !== null ? prefetchKey('coin', h.mint) : undefined} onClick={() => (h.mint !== null ? onOpenCoin(h.mint) : h.signature && window.open(explorerUrl(h.signature), '_blank', 'noopener'))}
                   className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition-colors duration-100 active:bg-raised"
                 >
                   <div className="flex min-w-0 items-center gap-3">
@@ -442,7 +443,7 @@ export function TradeHistoryTable({ address, filter, onOpenCoin }: { address: st
         {rows.map((h) => {
           const f = figures(h)
           return (
-            <li key={h.signature ?? `${h.at}:${h.kind}`} onClick={() => h.mint !== null && onOpenCoin(h.mint)} className={`rounded-card transition-colors duration-150 hover:bg-surface ${h.mint !== null ? 'cursor-pointer' : ''}`}>
+            <li key={h.signature ?? `${h.at}:${h.kind}`} data-prefetch={h.mint !== null ? prefetchKey('coin', h.mint) : undefined} onClick={() => h.mint !== null && onOpenCoin(h.mint)} className={`rounded-card transition-colors duration-150 hover:bg-surface ${h.mint !== null ? 'cursor-pointer' : ''}`}>
               <div className={`${grid} px-4 py-4 text-12`}>
                 <div className="flex min-w-0 items-center gap-3">
                   <TradeFace h={h} token={f.token} size={30} />

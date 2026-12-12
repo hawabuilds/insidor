@@ -161,6 +161,30 @@ function storyCoin(c: unknown, withName: boolean): string {
 }
 
 /**
+ * The runner's key wake (services/runner work/comeback.ts, policy.v322), the owner's own: an older coin we tied woke
+ * within minutes after a key person or Elon posted. Every such post is named, newest last; which one moved the coin is
+ * the owner's call, so the words never pick: "$GROKIA woke after @elonmusk's repost: $11K → $27K".
+ */
+export function keyWakeText(f: Facts): { title: string; body: string } {
+  const t = storyCoin({ ticker: f['ticker'] }, false);
+  const cap = n(f['capUsd']);
+  const base = n(f['baselineUsd']);
+  const buys = n(f['buys']);
+  const posts = (Array.isArray(f['posts']) ? (f['posts'] as unknown[]) : []).map((p) => (typeof p === 'object' && p !== null ? (p as Facts) : {}));
+  const kindWord = (k: unknown): string => (k === 'repost' ? 'repost' : k === 'quote' ? 'quote' : 'post');
+  const first = posts[0];
+  const who = first === undefined ? 'a key person' : `${possessive(s(first['by'], 'a key person'))} ${kindWord(first['kind'])}`;
+  const more = posts.length > 1 ? ` (+${posts.length - 1} more)` : '';
+  const move = `${base === null ? '' : `$${compact(base)} → `}${cap === null ? 'a new high' : `$${compact(cap)}`}${buys === null ? '' : ` on ${buys} buys in a minute`}`;
+  const lines = posts.map((p) => {
+    const words = cutWords(p['text'], 90);
+    const ago = n(p['minutesBefore']);
+    return `${s(p['by'], '?')} ${kindWord(p['kind'])}${ago === null ? '' : `, ${ago} min before`}${words === null ? '' : `: "${words}"`}`;
+  });
+  return { title: `${t} woke after ${who}${more}: ${move}`, body: lines.join(' · ') };
+}
+
+/**
  * The runner's story surge and its PvP (services/runner work/story-surge.ts), the owner's own: an older
  * coin of a story bought hard in one minute, with the story's other coins being bought beside it; or a
  * coin of that story becoming the one worth most. Facts of the market only: caps, buys, its age.
@@ -653,6 +677,7 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       /* The early pick, the owner's own (services/runner work/early-pick.ts): a coin made for a For You post, under $20K, far ahead of its rivals. */
       if (f['what'] === 'early-pick') return earlyText(f);
       if (f['what'] === 'story-surge' || f['what'] === 'story-pvp') return storyText(f);
+      if (f['what'] === 'key-wake') return keyWakeText(f);
       if (f['what'] === 'missed-runner') {
         /* The runner's missed-runner net (services/runner work/missed-runners.ts): a coin over the cap
            bar that no post's or narrative's coin was, and the post we held it came from, if any. */

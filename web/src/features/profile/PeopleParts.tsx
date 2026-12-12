@@ -22,6 +22,7 @@ import { keepValue, keptValue } from '@/data/live/kept'
 import { CAP_STALE_MS } from '@/data/live/store'
 import { Dialog, Sheet } from '@/components/ui/Overlay'
 import { Squircle } from '@/components/ui/Squircle'
+import { Skeleton } from '@/components/ui/Primitives'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type { Person, RankId } from '@/session/people'
 import { RANK_NAME } from './profileMetrics'
@@ -56,32 +57,58 @@ session.subscribe(() => {
  * handle, so never drawn for anyone else) are also kept in this browser (data/live/kept.ts) and
  * drawn on the next open until the fresh answer lands. A wallet's holdings carry their value in
  * dollars now, so they are drawn only while younger than the market freshness bar; the rest
- * (catches, sold coins, the posts behind them, a profile card) are drawn up to a day old.
+ * (catches, sold coins, the push posts behind them with their sheets, a profile card) are drawn up to a day old.
  */
-const KEPT_ACROSS_OPENS = /^(catches|wallet|sold|sources|profile):/
+const KEPT_ACROSS_OPENS = /^(catches|wallet|sold|catchposts|profile):/
 const stored = (k: string): { value: unknown } | null => {
   if (!KEPT_ACROSS_OPENS.test(k)) return null
   const e = keptValue(`load:${k}`)
   if (e === undefined || (k.startsWith('wallet:') && Date.now() - e.at > CAP_STALE_MS)) return null
   return { value: revive(e.body) }
 }
-/* JSON keeps no Set, so a Set field (a catches read's `early`) is written as a tagged list and read back as a Set. */
+/*
+ * JSON keeps no Set or Map: a Set (a catches read's `early`) is written as a tagged list and a Map (the
+ * catches' source posts) as tagged pairs, at any depth, and read back as what they were. ★ A Map written
+ * as plain JSON comes back as `{}` and its `.get` throws: that blanked the whole profile screen on every
+ * open after the first (the owner, 2026-12-12: "the screen goes black").
+ */
 const flat = (v: unknown): unknown =>
-  v !== null && typeof v === 'object' && !Array.isArray(v)
-    ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x instanceof Set ? { keptSet: [...x] } : x]))
-    : v
-const revive = (v: unknown): unknown =>
-  v !== null && typeof v === 'object' && !Array.isArray(v)
-    ? Object.fromEntries(
-        Object.entries(v).map(([k, x]) => [k, x !== null && typeof x === 'object' && Array.isArray((x as { keptSet?: unknown }).keptSet) ? new Set((x as { keptSet: unknown[] }).keptSet) : x]),
-      )
-    : v
+  v instanceof Set
+    ? { keptSet: [...v].map(flat) }
+    : v instanceof Map
+      ? { keptMap: [...v].map(([k, x]) => [k, flat(x)]) }
+      : Array.isArray(v)
+        ? v.map(flat)
+        : v !== null && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, flat(x)]))
+          : v
+const revive = (v: unknown): unknown => {
+  if (Array.isArray(v)) return v.map(revive)
+  if (v === null || typeof v !== 'object') return v
+  const o = v as { keptSet?: unknown; keptMap?: unknown }
+  if (Array.isArray(o.keptSet)) return new Set(o.keptSet.map(revive))
+  if (Array.isArray(o.keptMap)) return new Map((o.keptMap as [unknown, unknown][]).map(([k, x]) => [k, revive(x)]))
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, revive(x)]))
+}
 
 function remember(key: string, value: unknown) {
   if (keptAnswers.size >= KEPT_MAX) keptAnswers.delete(keptAnswers.keys().next().value as string)
   keptAnswers.set(key, value)
   if (KEPT_ACROSS_OPENS.test(key)) keepValue(`load:${key}`, flat(value))
 }
+
+/**
+ * Read now and keep the answer where `useLoad` looks first, so a screen opened after this resolves draws its
+ * part already loaded (hooks/usePrepared.ts waits on it so a whole page draws at once). Kept or not, it asks.
+ */
+export async function loadNow<T>(key: string, ask: () => Promise<T>): Promise<T> {
+  const value = await ask()
+  remember(key, value)
+  return value
+}
+
+/** The answer this visit already holds for a key, if any. */
+export const keptAnswer = <T,>(key: string): T | undefined => (keptAnswers.has(key) ? (keptAnswers.get(key) as T) : (stored(key)?.value as T | undefined))
 
 /** Ask ahead for a screen not open yet, so it opens on a fresh answer (app/providers/StoreProvider.tsx). Nothing when this visit already has one. */
 export function preload<T>(key: string, ask: () => Promise<T>) {
@@ -276,5 +303,29 @@ export function PopupNote({ children }: { children: React.ReactNode }) {
     <Squircle cornerRadius={24} desktopCornerRadius={16} cornerSmoothing={0.6} className="bg-raised/60 px-6 py-7 text-center text-12 leading-4 text-fg-3">
       {children}
     </Squircle>
+  )
+}
+
+/* ── a profile not drawn yet ──────────────────────────────────────── */
+
+/**
+ * What a profile shows while its reads land (components/shared/Reveal.tsx): its shape, never a half-filled page.
+ * A page that draws its parts as each read lands reads as broken (the owner, 2026-12-12: "like bang").
+ */
+export function ProfilePlaceholder() {
+  return (
+    <div className="flex flex-col gap-5 pt-1" aria-busy>
+      <Skeleton className="h-28 w-full sm:h-32 lg:h-36" />
+      <div className="flex items-center gap-3">
+        <Skeleton className="size-12 shrink-0 rounded-full" />
+        <div className="flex flex-1 flex-col gap-2">
+          <Skeleton className="h-4 w-36" />
+          <Skeleton className="h-3 w-24" />
+        </div>
+      </div>
+      <Skeleton className="h-3 w-56" />
+      <Skeleton className="h-40 w-full" />
+      <Skeleton className="h-40 w-full" />
+    </div>
   )
 }

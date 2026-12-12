@@ -28,10 +28,21 @@
  * ★ THE CLOSE, NOT THE HIGH, as everywhere a cap comes from our candles: a one-minute high is a wick one buy
  * prints (19:46 on 6 Dec: high $36K, close $16K).
  *
+ * ★ ONLY A POST THAT COULD HAVE MOVED IT (`comebackPostFits`, policy.v320; the owner, 2026-12-12, $GROKIA). The tie is
+ * by author alone, so an account that posts all day always has a post just before any wake of a coin once tied to
+ * it: every push of 10-12 Dec was one (@MarioNawfal 358 posts a day, @KodaqSOL 22, @genyrational's Roblox "$Man"
+ * post for $GROKIA, which an Elon repost had moved). The new post is weighed only when its author posted at most
+ * `maxAuthorPosts` stored posts in the day up to it, and its own words name no other coin. Saylor's $LAURA posts
+ * had 2-7.
+ *
  * What breaks if changed carelessly: measuring the rise against the coin's all-time or recent high instead of
  * its cap at the post. $LAURA's 7-hour high on 6 Dec ($24K) would have held the alert until $49K; the
  * question is whether the new post moved the coin, so the baseline is the moment of the post.
  */
+
+import type { AttentionPolicy } from '@insidor/contracts/policy.ts';
+
+import { addressesIn, cashtagsIn } from '../qualify/attention.ts';
 
 /** One minute of the coin's trading on our candles. */
 export interface ComebackMinute {
@@ -80,5 +91,26 @@ export function comebackWake(minutes: readonly ComebackMinute[], postMs: number,
     if (m.buys < bars.minBuys || m.capUsd < bars.minCapUsd || m.capUsd < bars.riseRatio * baselineUsd) continue;
     return { bucketMs: m.bucketMs, capUsd: m.capUsd, buys: m.buys, baselineUsd };
   }
+  return null;
+}
+
+/** What the author's new post is, for `comebackPostFits`. */
+export interface ComebackPost {
+  /** Posts by its author we stored in the `authorPostsMs` up to and including it. */
+  readonly authorPosts: number;
+  readonly text: string;
+  /** The coin's ticker and address. */
+  readonly symbol: string | null;
+  readonly address: string;
+}
+
+export type ComebackMiss = 'busy_author' | 'other_coin';
+
+/** Null when the new post can be weighed for the coin; else why not (the header's ★ ONLY A POST THAT COULD HAVE MOVED IT). */
+export function comebackPostFits(post: ComebackPost, maxAuthorPosts: number, attention: AttentionPolicy): ComebackMiss | null {
+  if (post.authorPosts > maxAuthorPosts) return 'busy_author';
+  const own = post.symbol === null ? '' : post.symbol.replace(/^\$/, '').toUpperCase();
+  if (cashtagsIn(post.text, attention).some((t) => t !== own)) return 'other_coin';
+  if (addressesIn(post.text, attention).some((a) => a !== post.address && a !== post.address.toLowerCase())) return 'other_coin';
   return null;
 }

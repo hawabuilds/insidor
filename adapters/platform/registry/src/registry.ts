@@ -99,7 +99,7 @@ import type { XAdapterDeps } from '@insidor/platform-x';
 import { SOURCE as INSTAGRAM_SOURCE, parseLink as instagramParseLink } from '@insidor/platform-instagram';
 /* The key accounts whose share counts whatever their followers (Policy.judge.resurface.keyAccountsOn): re-exported
    so the runner, which names no single platform, can read them. */
-export { KEY_ACCOUNTS, KEY_PEOPLE } from '@insidor/platform-x/key-accounts.ts';
+export { KEY_ACCOUNTS, KEY_PEOPLE, KEY_WAKE_PEOPLE } from '@insidor/platform-x/key-accounts.ts';
 /* The uploaded video behind a post, for the narratives' same-video link (Policy.narrative.sameVideo). */
 export { videoKeyOf } from '@insidor/platform-x/video-key.ts';
 

@@ -1,7 +1,7 @@
 /**
  * The launcher's wake, against a stand-in probe and frame: the first read only sets the cursor; a
  * due quick frame is handed the cursor before it and moves it; a failed one puts it back and waits
- * out the gap even when every kind is in; the probe is read at most every `checkEveryMs` and is
+ * out the gap even when every kind is in, and a backlog that fails twice is left to the full frame; the probe is read at most every `checkEveryMs` and is
  * asked about the yeses past the cursor; a probe outage is said once.
  */
 
@@ -84,6 +84,22 @@ test('a failed quick frame puts the cursor back, and is tried again after the ga
   s.clock.now += 20_000;
   await s.wake.maybe();
   assert.deepEqual(s.runs, [{ answerId: 1, atMs: 1_000_000 }, { answerId: 1, atMs: 1_000_000 }]);
+});
+
+test('★ a backlog that fails twice is left to the full frame: the third frame reads only what came since (12 Dec)', async () => {
+  const s = setup(false);
+  await s.start();
+  s.state.probe = { answerId: 7, answerAtMs: 0, atMs: 1_006_000, linkAtMs: null, callAtMs: null };
+  await s.wake.maybe();
+  s.clock.now += 21_000;
+  s.state.probe = { answerId: 9, answerAtMs: 0, atMs: 1_027_000, linkAtMs: null, callAtMs: null };
+  await s.wake.maybe();
+  s.clock.now += 21_000;
+  s.state.probe = { answerId: 12, answerAtMs: 0, atMs: 1_048_000, linkAtMs: null, callAtMs: null };
+  await s.wake.maybe();
+  /* Tried, tried again from the same cursor, then from the probe the second failed run had read. */
+  assert.deepEqual(s.runs, [{ answerId: 1, atMs: 1_000_000 }, { answerId: 1, atMs: 1_000_000 }, { answerId: 9, atMs: 1_027_000 }]);
+  assert.ok(s.logs.some((l) => l['msg'] === 'quick frame failed twice on the same backlog; it is left to the full frame'));
 });
 
 test('the probe is read at most every checkEveryMs', async () => {

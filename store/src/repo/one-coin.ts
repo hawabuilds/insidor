@@ -461,9 +461,11 @@ export class PgOneCoinRepo {
    * matcher's link bounds decide. Charted only: over 22-29 Oct the uncharted ones were 1,000 a week of
    * coins nobody traded, none of which reached the pick's cap bar.
    */
-  async launchesLinking(itemIds: readonly string[], limit: number, hashVersion: string): Promise<readonly RecentLaunch[]> {
+  async launchesLinking(itemIds: readonly string[], limit: number, hashVersion: string, launchedSinceMs: number | null = null): Promise<readonly RecentLaunch[]> {
     if (itemIds.length === 0) return [];
-    const where = `a.origin in ('live_stream', 'backfill') and a.asset_key in (
+    /* `launchedSinceMs` (the link fast lane's): only the coins launched since, so a viral post's hundreds of old copycats are not read on every pass. */
+    const since = launchedSinceMs === null ? '' : ` and coalesce(a.minted_at, a.first_seen_at) >= $2::timestamptz`;
+    const where = `a.origin in ('live_stream', 'backfill')${since} and a.asset_key in (
            select l.asset_key from unnest($1::text[]) as x(item_id)
              join internal.coin_post_link l on l.source = split_part(x.item_id, ':', 1) and l.source_item_id = substr(x.item_id, strpos(x.item_id, ':') + 1)
            union
@@ -472,7 +474,34 @@ export class PgOneCoinRepo {
             where i.reproduction_of = any($1::text[]))
          and exists (select 1 from internal.chart_coin cc where cc.address = a.address)`;
     try {
-      return await this.#launches(where, [[...new Set(itemIds)]], limit, hashVersion);
+      return await this.#launches(where, launchedSinceMs === null ? [[...new Set(itemIds)]] : [[...new Set(itemIds)], new Date(launchedSinceMs).toISOString()], limit, hashVersion);
+    } catch (e) {
+      if (missingTable(e)) return [];
+      throw e;
+    }
+  }
+
+  /**
+   * The posts a coin's own link named since `sinceMs` (internal.coin_post_link, newest link first), each with
+   * the posts it quotes or re-shares — the one hop a link reaches (core one-coin.ts) — for the runner's link fast
+   * lane (Policy.oneCoin.fastLink). Only coins launched since `launchedSinceMs`: an old coin's late link is the full
+   * pass's. By the link table's `found_at` index, so its cost is the few links of the window, not the posts.
+   */
+  async freshLinkedPosts(sinceMs: number, launchedSinceMs: number, limit: number): Promise<readonly string[]> {
+    try {
+      const rows = await this.#db.query<{ item_id: string; reproduction_of: string | null; rebroadcast_of: string | null }>(
+        `select i.item_id, i.reproduction_of, i.rebroadcast_of
+           from (select source, source_item_id, max(found_at) as found_at
+                   from internal.coin_post_link
+                  where found_at >= $1 and minted_at >= $2
+                  group by 1, 2
+                  order by 3 desc
+                  limit $3) l
+           join public.item i on i.source = l.source and i.source_item_id = l.source_item_id
+          order by l.found_at desc`,
+        [new Date(sinceMs).toISOString(), new Date(launchedSinceMs).toISOString(), limit],
+      );
+      return [...new Set(rows.flatMap((r) => [r.item_id, ...(r.reproduction_of === null ? [] : [r.reproduction_of]), ...(r.rebroadcast_of === null ? [] : [r.rebroadcast_of])]))];
     } catch (e) {
       if (missingTable(e)) return [];
       throw e;

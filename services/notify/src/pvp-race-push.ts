@@ -36,8 +36,26 @@ import { coinFacts, type Quotes } from './coin-facts.ts';
 import { coinGateFacts } from './coin-gate.ts';
 import type { Db } from './deliver.ts';
 import { LAUNCH_STREAM, onLaunchpad, postHref } from './launch.ts';
-import { chainDown, newestCandleMs, NO_FACTS, screenFacts, screenPush } from './push-screens.ts';
+import { chainDown, newestCandleMs, NO_FACTS, screenFacts, screenPush, type ScreenFacts } from './push-screens.ts';
 import { seenKeys } from './seen.ts';
+
+/**
+ * ★ THE CAPS THE PUSH SAYS, FROM OUR OWN TRADES NOW (the owner, 2026-12-12). The race's moment is the minute it saw,
+ * and the push goes out minutes later: on 11 Dec "$CHILLBORN just passed $CHILLBORN" said $24.3K at 14:28 while its
+ * trades were at $13.1K. Each side's cap is its fresh trade cap, else its last candle's (a coin that stopped trading),
+ * else the moment's. A pass whose rival is no longer ahead on those caps is not news and is dropped (null); a
+ * heads-up only needs its caps.
+ */
+export function liveCaps(
+  d: Pick<RaceRow, 'kind' | 'capUsd' | 'againstCapUsd'>,
+  rivalCapUsd: number | null,
+  against: Pick<ScreenFacts, 'tradeCapUsd' | 'lastTradeCapUsd'>,
+): { readonly capUsd: number; readonly againstCapUsd: number } | null {
+  const capUsd = rivalCapUsd ?? d.capUsd;
+  const againstCapUsd = against.tradeCapUsd ?? against.lastTradeCapUsd ?? d.againstCapUsd;
+  if (d.kind === 'passed' && capUsd <= againstCapUsd) return null;
+  return { capUsd, againstCapUsd };
+}
 
 export type RaceKind = 'heads_up' | 'passed';
 
@@ -116,7 +134,8 @@ export async function queueRaces(db: Db, ports: RacePorts): Promise<number> {
       ports.log?.('pvp race alerts held: chainwatch is not writing, so the screens cannot judge', { held: due.length });
     } else {
       const gate = await coinGateFacts(db, due);
-      const screened = await screenFacts(db, due.map((d) => d.address), nowMs, L.screens, ports.log);
+      /* Both sides: the rival is screened, and each side's cap is said from our own trades now (liveCaps). */
+      const screened = await screenFacts(db, [...new Set(due.flatMap((d) => [d.address, d.against]))], nowMs, L.screens, ports.log);
       const facts = await coinFacts(db, ports.quotes, [...new Set(due.flatMap((d) => [d.address, d.against]))]);
       for (const d of due) {
         const k = raceKey(d.itemId, d.address, d.kind);
@@ -127,16 +146,21 @@ export async function queueRaces(db: Db, ports: RacePorts): Promise<number> {
           ports.log?.('pvp race alert screened out', { address: d.address, item: d.itemId, kind: d.kind, why: screen.refused, capUsd: d.capUsd });
           continue;
         }
+        const caps = liveCaps(d, screen.capUsd, screened.get(d.against) ?? NO_FACTS);
+        if (caps === null) {
+          ports.log?.('pvp race alert dropped: on our own trades now the rival is not ahead', { address: d.address, against: d.against, item: d.itemId, kind: d.kind });
+          continue;
+        }
         const f = facts.get(d.address);
         const payload = {
           [d.kind === 'passed' ? 'pvpSwitch' : 'pvpHeadsUp']: true,
           symbol: d.symbol ?? f?.symbol ?? '',
           address: d.address,
-          /* The two caps of one minute, as the race saw them: the moment's news, never a fresher read of one side. */
-          mcUsd: d.capUsd,
+          /* Both caps from our own trades now (liveCaps): the moment's own were up to minutes old by the push. */
+          mcUsd: caps.capUsd,
           firstSymbol: d.againstSymbol ?? facts.get(d.against)?.symbol ?? '',
           firstAddress: d.against,
-          firstMcUsd: d.againstCapUsd,
+          firstMcUsd: caps.againstCapUsd,
           excerpt: d.excerpt,
           author: d.author,
           image: null,

@@ -39,6 +39,7 @@ import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
 import type { WatchlistKind } from '@/types/domain'
+import { prefetchKey } from '@/lib/prefetch'
 
 const LOADERS = {
   posts: { has: (id: string) => postById.has(id), ensure: ensurePost },
@@ -178,7 +179,7 @@ export function WatchlistView({ embedded = false }: { embedded?: boolean } = {})
             return (
               <SwipeRevealRow key={id} onRemove={() => toggleWatch('narratives', id)} className="border-b border-line last:border-b-0">
                 <div className="group flex items-center gap-3 p-4 transition-colors hover:bg-surface-hover">
-                  <button onClick={() => nav.openNarrative(id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                  <button data-prefetch={prefetchKey('story', id)} onClick={() => nav.openNarrative(id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                     <NarrativeThumb media={s.cover?.media} size={44} />
                     <div className="min-w-0 flex-1">
                       <div className="ios-callout truncate font-normal text-fg lg:text-14 lg:leading-4 lg:font-medium lg:tracking-normal">{s.narrative.title}</div>
@@ -206,7 +207,7 @@ export function WatchlistView({ embedded = false }: { embedded?: boolean } = {})
               return (
                 <SwipeRevealRow key={id} onRemove={() => toggleWatch('coins', id)} className="rounded-card">
                   <div className="flex items-center gap-3 rounded-card px-2.5 py-3 transition-colors duration-150 hover:bg-surface">
-                    <button onClick={() => nav.openToken(id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    <button data-prefetch={prefetchKey('coin', id)} onClick={() => nav.openToken(id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                       <CoinImage token={t} />
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5 lg:gap-1">
                         <span className="ios-callout flex items-center gap-1.5 text-fg lg:text-12 lg:leading-4 lg:tracking-normal">

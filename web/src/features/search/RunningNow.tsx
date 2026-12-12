@@ -14,6 +14,7 @@ import { Change, CoinImage } from '@/components/shared/Avatar'
 import { live } from '@/data/live'
 import { usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
+import { prefetchKey } from '@/lib/prefetch'
 
 export function RunningNow() {
   useStore()
@@ -33,7 +34,7 @@ export function RunningNow() {
           <li key={t.id}>
             <button
               type="button"
-              onClick={() => nav.openToken(t.id)}
+              data-prefetch={prefetchKey('coin', t.id)} onClick={() => nav.openToken(t.id)}
               className="flex w-full items-center justify-between gap-3 rounded-card px-2 py-2.5 text-left transition-colors duration-100 hover:bg-surface active:bg-surface"
             >
               <span className="flex min-w-0 items-center gap-3">

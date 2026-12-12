@@ -71,7 +71,7 @@ import type { Author, Item, Millis, Policy } from '@insidor/contracts';
 import type { Budget, Meter, CostEstimate } from '@insidor/contracts/ports/meter.ts';
 import { FEED_LANES } from '@insidor/contracts/ports/platform.ts';
 import type { DiscoveryMode, DiscoveryQuery, FeedLane, PlatformAdapter } from '@insidor/contracts/ports/platform.ts';
-import { bandFloor, bandWindow, effectiveFloor, pacedDailyUsd, pacedPagesCeilingUsd, paceBetweenPages, langBandWindow, langEveryMs, langPostsPerDay, langSplitOn, langTarget, laneJudgeUsd, laneMayAsk, searchDayAllowanceUsd, searchDayMayAsk, searchDayMayFinish, laneTargets, laneWindowMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLangs, startFloors, type LaneFloors } from '@insidor/core';
+import { bandFloor, bandWindow, effectiveFloor, pacedDailyUsd, pacedPagesCeilingUsd, paceBetweenPages, langBandWindow, langEveryMs, langPostsPerDay, langSplitOn, langTarget, laneJudgeUsd, laneMayAsk, searchDayAllowanceUsd, searchDayMayAsk, searchDayMayFinish, laneTargets, laneWindowMin, lateBandCatchUpMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLangs, startFloors, type LaneFloors } from '@insidor/core';
 import type { PlatformRegistry } from '@insidor/platform-registry';
 import { BudgetRefused, costNothing, isNotCharged } from '@insidor/vendor-kit';
 
@@ -652,7 +652,7 @@ export function freshBandQueries(source: string, floors: LaneFloors, now: Millis
       const window = own
         ? langBandWindow(age, lastUntil, now, split.everyMsOf(l.lang!), policy)
         : late && lateEvery > 0
-          ? langBandWindow(age, lastUntil, now, lateEvery, policy)
+          ? langBandWindow(age, lastUntil, now, lateEvery, policy, lateBandCatchUpMin(policy))
           : bandWindow(age, lastUntil, now, policy);
       if (window === null) return [];
       const filter = own ? { ...l.query.filter!, minApproval: bandFloor(age, { ...floors, all: split.floorOf(l.lang!) }, policy) } : l.query.filter;

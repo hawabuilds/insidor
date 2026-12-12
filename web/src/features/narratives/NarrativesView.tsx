@@ -11,10 +11,13 @@ import { BlurImage } from '@/components/ui/BlurImage'
 import { Button, IconButton } from '@/components/ui/Button'
 import { AssetIcon, PlatformIcon } from '@/components/ui/Icon'
 import { Pills } from '@/components/ui/Pills'
-import { EmptyState, LiveDot, LiveNum } from '@/components/ui/Primitives'
+import { EmptyState, LiveDot, LiveNum, Skeleton } from '@/components/ui/Primitives'
+import { Reveal } from '@/components/shared/Reveal'
+import { usePrepared } from '@/hooks/usePrepared'
+import { prefetchKey } from '@/lib/prefetch'
 import { Spinner } from '@/components/ui/Spinner'
 import { Squircle } from '@/components/ui/Squircle'
-import { formatUnixClock, type ViewsRange } from '@/data/live'
+import { formatUnixClock, prepareNarrative, type ViewsRange } from '@/data/live'
 import { BuyButton, CoinFooter, EngagementRow, PostHeader } from '@/features/posts/PostCard'
 import { usePushTransition } from '@/hooks/useEdgeSwipeBack'
 import { useInfiniteSlice } from '@/hooks/useInfiniteSlice'
@@ -113,7 +116,7 @@ function NarrativeList({
                 <button
                   key={narrative.id}
                   type="button"
-                  onClick={() => onSelect(narrative.id)}
+                  data-prefetch={prefetchKey('story', narrative.id)} onClick={() => onSelect(narrative.id)}
                   className={`group relative flex w-full items-start gap-3 border-b border-line p-3 text-left transition-colors duration-100 last:border-b-0 min-[360px]:gap-3.5 min-[360px]:p-3.5 sm:p-4 ${
                     active ? 'bg-surface' : 'hover:bg-surface-hover active:bg-surface'
                   }`}
@@ -196,7 +199,7 @@ function CoinLine({ token, kind }: { token: Token; kind: 'matched' | 'story' }) 
   const mcap = useLiveMcap(token)
   return (
     <div className="flex items-center justify-between gap-3">
-      <button type="button" onClick={() => nav.openToken(token.id)} className="group flex min-w-0 items-center gap-2.5 text-left">
+      <button type="button" data-prefetch={prefetchKey('coin', token.id)} onClick={() => nav.openToken(token.id)} className="group flex min-w-0 items-center gap-2.5 text-left">
         <CoinImage token={token} size={32} />
         <span className="flex min-w-0 flex-col gap-0.5 text-12">
           <span className="flex items-center gap-1.5 text-fg">
@@ -241,7 +244,8 @@ function NarrativePostCard({
       cornerSmoothing={0.6}
       stroke="var(--color-line)"
       strokePosition="inside"
-      className="overflow-hidden"
+      wrapperClassName="h-full"
+      className="h-full overflow-hidden"
     >
       <article
         onClick={() => nav.openPost(post.id)}
@@ -496,7 +500,47 @@ function MediaLightbox({
   )
 }
 
+/**
+ * ★ A NARRATIVE'S PAGE DRAWS ONCE, WHOLE (the owner, 2026-12-12). Its members, coins and views line land before
+ * the page is shown, pictures in view included; its shape meanwhile, for at most 2.5 s.
+ */
 export function NarrativeDetail({ id, onBack }: { id: string; onBack?: () => void }) {
+  const ready = usePrepared(prefetchKey('story', id), () => prepareNarrative(id))
+  return (
+    <Reveal ready={ready} className="h-full" placeholder={<NarrativePlaceholder onBack={onBack} />}>
+      <NarrativeDetailBody id={id} onBack={onBack} />
+    </Reveal>
+  )
+}
+
+function NarrativePlaceholder({ onBack }: { onBack?: () => void }) {
+  return (
+    <div className={`h-full overflow-hidden ${onBack ? 'bg-canvas' : ''}`} aria-busy>
+      {onBack && (
+        <div className="glass-bar flex items-center border-b border-white/[0.08] px-4 py-1.5 md:px-5">
+          <IconButton label="Back" size={44} className="-ml-2.5 shrink-0 text-fg" onClick={onBack}>
+            <ArrowLeft className="size-5" strokeWidth={1.75} />
+          </IconButton>
+        </div>
+      )}
+      <div className="flex flex-col gap-4 p-5">
+        <div className="flex items-center gap-3">
+          <Skeleton className="size-14 shrink-0 rounded-coin" />
+          <div className="flex flex-1 flex-col gap-2">
+            <Skeleton className="h-4 w-40" />
+            <Skeleton className="h-3 w-28" />
+          </div>
+        </div>
+        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-48 w-full" />
+      </div>
+    </div>
+  )
+}
+
+function NarrativeDetailBody({ id, onBack }: { id: string; onBack?: () => void }) {
   const { tick, isWatched, toggleWatch, ruleFor, ensureWallet } = useStore()
   const owner = useIsOwner()
   const isWideDesktop = useMediaQuery('(min-width: 1280px)')
@@ -561,7 +605,7 @@ export function NarrativeDetail({ id, onBack }: { id: string; onBack?: () => voi
         style={push.panelStyle}
         onScroll={(e) => setDetailScrolled(e.currentTarget.scrollTop > 64)}
         className={`scrollbar-thin h-full overflow-y-auto overscroll-contain ${
-          onBack ? 'relative z-20 bg-canvas shadow-[-16px_0_40px_rgba(0,0,0,0.65)]' : 'animate-view-in'
+          onBack ? 'relative z-20 bg-canvas shadow-[-16px_0_40px_rgba(0,0,0,0.65)]' : ''
         }`}
       >
         {onBack && (
@@ -840,6 +884,23 @@ export function NarrativeDetail({ id, onBack }: { id: string; onBack?: () => voi
 export function NarrativesDesktop() {
   const { route, openNarrative } = useNav()
   const sel = route.narrativeId ?? narrativeService.getAll()[0].id
+  /* The list and the open narrative appear together the first time the tab opens, not the list first. */
+  const ready = usePrepared(prefetchKey('story', sel), () => prepareNarrative(sel))
+  const [opened, setOpened] = useState(false)
+  if (ready && !opened) setOpened(true)
+  if (!opened)
+    return (
+      <div className="grid h-full grid-cols-[356px_minmax(0,1fr)] gap-4 xl:grid-cols-[420px_minmax(0,1fr)]" aria-busy>
+        <section className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-panel border border-line bg-canvas p-4">
+          {Array.from({ length: 8 }, (_, i) => (
+            <Skeleton key={i} className="h-14 w-full" />
+          ))}
+        </section>
+        <section className="min-h-0 overflow-hidden rounded-panel border border-line bg-canvas">
+          <NarrativePlaceholder />
+        </section>
+      </div>
+    )
   return (
     <div className="grid h-full grid-cols-[356px_minmax(0,1fr)] gap-4 xl:grid-cols-[420px_minmax(0,1fr)]">
       <section className="flex min-h-0 flex-col overflow-hidden rounded-panel border border-line bg-canvas">

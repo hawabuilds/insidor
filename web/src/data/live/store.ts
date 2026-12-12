@@ -25,11 +25,13 @@
  * pages freeze on stale numbers; default a missing number to 0 and the screens start
  * claiming things about coins that nobody measured.
  */
+import type { CoinAlert } from '@/lib/alerts'
 import { hash } from '@/lib/random'
 import type { Account, Call, Holder, MarketTrade, Narrative, Post, PostSource, Token, ViewsPoint } from '@/types/domain'
 import { hasKept, keptReply } from './kept'
 import { pic, read, ReadError, replaying } from './read'
 import { liveTradesOf, liveVersion, onLiveTrades, type LiveTick } from './live-trades'
+import { preloadAll, preloadCoinLogo, preloadFace } from '@/lib/pictures'
 
 type W = any
 
@@ -580,6 +582,7 @@ export async function loadMore(kind: MoreKind): Promise<void> {
       const ids = await takeDesktopPage(kind, page, false)
       m.ids = [...new Set([...m.ids, ...ids])]
       if (kind === 'arrivals') live.desktop.arrivals = [...new Set([...live.desktop.arrivals, ...ids])]
+      else void askMatchCaps().catch(() => {})
       const next = page?.next
       m.cursor = typeof next === 'string' ? next : null
       if (m.cursor === null) m.ended = true
@@ -685,12 +688,26 @@ async function loadDesktopColumns() {
     desktopSeeded[kind] = true
   }
   live.moreRev++
+  await askMatchCaps().catch(() => {})
+}
+
+/*
+ * ★ A JUST MATCHED ROW ALWAYS HAS ITS CAP (the owner, 2026-12-12: $DOOMSDAY "with no mc, that should never
+ * happen"). The column's coin is often one no live list keeps fresh — a pushed coin the card no longer
+ * names, a match an hour old — so its cap aged past the bar and stayed a dash. Its coins are asked of
+ * /coins/caps like the wallet's and the watchlist's (`wantCaps`), at once after each read of the column
+ * and every round after while it is on screen.
+ */
+async function askMatchCaps() {
+  wantCaps('desktop matches', live.desktop.on ? [...new Set(live.desktop.matches.map((m) => m.tokenId))] : [])
+  await loadWantedCaps()
 }
 
 /** The desktop columns came on screen (true) or left it (false). Coming on reads them at once. */
 export function wantDesktopColumns(on: boolean) {
   live.desktop.on = on
   if (on) void loadDesktopColumns().catch(() => {})
+  else wantCaps('desktop matches', [])
 }
 
 async function loadPosts(fresh: boolean) {
@@ -1017,28 +1034,60 @@ function due(key: string, everyMs: number): boolean {
 }
 const quiet = (p: Promise<unknown>) => void p.catch(() => {})
 
+/*
+ * ★ A READ ALREADY ON ITS WAY IS WAITED FOR, NOT SKIPPED (the owner, 2026-12-12: "everything should be loaded
+ * together ... like bang when you go on a page"). A page now waits for all its reads before it draws
+ * (lib/prepare.ts), and a read asked a moment earlier (by a hover, by the page before) used to answer
+ * "already asked" at once, so the page drew before that read had landed. `once` hands back the read in
+ * flight instead; a settled one is asked again only when `due`.
+ */
+const inFlight = new Map<string, Promise<void>>()
+function once(key: string, everyMs: number, make: () => Promise<unknown>): Promise<void> {
+  const going = inFlight.get(key)
+  if (going !== undefined) return going
+  if (!due(key, everyMs)) return Promise.resolve()
+  const p = make().then(() => undefined)
+  const clear = () => void inFlight.delete(key)
+  p.then(clear, clear)
+  inFlight.set(key, p)
+  return p
+}
+
 export function ensurePost(id: string): Promise<void> {
-  if (!due(`post:${id}`, 30_000)) return Promise.resolve()
-  return read(`/post/${encodeURIComponent(id)}/sheet`).then((r) => {
-    const p = upsertPost(r?.post)
-    if (!p) return
-    const a = accountById.get(p.accountId)
-    if (a && r.author) upsertAccount(`@${a.handle}`, a.platform, r.author.pictureFile, r.author.pictureUrl, r.author.name, r.author.followers)
-    if (typeof r.story?.storyId === 'string') p.narrativeId = r.story.storyId
-    const found = when(r.foundAt)
-    const minted = p.tokenId ? mintedAt.get(p.tokenId) : undefined
-    if (found !== null && minted !== undefined) {
-      p.catch = found < minted ? 'pre' : 'after'
-      p.leadMin = Math.abs(minted - found) / 60_000
-    }
-    /* The coins that use this post's name, besides the one matched to it: "See N coins" (the phone's post sheet list). */
-    const listed = (Array.isArray(r.coins) ? r.coins : []).map((c: W) => upsertCoin(c, { live: true })?.id).filter(Boolean) as string[]
-    p.similar = listed.filter((id) => id !== p.tokenId)
-  })
+  return once(`post:${id}`, 30_000, () => read(`/post/${encodeURIComponent(id)}/sheet`).then((r) => void takePostSheet(r)))
+}
+
+/** A post's sheet (GET /post/:id/sheet) as read, not yet taken into this session (`takePostSheet`). */
+export function readPostSheet(id: string): Promise<W> {
+  return read(`/post/${encodeURIComponent(id)}/sheet`)
+}
+
+/**
+ * Takes a post's sheet into this session, whether just read or kept from an earlier open (a profile's catches keep
+ * the sheets of their posts so they draw with no read, features/profile/ProfilePortfolio.tsx).
+ */
+export function takePostSheet(r: W): Post | undefined {
+  const p = upsertPost(r?.post)
+  if (!p) return undefined
+  const a = accountById.get(p.accountId)
+  if (a && r.author) upsertAccount(`@${a.handle}`, a.platform, r.author.pictureFile, r.author.pictureUrl, r.author.name, r.author.followers)
+  if (typeof r.story?.storyId === 'string') p.narrativeId = r.story.storyId
+  const found = when(r.foundAt)
+  const minted = p.tokenId ? mintedAt.get(p.tokenId) : undefined
+  if (found !== null && minted !== undefined) {
+    p.catch = found < minted ? 'pre' : 'after'
+    p.leadMin = Math.abs(minted - found) / 60_000
+  }
+  /* The coins that use this post's name, besides the one matched to it: "See N coins" (the phone's post sheet list). */
+  const listed = (Array.isArray(r.coins) ? r.coins : []).map((c: W) => upsertCoin(c, { live: true })?.id).filter(Boolean) as string[]
+  p.similar = listed.filter((id) => id !== p.tokenId)
+  return p
 }
 
 export function ensureNarrative(id: string): Promise<void> {
-  if (!due(`story:${id}`, 60_000)) return Promise.resolve()
+  return once(`story:${id}`, 60_000, () => readNarrative(id))
+}
+function readNarrative(id: string): Promise<void> {
   const sheet = read(`/story/${encodeURIComponent(id)}/sheet`).then((r) => {
     const n = narrativeById.get(id) ?? upsertNarrative({ id })
     if (!n) return
@@ -1068,29 +1117,69 @@ export type CoinDetail = {
   /** When Insidor first showed this coin (public.coin_notified, ms): the moment the chart's keyhole
       bubble marks and the Board counts a call from. Null for a coin we never showed. */
   notifiedAt: number | null
+  /** Every push we sent about this coin that reached a phone, oldest first (services/read coin-about.ts `alerts`, 0228):
+      the chart's pins after the keyhole. Empty on a page kept from before the read sent them. */
+  alerts: CoinAlert[]
+  /** The coin's posts as the about read lists them, each with its latest alert when we pushed it (design C). */
+  posts: { postId: string; alerted: { at: number; marketCapUsd: number | null } | null }[]
 }
 const coinDetail = new Map<string, CoinDetail>()
 export const getCoinDetail = (id: string): CoinDetail | undefined => coinDetail.get(id)
 
 export function ensureCoin(id: string): Promise<void> {
-  if (!due(`coin:${id}`, 15_000)) return Promise.resolve()
+  return once(`coin:${id}`, 15_000, () => readCoin(id))
+}
+function readCoin(id: string): Promise<void> {
   const key = `/coin/solana:${encodeURIComponent(id)}`
-  const d: CoinDetail = coinDetail.get(id) ?? { holders: null, holdersWhy: null, supply: null, links: [], notifiedMcap: null, notifiedAt: null }
+  const d: CoinDetail = coinDetail.get(id) ?? { holders: null, holdersWhy: null, supply: null, links: [], notifiedMcap: null, notifiedAt: null, alerts: [], posts: [] }
   coinDetail.set(id, d)
   const base = tokenById.has(id) && tokenById.get(id)!.ticker ? Promise.resolve() : read(key).then((w) => void upsertCoin(w))
   const about = read(`${key}/about`).then((w) => {
     const t = upsertCoin({ address: id, ...w, launchedAt: w.launchedAt }, { live: true })
     if (!t) return
     d.links = Array.isArray(w.links) ? w.links.filter((l: W) => l && typeof l.url === 'string') : []
+    /* A linked X or TikTok account's picture (services/read coin-about.ts withLinkFaces), held as that account's, so the
+       header's link pop-up shows the face beside the @handle (the owner, 2026-12-12). */
+    for (const l of d.links as W[])
+      if ((l.kind === 'x' || l.kind === 'tiktok') && typeof l.label === 'string' && l.label.startsWith('@') && (l.authorPictureUrl || l.authorPictureFile))
+        upsertAccount(l.label, l.kind, l.authorPictureFile, l.authorPictureUrl)
     d.notifiedMcap = num(w.notified?.marketCapUsd)
     d.notifiedAt = num(w.notified?.at)
+    /* ★ EVERY ALERT AND ITS POST (the owner, 2026-12-12, after $Grokia's comeback push). A kept page from before the
+       read sent `alerts` has none: undefined is no alerts, never an error. A post the session does not hold yet is
+       taken from the read (its poster's face and name with it); one it holds is left as its own sheet said. */
+    const alerts = Array.isArray(w.alerts) ? (w.alerts as W[]) : []
+    d.alerts = alerts.flatMap((a) => {
+      const at = num(a?.at)
+      if (at === null) return []
+      const postId = typeof a.postId === 'string' ? a.postId : null
+      if (a.post && typeof a.post.postId === 'string' && !postById.has(a.post.postId)) upsertPost({ ...a.post, id: a.post.postId })
+      /* ★ A REPOST OR A QUOTE (services/read coin-about.ts `carries`): the post it carries, taken in beside it. A repost
+         whose original the read does not hold has no id of its own; it is kept under the repost's, never read again. */
+      const c = a.post?.carries
+      let carries: CoinAlert['carries'] = null
+      if ((c?.kind === 'repost' || c?.kind === 'quote') && c.post && postId !== null) {
+        const id = typeof c.post.postId === 'string' && c.held === true ? c.post.postId : `${postId}#rt`
+        if (!postById.has(id)) upsertPost({ ...c.post, id })
+        carries = { kind: c.kind, postId: id }
+      }
+      return [{ at, marketCapUsd: num(a.marketCapUsd), postId, carries }]
+    })
+    d.posts = (Array.isArray(w.posts) ? (w.posts as W[]) : []).flatMap((x) => {
+      if (typeof x?.postId !== 'string') return []
+      if (!postById.has(x.postId)) upsertPost({ ...x, id: x.postId })
+      const at = num(x.alerted?.at)
+      return [{ postId: x.postId, alerted: at === null ? null : { at, marketCapUsd: num(x.alerted.marketCapUsd) } }]
+    })
     if (typeof w.storyId === 'string' && !t.narrativeId) t.narrativeId = w.storyId
     /* ★ THE COIN'S OWN POST, WHEN NO FOR YOU CARD CLAIMED IT (the owner, 2026-12-09: $TWO was pushed on
        @imadvay's address post and its page said "Not linked to any post"). The about read puts first the
        post the coin's launch links, or the maker's address post we pushed it on (services/read
        coin-about.ts LINKED_POST_SQL), marked `linksPost`; a card's own match still wins. */
     const linked = Array.isArray(w.posts) ? w.posts.find((x: W) => x?.evidence?.linksPost === true && typeof x.postId === 'string') : undefined
-    if (linked && !t.postId) {
+    /* ★ EXCEPT A SUBJECT'S OWN POST (the owner, 2026-12-12: $Punch's Source should be the zoo's death notice, not a
+       stranger's "RIP PUNCH"): marked `subjectPost` by services/read subject-source.ts, it takes the card's place. */
+    if (linked && (!t.postId || linked.evidence.subjectPost === true)) {
       t.postId = linked.postId
       void ensurePost(linked.postId).catch(() => {})
     }
@@ -1105,7 +1194,11 @@ export function ensureCoin(id: string): Promise<void> {
     d.supply = num(w.supply)
     d.holders = (Array.isArray(w.top) ? w.top : []).map((h: W) => {
       const share = num(h.share)
-      return { address: String(h.wallet), pct: share === null ? null : share * 100, label: h.name ?? h.label ?? (h.kind === 'dev' ? 'Creator' : undefined) }
+      /* A named wallet's label comes as { name, kind } (read known-wallets.ts), not words: only text reaches
+         the row, or React throws on the object and the whole coin page goes blank (the owner, 2026-12-12, $Punch). */
+      const known = h.label && typeof h.label === 'object' ? h.label.name : h.label
+      const label = typeof h.name === 'string' && h.name ? h.name : typeof known === 'string' && known ? known : h.kind === 'dev' ? 'Creator' : undefined
+      return { address: String(h.wallet), pct: share === null ? null : share * 100, label }
     })
     if (t) {
       const share = (x: W) => {
@@ -1178,12 +1271,21 @@ function withLive(id: string, tf: MarketTf, r: MarketRead): Omit<Market, 'trades
   return { candles, held, fills, readCandles: r.candles.length, why: r.why, at: r.at }
 }
 
+/* The market reads on their way, by `${id}|${tf}`: what `marketLanded` waits for. */
+const marketInFlight = new Map<string, Promise<void>>()
+
+/** Resolves once the coin's market for `tf` has been read (or the read failed); asks for it when it has not been. */
+export function marketLanded(id: string, tf: MarketTf): Promise<void> {
+  getMarket(id, tf)
+  return marketInFlight.get(`${id}|${tf}`) ?? Promise.resolve()
+}
+
 /** The coin's candles and last trades for a timeframe, as last read with the live trades since laid over; asks again every few seconds. */
 export function getMarket(id: string, tf: MarketTf): Market | undefined {
   const key = `${id}|${tf}`
   const had = marketReads.get(key)
-  if (due(`market:${key}`, had === undefined || had.short ? MARKET_RETRY_MS : MARKET_READ_MS)) {
-    read(`/coin/solana:${encodeURIComponent(id)}/market?tf=${tf}`).then(
+  if (!marketInFlight.has(key) && due(`market:${key}`, had === undefined || had.short ? MARKET_RETRY_MS : MARKET_READ_MS)) {
+    const going = read(`/coin/solana:${encodeURIComponent(id)}/market?tf=${tf}`).then(
       (w) => {
         const t = tokenById.get(id)
         const candles = (Array.isArray(w?.candles) ? w.candles : [])
@@ -1218,6 +1320,8 @@ export function getMarket(id: string, tf: MarketTf): Market | undefined {
         else marketReads.set(key, { candles: [], trades: [], why: 'could not be read', at: Date.now(), short: true })
       },
     )
+    marketInFlight.set(key, going)
+    void going.then(() => marketInFlight.delete(key))
   }
   const r = marketReads.get(key)
   if (!r) return undefined
@@ -1267,26 +1371,142 @@ onLiveTrades((ticks) => {
 export type Found = { posts: string[]; coins: string[]; narratives: string[] }
 const found = new Map<string, Found>()
 
-/** What the service finds for a term, as last read (asked once per term; lands on a later tick). */
+/*
+ * ★ SEARCH ANSWERS AS FAST AS THE SERVICE CAN (the owner, 2026-12-12: "search takes a long time to load a
+ * coin and its info, it should do that instantly"). Three things made it slow, measured on the live app:
+ *  - every letter typed asked the service again ("pu", "pun", "punc"…), five searches at once on one
+ *    database, so the one that mattered waited behind the rest: coins showed 2.4-3.8 s after typing.
+ *    A term is asked once typing has paused for `SEARCH_PAUSE_MS`.
+ *  - the coins waited in one reply for the posts scan, the slow half. The two halves are asked side
+ *    by side (`part=coins`, `part=posts`; services/read search.ts) and each is drawn as it lands.
+ *  - an answer that had landed waited for the next screen tick (1.2 s). It is drawn at once
+ *    (`onFound`).
+ * What is already loaded (the feed's coins, every coin an earlier search brought) is still matched at
+ * every keystroke, before any of this (services/searchService.ts).
+ */
+const SEARCH_PAUSE_MS = 150
+const SEARCH_KEEP_MS = 60_000
+let pausing: { key: string; timer: ReturnType<typeof setTimeout> } | null = null
+const foundListeners = new Set<() => void>()
+let foundRev = 0
+/** Draw the search box again when a search answer lands. */
+export function onFound(listener: () => void): () => void {
+  foundListeners.add(listener)
+  return () => void foundListeners.delete(listener)
+}
+export const foundVersion = () => foundRev
+
+const fullParts = new Map<string, number>()
+function takeFound(key: string, part: Partial<Found>) {
+  found.set(key, { ...(found.get(key) ?? { posts: [], coins: [], narratives: [] }), ...part })
+  fullParts.set(key, (fullParts.get(key) ?? 0) + 1)
+  foundRev++
+  for (const l of foundListeners) l()
+}
+
+/*
+ * ★ AND AT EVERY KEY, FROM OUR OWN SEARCH ENGINE (the owner, 2026-12-12, "lets do it", after asking
+ * where the others run theirs: each answers out of its own index). /search/instant answers in a few
+ * milliseconds from the engine (services/read instant-search.ts) and is asked the moment a letter is
+ * typed; the full search above still follows once typing pauses and adds what only it knows (the
+ * market source's coins, live caps, past narratives). Its rows are listed first; the full search's
+ * extras follow, so nothing already drawn jumps when it lands. An engine that is down answers 503 and
+ * this simply waits for the full search, as before.
+ */
+const INSTANT_KEEP_MS = 15_000
+const instantFound = new Map<string, Found>()
+
+const searchedPostIds = (r: W): string[] =>
+  (Array.isArray(r?.posts?.items) ? r.posts.items : [])
+    .map((w: W) => {
+      /* A searched post's id is its address on its own site; the feed's id is site:number. */
+      const m = /(?:status|video)\/(\d+)/.exec(String(w.permalink ?? ''))
+      const source = platformOf(w.sourceLabel)
+      return m ? upsertPost({ ...w, id: `${source}:${m[1]}` })?.id : undefined
+    })
+    .filter(Boolean)
+
+/* Terms the instant search could not answer (its engine down): only these are asked of the full search. */
+const instantFailed = new Set<string>()
+const SEARCH_PICTURES_MS = 700
+
+function askInstant(q: string) {
+  const key = q.toLowerCase()
+  quiet(
+    read(`/search/instant?q=${encodeURIComponent(q)}`).catch((e) => {
+      instantFailed.add(key)
+      foundRev++
+      for (const l of foundListeners) l()
+      throw e
+    }).then((r) => {
+      instantFailed.delete(key)
+      const coins = (Array.isArray(r?.coins?.items) ? r.coins.items : []).map((w: W) => upsertCoin(w)?.id).filter(Boolean)
+      const narratives = (Array.isArray(r?.narratives?.items) ? r.narratives.items : []).map((w: W) => upsertNarrative(w)?.id).filter(Boolean)
+      const posts = searchedPostIds(r)
+      /*
+       * ★ THE ANSWER IS SHOWN WITH ITS PICTURES (the owner, 2026-12-12: "I need it fast"). The rows' coin logos and
+       * posters' faces are fetched and decoded first, for at most SEARCH_PICTURES_MS, so the box swaps to an answer
+       * whose pictures are already in the browser instead of rows whose pictures arrive after them.
+       */
+      const pictures = [
+        ...coins.slice(0, 5).map((id: string) => preloadCoinLogo(tokenById.get(id))),
+        ...posts.slice(0, 4).map((id: string) => preloadFace(accountById.get(postById.get(id)?.accountId ?? ''))),
+      ]
+      return preloadAll(pictures, SEARCH_PICTURES_MS).then(() => {
+        instantFound.set(key, { coins, narratives, posts })
+        foundRev++
+        for (const l of foundListeners) l()
+      })
+    }),
+  )
+}
+
+
+function askFound(q: string) {
+  const key = q.toLowerCase()
+  const term = encodeURIComponent(q)
+  const narrativesOf = (r: W) => (Array.isArray(r?.narratives?.items) ? r.narratives.items : []).map((w: W) => upsertNarrative(w)?.id).filter(Boolean)
+  /* A half that fails still counts as in, with nothing from it, so the other half is not held back for ever. */
+  read(`/search?q=${term}&part=coins`).then(
+    (r) => {
+      const coins = (Array.isArray(r?.coins?.items) ? r.coins.items : []).map((w: W) => upsertCoin(w)?.id).filter(Boolean)
+      /* The narratives come with the posts half too; these stand in only until it lands. */
+      takeFound(key, found.get(key)?.narratives.length ? { coins } : { coins, narratives: narrativesOf(r) })
+    },
+    () => takeFound(key, {}),
+  )
+  read(`/search?q=${term}&part=posts`).then(
+    (r) => takeFound(key, { posts: searchedPostIds(r), narratives: narrativesOf(r) }),
+    () => takeFound(key, {}),
+  )
+}
+
+/** What the service finds for a term, as last read (asked once typing pauses, once a minute per term; drawn when it lands). */
 export function getFound(term: string): Found | undefined {
   const q = term.trim()
   if (q.length < 2) return undefined
-  if (due(`search:${q.toLowerCase()}`, 60_000)) {
-    quiet(
-      read(`/search?q=${encodeURIComponent(q)}`).then((r) => {
-        const coins = (Array.isArray(r?.coins?.items) ? r.coins.items : []).map((w: W) => upsertCoin(w)?.id).filter(Boolean)
-        const narratives = (Array.isArray(r?.narratives?.items) ? r.narratives.items : []).map((w: W) => upsertNarrative(w)?.id).filter(Boolean)
-        /* A searched post's id is its address on its own site; the feed's id is site:number. */
-        const posts = (Array.isArray(r?.posts?.items) ? r.posts.items : [])
-          .map((w: W) => {
-            const m = /(?:status|video)\/(\d+)/.exec(String(w.permalink ?? ''))
-            const source = platformOf(w.sourceLabel)
-            return m ? upsertPost({ ...w, id: `${source}:${m[1]}` })?.id : undefined
-          })
-          .filter(Boolean)
-        found.set(q.toLowerCase(), { posts, coins, narratives })
-      }),
-    )
+  const key = q.toLowerCase()
+  if (due(`instant:${key}`, INSTANT_KEEP_MS)) askInstant(q)
+  const quick = instantFound.get(key)
+  /* ★ ONE ANSWER PER TERM (the owner, 2026-12-12: "I need everything to load in one go"). The instant answer
+     now carries every coin's cap and picture (services/read instant-search.ts), so it is drawn alone and
+     nothing arrives after it to shift the rows. The full search is asked only when the instant one could not
+     answer, and is then that term's one answer. */
+  if (quick !== undefined) return quick
+  if (!instantFailed.has(key)) return undefined
+  const last = asked.get(`search:${key}`)
+  const fresh = last !== undefined && Date.now() - last < SEARCH_KEEP_MS
+  if (!fresh && pausing?.key !== key) {
+    if (pausing !== null) clearTimeout(pausing.timer)
+    pausing = {
+      key,
+      timer: setTimeout(() => {
+        pausing = null
+        if (due(`search:${key}`, SEARCH_KEEP_MS)) askFound(q)
+      }, SEARCH_PAUSE_MS),
+    }
   }
-  return found.get(q.toLowerCase())
+  const full = found.get(key)
+  /* The full search lands in two halves; it is drawn only once both are in, as one answer. */
+  return full !== undefined && (fullParts.get(key) ?? 0) >= 2 ? full : undefined
 }

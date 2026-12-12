@@ -8,11 +8,11 @@ import { Wordmark } from '@/components/ui/Wordmark'
 import { RollText, StagePopover } from '@/components/ui/Motion'
 import { hasOpenLayer } from '@/components/ui/Overlay'
 import { ActivityList } from '@/features/notifications/ActivityView'
-import { SearchBody, useSearchSelect } from '@/features/search/GlobalSearch'
+import { SearchBody, useSearchSelect, useSearchView } from '@/features/search/GlobalSearch'
 import { flattenSearchResults } from '@/features/search/SearchResults'
 import { sol } from '@/lib/format'
 import { useInbox } from '@/session/alerts'
-import { searchService, type SearchScope } from '@/services/searchService'
+import { type SearchScope } from '@/services/searchService'
 import { PRIMARY_NAV_ITEMS } from './navItems'
 
 type OpenPanel = 'search' | 'bell' | null
@@ -236,7 +236,8 @@ function NavbarSearch({
   const [scope, setScope] = useState<SearchScope>('all')
   const [active, setActive] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
-  const items = flattenSearchResults(searchService.browse(q, scope))
+  const view = useSearchView(q, scope)
+  const items = flattenSearchResults(view.results)
 
   const dismiss = useCallback(() => {
     onClose()
@@ -359,6 +360,7 @@ function NavbarSearch({
         </div>
         <div className="scrollbar-thin max-h-[420px] overflow-y-auto">
           <SearchBody
+            view={view}
             q={q}
             setQ={setQ}
             scope={scope}

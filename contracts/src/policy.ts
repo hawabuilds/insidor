@@ -2033,6 +2033,24 @@ export interface FeedPolicy {
        */
       readonly everyMs?: number;
       /**
+       * ★ HOW FAR A HELD-BACK LATE ASK READS BACK (policy.v321), in minutes of posting time: a late band's
+       * language asked again reads from where its last answered ask ended, up to this far, instead of
+       * `fresh.maxWindowMin` plus `everyMs` (25 minutes). Absent or 0: the old 25-minute reach.
+       *
+       * Why: the X search day's pace (`feed.searchDay`) holds every catch-all search back while the day is
+       * spent, and on 12 Dec it was all day, so the late bands were asked every 25 to 120 minutes, not every
+       * ten. Each ask then read only its last 25 minutes and the rest was never looked at by that band: the
+       * eight-hour band covered 62 of the 180 minutes of 07:00-10:00 UTC posting time, the five-hour band 76.
+       * Of 130 English posts of that span over 10,000 likes, 45 were never found, among them @SavinTheBees
+       * (61k likes, 07:27) and @nebulophiliac (55k, 07:39), both inside the eight-hour band's 07:25-07:44
+       * hole. Reading back costs the posts over the floor in the hole, which the band was meant to buy
+       * anyway; the day's pace still decides when it asks, so the X day does not move.
+       * What breaks if changed carelessly: under the hold-back (25 to 120 minutes) posts fall through the
+       * last net again; far longer re-reads a restart's whole reach only if `lastUntil` survives, which it
+       * does not (a restart is a first ask, unchanged).
+       */
+      readonly catchUpMin?: number;
+      /**
        * The languages the late bands ask (policy.v185); `slow.langs` when absent. Their own list
        * because a language here costs one spaced search an ask (about 150 a day at `everyMs` ten
        * minutes, ~$0.02 at the one-post minimum) where `slow.langs` also asks it in four slices
@@ -2919,6 +2937,16 @@ export interface OneCoinPolicy {
   readonly mode: 'shadow' | 'live';
   /** How often the matcher and the rule run (the runner's one-coin loop). */
   readonly everyMs: number;
+  /**
+   * ★ THE LINK FAST LANE (policy.v319; the owner, 2026-12-12, $MOPWHEEL: "we should have been able to match it within a
+   * few minutes"). A coin whose own link names a post is the creators making that post's coin, and the full pass, which
+   * matches every launch and judges every post, ran 5-12 minutes on the loaded database: $MOPWHEEL linked its post 2
+   * minutes after launch, became a candidate at 7 and was picked at 20. The runner's link-fast loop (work/one-coin.ts
+   * `linkFastPass`) takes the posts that coins linked in the last `windowMs`, makes the pair a candidate and watches the
+   * coin at once, and judges those posts every `everyMs` by the same rule, screens and owner calls as the full pass —
+   * writing only a FIRST pick: every later change (hand-over, rug, narrative) stays the full pass's. Off: `on: false`.
+   */
+  readonly fastLink: { readonly on: boolean; readonly everyMs: number; readonly windowMs: number; readonly perPass: number };
   /** A new launch is matched against the posts of this long before it. */
   readonly postWindowMs: number;
   /**
@@ -6779,6 +6807,13 @@ export interface RunnerLinkPolicy {
     readonly baselineMs: number;
     readonly freshMs: number;
     readonly pvpWithinMs: number;
+    /**
+     * policy.v318: a new leader is told only once it has led for `pvpHoldMs` in a row (the owner, 2026-12-12, after
+     * PATRICK changed hands four times in 25 minutes and SAKURA three times in 40 on 11 Dec: "do both"). A lead that
+     * flips back inside the hold is never told; one that holds is told once, the hold after it took the lead. 0: told
+     * at once, as before.
+     */
+    readonly pvpHoldMs: number;
   };
   /**
    * ★ A COIN THAT COMES BACK WHEN ITS POSTER POSTS AGAIN (policy.v308; the owner, 2026-12-10, $LAURA; core
@@ -6797,6 +6832,20 @@ export interface RunnerLinkPolicy {
    *           the wake is at most `pushWithinMs` old (held longer for chainwatch or the cap floor: dropped)
    *
    * At most `postsPerPass` new posts a pass, newest first. Off: nothing is read, tied or pushed.
+   *
+   * ★ ONLY A POST THAT COULD HAVE MOVED IT (policy.v320; the owner, 2026-12-12, $GROKIA: "that Roblox post is nothing
+   * to do with Grokia" — Elon's repost moved it). A new post is weighed only when its author posted at most
+   * `maxAuthorPosts` posts we stored in the `authorPostsMs` up to it, and its own words name no other coin (a cashtag
+   * or address that is not this coin's). All six pushes of 10-12 Dec were news or caller accounts posting 11-358 times
+   * a day ($KARABAS, $T37, $PINU, $SOLVE, $Z0, $GROKIA), each tied to whatever they posted before an unrelated wake; Saylor posted 2-7.
+   *
+   * ★ THE KEY WAKE (`keyWake`, policy.v322; the owner, 2026-12-12: "build something that would have caught it"). An
+   * older coin we tied that wakes within `withinMs` after a key person's post, repost, quote or reply (KEY_WAKE_PEOPLE:
+   * the key people and Elon) is told to the OWNER ONLY, with every key post of the minutes before it: no rule can say
+   * which post moved it ($GROKIA woke a minute after Elon reposted a song with Grok sung by a woman — the coin-and-post
+   * question said "no" even shown 16 frames of the video — and two of Jesse Pollak's posts went up the same minute).
+   * Same wake test as the comeback (core comebackWake). Replay 6-12 Dec: 6 alerts in 7 days; $GROKIA at $27K (peak
+   * $122K), $UEI $41K ($207K), $PJ.2.1 $34K ($92K), $ROBRUN $19K ($43K), $SATOSHI $17K ($24K), $PQC $60K ($62K).
    */
   readonly comeback: {
     readonly on: boolean;
@@ -6813,6 +6862,12 @@ export interface RunnerLinkPolicy {
     readonly postsPerPass: number;
     readonly push: boolean;
     readonly pushWithinMs: number;
+    readonly maxAuthorPosts: number;
+    readonly authorPostsMs: number;
+    readonly keyWake: {
+      readonly on: boolean;
+      readonly withinMs: number;
+    };
   };
   /**
    * ★ THE PVP RACE AFTER A PUSH (policy.v309; the owner, 2026-12-10: "you want to get the switch as early as
@@ -7746,8 +7801,29 @@ const POLICY_V1: Policy = {
      v317 (2026-12-11, the owner: "food and amor are scams", after $QOGE was pushed at $26.8K and rugged from $122K)
      sets `notify.launch.screens.wholeCurve.heldToo`: no coin push when the creator's opening buy took the whole curve,
      sold or held. Refuses $QOGE and $AMOR of the pushes since 28 Nov; $FOOD, once a runner-list coin, is now refused
-     too. To undo: `heldToo: false`. */
-  version: 'policy.v317',
+     too. To undo: `heldToo: false`.
+     v318 (2026-12-12, the owner: "do both") adds `runnerLink.surge.pvpHoldMs` (ten minutes): the owner's story PvP
+     tells a new leader only once it has led that long in a row, after PATRICK changed hands four times in 25 minutes
+     and SAKURA three in 40 on 11 Dec. With it, notify's two post PvP alerts say both caps from our own trades at
+     send time, drop a pass no longer ahead, and the launch path's switch alert is screened as the race's always was.
+     To undo the hold: `pvpHoldMs: 0`.
+     v319 (2026-12-12, the owner, $MOPWHEEL: "we should have been able to match it within a few minutes") adds
+     `oneCoin.fastLink`: a coin linking a post is matched and its post judged in the runner's own fifteen-second loop,
+     beside the full pass that ran 5-12 minutes. Same rule and screens; first picks only. To undo: `on: false`.
+     v320 (2026-12-12, the owner, $GROKIA: "that Roblox post is nothing to do with Grokia") adds
+     `runnerLink.comeback.maxAuthorPosts` / `authorPostsMs`: a comeback is tied only to a post whose author posted at most
+     8 times in the day up to it, and whose words name no other coin. Every comeback push of 10-12 Dec came from an
+     account posting 11-358 times a day and named an unrelated post; Saylor's $LAURA posts had 2-7. To undo:
+     `maxAuthorPosts: 1_000_000`.
+     v321 (2026-12-12, the owner, $MOPWHEEL: "do the search fix so we can find posts like this earlier") adds
+     `feed.fresh.late.catchUpMin`: a late band held back by the X day's pace reads back to where it stopped, up to
+     four hours, instead of its last 25 minutes. 45 of 130 English 10k-like posts of 07-10 UTC were never found,
+     most in windows the held-back late bands skipped. Same X day. To undo: `catchUpMin: 0`.
+     v322 (2026-12-12, the owner, $GROKIA: "build something that would have caught it") adds
+     `runnerLink.comeback.keyWake`: an older coin we tied that wakes within five minutes after a key person's or Elon's
+     post, repost, quote or reply is told to the owner only, with those posts. Replay 6-12 Dec: 6 alerts in 7 days,
+     $GROKIA at $27K at 16:58. Nothing reaches anyone else. To undo: `keyWake.on: false`. */
+  version: 'policy.v322',
 
   admit: {
     maxAgeMin: 240,
@@ -8632,6 +8708,8 @@ const POLICY_V1: Policy = {
         /* `zxx` (no words: a picture or a video alone) and `qme` (only emoji) from v196: two of the
            never-found missed posts, 232k and 142k likes, were `zxx`. */
         langs: ['en', 'fr', 'ja', 'tr', 'zh', 'es', 'pt', 'ar', 'ko', 'zxx', 'qme', 'in', 'th'],
+        /* From policy.v321: a held-back ask reads back to where it stopped, up to four hours (`catchUpMin`). */
+        catchUpMin: 240,
       },
     },
     /* On from 2026-10-16, the owner's approval ("the middle X search for posts 15 min to 3 h old with
@@ -9641,6 +9719,9 @@ const POLICY_V1: Policy = {
        (store one-coin.ts `marketFacts`), the database's single biggest user of time on a disk-bound
        morning when For You's rebuilds were timing out; ten seconds later on a pick changes nothing. */
     everyMs: 15_000,
+    /* v319: the posts coins linked in the last hour, judged every fifteen seconds (see the type); a pass reads about 2 s on 12 Dec's load. An hour covers the watch's
+       first-pick window on most link coins; each pass reads only those posts and their coins, by key. */
+    fastLink: { on: true, everyMs: 15_000, windowMs: 3_600_000, perPass: 40 },
     postWindowMs: 21_600_000, // six hours
     /* Two days, the owner's word (20 Oct): unbounded, links reopened 16-18 Oct posts a day or two on
        with copycats of the viral post and moved their pick. HI's quote link was 24 h. */
@@ -10914,7 +10995,7 @@ const POLICY_V1: Policy = {
        three: $Poop (4 Dec 20:32, $15.5K, to $157K), $Ibex (4 Dec 00:17, $18K, to $98K) and a $LAURA copy
        (6 Dec 21:24, $49K, to $530K). The real $LAURA comes late here (6 Dec 23:52, $324K): its baseline is
        the highest hour of seven, and at 15:00 it closed $24K. The comeback below is what catches it. */
-    surge: { on: true, everyMs: 20_000, recentMs: 180_000, minBuys: 50, minCapUsd: 15_000, riseRatio: 4, olderThanMs: 21_600_000, minPosts: 1, postsWithinMs: 31_536_000_000, baselineMs: 25_200_000, freshMs: 120_000, pvpWithinMs: 10_800_000 },
+    surge: { on: true, everyMs: 20_000, recentMs: 180_000, minBuys: 50, minCapUsd: 15_000, riseRatio: 4, olderThanMs: 21_600_000, minPosts: 1, postsWithinMs: 31_536_000_000, baselineMs: 25_200_000, freshMs: 120_000, pvpWithinMs: 10_800_000, pvpHoldMs: 600_000 },
     /* policy.v308. Replayed read-only on our minute candles of 3-10 Dec, from the busy older coins back to
        their tied posts' authors and those authors' new posts: $LAURA is told 5 Dec 15:40 at $16.5K (ten
        minutes after Saylor's "Déjà FUD"; ran to $383K) and 6 Dec 19:47 at $29K (49 minutes after his post).
@@ -10923,7 +11004,7 @@ const POLICY_V1: Policy = {
        92). With both: 39 pushes in the week, 5.6 a day; ten doubled after the push, four went 5x ($LAURA
        twice, $Marvin 5 Dec 23:55 at $199K to $1.1M, $Pnut 9 Dec 18:44 at $15K to $106K). Ten buys: $LAURA's
        first wake had 13. Two hours: the 6 Dec wake came 49 minutes after the post. */
-    comeback: { on: true, everyMs: 30_000, withinMs: 7_200_000, earlierThanMs: 86_400_000, baselineMs: 21_600_000, minBuys: 10, minCapUsd: 15_000, riseRatio: 2, quietMs: 3_600_000, maxQuietBuys: 10, fypForMs: 21_600_000, postsPerPass: 200, push: true, pushWithinMs: 900_000 },
+    comeback: { on: true, everyMs: 30_000, withinMs: 7_200_000, earlierThanMs: 86_400_000, baselineMs: 21_600_000, minBuys: 10, minCapUsd: 15_000, riseRatio: 2, quietMs: 3_600_000, maxQuietBuys: 10, fypForMs: 21_600_000, postsPerPass: 200, push: true, pushWithinMs: 900_000, maxAuthorPosts: 8, authorPostsMs: 86_400_000, keyWake: { on: true, withinMs: 300_000 } },
     /* policy.v309. Replayed read-only on our minute candles for the 50 posts first pushed 3-10 Dec, every coin tied
        to them, the push onwards for two days: 23 passes (3.3 a day) on 13 posts, the passer the bigger coin
        after it in 20 — $ELON past $NORESTOCK's $1K at $49K (to $160K), $Thanos at $30K (to $111K), $Singularity at

@@ -41,6 +41,7 @@ import { ADDRESS, SOL_DECIMALS, toBaseUnits } from '@/session/trade'
 import { useTradeHistory } from '@/session/tradeHistory'
 import { AddressQr, AutoBuyPanel, DEPOSIT_CHAINS, ExportKeyButton, OtherChainDeposit, TradeHistoryList, TradeHistoryTable } from './WalletExtras'
 import { AUTO_BUY_OPEN } from '@/lib/features'
+import { prefetchKey } from '@/lib/prefetch'
 
 /*
  * A gain is a number only where the coin was bought in Insidor: that is the only cost the read
@@ -725,7 +726,7 @@ export function WalletView() {
                   return (
                     <li
                       key={t.id}
-                      onClick={() => nav.openToken(t.id)}
+                      data-prefetch={prefetchKey('coin', t.id)} onClick={() => nav.openToken(t.id)}
                       className="group cursor-pointer rounded-card transition-colors duration-100 hover:bg-surface"
                     >
                       <div className="grid grid-cols-[minmax(170px,1.25fr)_110px_minmax(130px,0.9fr)_minmax(130px,0.9fr)_196px] items-center gap-6 px-4 py-4 xl:gap-8">

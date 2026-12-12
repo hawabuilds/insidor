@@ -175,7 +175,7 @@ export type { HourGain, NarrativePostReadings, NarrativeSpeeds, SteadyNarrative,
  * The catch-all search's approval floor: what is sent, what each lane aims at, how a pass
  * moves it. Not a stage; a budget lever with policy thresholds, so it lives here.
  */
-export { bandFloor, bandWindow, effectiveFloor, langBandWindow, langEveryMs, langPostsPerDay, langShare, langSplitOn, langTarget, laneTargets, laneWindowMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleLaneDue, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLaneDue, slowLangs, startFloors } from './sources/feed-floor.ts';
+export { bandFloor, bandWindow, effectiveFloor, langBandWindow, langEveryMs, langPostsPerDay, langShare, langSplitOn, langTarget, laneTargets, laneWindowMin, lateBandCatchUpMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, middleLaneDue, middleWindow, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceCoveredByMiddle, sliceFloor, sliceWindow, slowLaneDue, slowLangs, startFloors } from './sources/feed-floor.ts';
 export type { FloorMove, LaneFloors } from './sources/feed-floor.ts';
 /** A search lane's own daily cap (Policy LaneCapPolicy): whether an ask fits, and its judging. */
 export { laneJudgeUsd, laneMayAsk, paceBetweenPages, pacedDailyUsd, pacedPagesCeilingUsd, rereadAllowanceUsd, searchDayAllowanceUsd, searchDayMayAsk, searchDayMayFinish, searchDayStart } from './sources/lane-cap.ts';
@@ -220,7 +220,7 @@ export { dripRun, volumeBot, washRun, type BotMinute, type DripBars, type Volume
 /* The early pick under $20K, on the launch wave's market readings (match/early-pick.ts, Policy.oneCoin.early). */
 export { earlyPick, riseOf, type EarlyBars, type EarlyCoin, type EarlyPick } from './match/early-pick.ts';
 export { baselineOf, leaderOf, rivalsOf, storyKey, storyOf, surges, type StoryCap, type StorySurgeBars, type SurgeCoin, type SurgeHour, type SurgeMinute } from './match/story-surge.ts';
-export { capAtPost, comebackWake, type ComebackBars, type ComebackMinute, type ComebackWake } from './match/comeback.ts';
+export { capAtPost, comebackPostFits, comebackWake, type ComebackBars, type ComebackMinute, type ComebackMiss, type ComebackPost, type ComebackWake } from './match/comeback.ts';
 export { postRace, trustedMinutes, type PvpRaceBars, type RaceEvent, type RaceMinute, type RaceMoment } from './match/pvp-race.ts';
 export type { Basis as OneCoinBasis, Contender, ExistingCoin, Holder as OneCoinHolder, LaunchMatch, LaunchMatchBars, LaunchSide, MarketFacts, MatchEvidence, MatchPost, OneCoinBars, OneCoinOutcome, OutReason, PriorBars, PriorCoin, Standing as OneCoinStanding, TradeFacts, WaitingReason } from './match/one-coin.ts';
 export { coinAt, contendersAt, replayMerit, replayTimeline, scoreReplay, tradesAt } from './match/one-coin-replay.ts';

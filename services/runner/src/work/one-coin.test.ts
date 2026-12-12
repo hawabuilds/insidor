@@ -13,7 +13,7 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { CandidateRow, ExistingCoinRow, PickWrite, PriorCoinRow, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import type { Logger } from '../log.ts';
-import { capsOfWrites, contendersOf, gateWrite, holderOf, leaderOf, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
+import { capsOfWrites, contendersOf, gateWrite, holderOf, leaderOf, linkFastPass, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
 import { ownerRow } from './owner-name-coin.ts';
 
 const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined, child: () => quiet } as unknown as Logger;
@@ -979,4 +979,91 @@ test('★ an older coin\'s trades count only while the feed measures it ($FIONA,
   const measured = contendersOf(rows, trades, watched, market, trades, new Set(['FIONA', 'COPY']));
   assert.equal(measured.find((c) => c.address === 'FIONA')?.trades, stale, 'an older coin the feed measures now keeps its trades');
   assert.deepEqual(now.find((c) => c.address === 'FIONA')?.record, { uniqueBuyers: 40, firstTradeMs: 1 }, 'its record (every buyer it ever had) is still read');
+});
+
+/* ── the link fast lane (policy.v319, $MOPWHEEL) ── */
+
+/** $MOPWHEEL's shape: a viral post we only met through the coin's link, the coin launched minutes ago and bought by many. */
+const fast = (o: Partial<World> = {}, links: readonly string[] = ['x:viral']) => {
+  const viral: RecentPost = { itemId: 'x:viral', postedAtMs: NOW - 6 * 60 * MIN, judgeNames: ['BUCKETCAR'], guessNames: [], hash: null, text: 'No excuse just keep moving' };
+  const coin = launch({ address: 'MOPpump', assetKey: 'k:MOP', name: 'Mop Wheel Drive', ticker: 'MOPWHEEL', launchedAtMs: NOW - 8 * MIN, linksPosts: ['x:viral'] });
+  const w = world({ older: [viral], trades: new Map([['MOPpump', { uniqueBuyers: 300, netBuy: 9, capUsd: 36_000, cap: 200, peakCap: 210, creatorSold: false }]]), feedAt: NOW - 5_000, ...o });
+  const d = deps(w);
+  const asked: string[][] = [];
+  const repo = { ...d.repo, freshLinkedPosts: async () => [...links], launchesLinking: async (ids: readonly string[]) => (asked.push([...ids]), ids.includes('x:viral') ? [coin] : []) };
+  return { w, d: { ...d, repo }, asked };
+};
+
+test('★ link fast lane: a coin linking its post is a candidate, watched, and the post picked in the same pass ($MOPWHEEL)', async () => {
+  const { w, d, asked } = fast();
+  const state = newOneCoinState();
+  const r = await linkFastPass(d, state);
+  assert.deepEqual(asked, [['x:viral']]);
+  assert.deepEqual(w.candidates.map((c) => [c.itemId, c.address, c.evidence['ties']]), [['x:viral', 'MOPpump', ['link']]]);
+  assert.deepEqual(w.watched, [{ address: 'MOPpump', untilMs: NOW - 8 * MIN + DEFAULT_POLICY.oneCoin.watchMs }]);
+  const pick = w.picks.get('x:viral');
+  assert.equal(pick?.address, 'MOPpump');
+  assert.equal(pick?.evidence['fastLink'], true);
+  assert.equal(pick?.evidence['basis'], 'trades');
+  assert.deepEqual(r, { posts: 1, candidates: 1, judged: 1, picked: 1 });
+  assert.equal(state.fastPicked.get('x:viral'), NOW);
+});
+
+test('★ link fast lane: the same bars as the full pass — a coin under them is not picked, and waiting is not written', async () => {
+  const { w, d } = fast({ trades: new Map([['MOPpump', { uniqueBuyers: 9, netBuy: 2, capUsd: 8_000, cap: 40, peakCap: 40, creatorSold: false }]]) });
+  const r = await linkFastPass(d, newOneCoinState());
+  assert.equal(w.candidates.length, 1, 'still a candidate and watched');
+  assert.equal(w.writes.length, 0);
+  assert.equal(r.picked, 0);
+});
+
+test('★ link fast lane: never judged before the rule\'s own first look (judgeFromMs after launch)', async () => {
+  const { w, d } = fast();
+  const early = { ...d, now: () => (NOW - 8 * MIN + DEFAULT_POLICY.oneCoin.judgeFromMs - 1_000) as Millis };
+  await linkFastPass(early, newOneCoinState());
+  assert.equal(w.writes.length, 0);
+});
+
+test('★ link fast lane: a post that holds a pick, or that the owner called, is the full pass\'s', async () => {
+  const held: StoredPick = { subjectId: 'x:viral', address: 'OTHERpump', outcome: 'picked', decidedAtMs: NOW - 3 * MIN, evidence: {} };
+  const a = fast({ picks: new Map([['x:viral', held]]) });
+  await linkFastPass(a.d, newOneCoinState());
+  assert.equal(a.w.writes.length, 0);
+  assert.equal(a.w.candidates.length, 1, 'the candidate is still made: the full pass judges it with the rest');
+  const b = fast();
+  await linkFastPass({ ...b.d, ownerCalled: async () => new Set(['x:viral']) }, newOneCoinState());
+  assert.equal(b.w.writes.length, 0);
+});
+
+test('★ link fast lane: off, or nothing linked lately, reads nothing more and writes nothing', async () => {
+  const off = fast();
+  const P = DEFAULT_POLICY.oneCoin;
+  await linkFastPass({ ...off.d, policy: { ...DEFAULT_POLICY, oneCoin: { ...P, fastLink: { ...P.fastLink, on: false } } } }, newOneCoinState());
+  assert.deepEqual(off.asked, []);
+  assert.equal(off.w.candidates.length, 0);
+  const quietLinks = fast({}, []);
+  assert.deepEqual(await linkFastPass(quietLinks.d, newOneCoinState()), { posts: 0, candidates: 0, judged: 0, picked: 0 });
+  assert.deepEqual(quietLinks.asked, []);
+});
+
+test('★ link fast lane: a coin past its watch is the full pass\'s', async () => {
+  const { w, d } = fast({}, ['x:viral']);
+  const late = { ...d, now: () => (NOW + DEFAULT_POLICY.oneCoin.watchMs) as Millis };
+  await linkFastPass(late, newOneCoinState());
+  assert.equal(w.candidates.length, 0);
+  assert.equal(w.writes.length, 0);
+});
+
+test('★ a full pass that began before a fast pick does not write its older view over it', async () => {
+  const { w, d } = fast();
+  const state = newOneCoinState();
+  /* The full pass begins first, then the fast lane picks while it is reading. */
+  state.fastPicked.set('x:viral', NOW + 1_000);
+  w.candidates.push({ itemId: 'x:viral', address: 'MOPpump', path: 'launch', evidence: { ties: ['link'] }, launchedAtMs: NOW - 8 * MIN, foundAtMs: NOW });
+  w.trades = new Map([['MOPpump', { uniqueBuyers: 9, netBuy: 2, capUsd: 8_000, cap: 40, peakCap: 40, creatorSold: false }]]);
+  await oneCoinPass(d, state);
+  assert.equal(w.writes.some((x) => x.subjectId === 'x:viral'), false);
+  /* A pass that begins after the fast pick judges the post as usual, the fast pick as its holder. */
+  await oneCoinPass({ ...d, now: () => (NOW + 2_000) as Millis }, state);
+  assert.equal(w.writes.some((x) => x.subjectId === 'x:viral'), true);
 });

@@ -1,23 +1,45 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
-export function Tooltip({ content, children }: { content: ReactNode; children: ReactNode }) {
-  const [open, setOpen] = useState(false)
+const SHADOW = 'shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75),0_4px_12px_-2px_rgba(0,0,0,0.45),0_0_24px_0_rgba(255,255,255,0.02)]'
+const TIP = `pointer-events-none z-50 w-max max-w-56 animate-pop-in rounded-coin bg-surface px-2.5 py-1.5 text-12 text-fg ${SHADOW}`
+/* `card`: a bordered card whose content sets its own padding (the coin page's hovers, the owner's mockup 2026-12-12). */
+const CARD = `pointer-events-none z-50 w-max animate-pop-in rounded-[14px] bg-surface text-12 text-fg ring-1 ring-inset ring-line ${SHADOW}`
+
+/* Above its target by default; `below` for a target near the top of the screen (a coin page's header), where
+   above would be cut off by the window. `float` draws it on the page's top layer, placed from the target's spot on
+   screen, for a target inside a box that clips what spills out of it (a coin page's Source card). Mouse only: a
+   phone never opens one. */
+export function Tooltip({ content, children, below, float, card }: { content: ReactNode; children: ReactNode; below?: boolean; float?: boolean; card?: boolean }) {
+  const look = card ? CARD : TIP
+  const [open, setOpen] = useState<DOMRect | null>(null)
   const t = useRef<number | undefined>(undefined)
+  const at = useRef<HTMLSpanElement | null>(null)
   return (
     <span
-      className="relative inline-flex"
-      onPointerEnter={(e) => e.pointerType === 'mouse' && (t.current = window.setTimeout(() => setOpen(true), 320))}
-      onPointerLeave={() => (window.clearTimeout(t.current), setOpen(false))}
+      ref={at}
+      className={`relative inline-flex ${float ? 'min-w-0' : ''}`}
+      onPointerEnter={(e) => e.pointerType === 'mouse' && (t.current = window.setTimeout(() => at.current && setOpen(at.current.getBoundingClientRect()), 320))}
+      onPointerLeave={() => (window.clearTimeout(t.current), setOpen(null))}
 >
       {children}
-      {open && (
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-56 -translate-x-1/2 animate-pop-in rounded-coin bg-surface px-2.5 py-1.5 text-12 text-fg shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75),0_4px_12px_-2px_rgba(0,0,0,0.45),0_0_24px_0_rgba(255,255,255,0.02)]"
->
-          {content}
-        </span>
-      )}
+      {open !== null &&
+        (float ? (
+          createPortal(
+            <span
+              role="tooltip"
+              className={`fixed -translate-x-1/2 ${below ? '' : '-translate-y-full'} ${look}`}
+              style={{ left: open.left + open.width / 2, top: below ? open.bottom + 8 : open.top - 8 }}
+            >
+              {content}
+            </span>,
+            document.body,
+          )
+        ) : (
+          <span role="tooltip" className={`absolute ${below ? 'top-full mt-2' : 'bottom-full mb-2'} left-1/2 -translate-x-1/2 ${look}`}>
+            {content}
+          </span>
+        ))}
     </span>
   )
 }

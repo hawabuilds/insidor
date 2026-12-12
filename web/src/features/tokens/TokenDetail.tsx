@@ -14,7 +14,11 @@ import { useCoinTitle } from '@/hooks/useCoinTitle'
 import { useElementSize } from '@/hooks/useElementSize'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { compact, price, sol, usd } from '@/lib/format'
-import { ensureCoin } from '@/data/live'
+import { ensureCoin, prepareCoin } from '@/data/live'
+import { Reveal } from '@/components/shared/Reveal'
+import { Skeleton } from '@/components/ui/Primitives'
+import { usePrepared } from '@/hooks/usePrepared'
+import { prefetchKey } from '@/lib/prefetch'
 import { coinService } from '@/services/coinService'
 import { tradingService } from '@/services/tradingService'
 import {
@@ -39,7 +43,7 @@ function HeadStat({ label, value, className = '', lead }: { label: string; value
   )
 }
 
-export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
+function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
   const token = coinService.getById(tokenId)!
   const nav = useNav()
   const mcap = useLiveMcap(token)
@@ -66,7 +70,7 @@ export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
   }, [nav])
 
   return (
-    <div className="absolute inset-0 z-20 flex animate-view-in flex-col gap-4 bg-canvas">
+    <div className="absolute inset-0 z-20 flex flex-col gap-4 bg-canvas">
       <header className="flex items-center gap-3.5">
         <IconButton
           label="Back"
@@ -141,7 +145,7 @@ export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
   )
 }
 
-export function TokenDetailMobile({ tokenId }: { tokenId: string }) {
+function TokenDetailMobileBody({ tokenId }: { tokenId: string }) {
   const token = coinService.getById(tokenId)!
   const nav = useNav()
   const mcap = useLiveMcap(token)
@@ -263,5 +267,96 @@ export function TokenDetailMobile({ tokenId }: { tokenId: string }) {
       </div>
       </div>
     </div>
+  )
+}
+
+/*
+ * ★ THE COIN PAGE OPENS WHOLE (the owner, 2026-12-12: "everything should be loaded together, including token
+ * chart pages, all information on that page ... like bang"). Before, it drew its header at once and then the
+ * pictures, the cap, the chart and the holders one after another over 0.8 s. Now it shows one placeholder in
+ * the page's own shape until every read the page draws from has landed (data/live/prepare.ts `prepareCoin`)
+ * and its pictures are in (components/shared/Reveal.tsx), then all of it at once. A coin hovered or pressed on
+ * the way here (lib/prefetch.ts) has usually landed already and opens with no placeholder at all.
+ */
+function useCoinReady(tokenId: string): boolean {
+  const ready = usePrepared(prefetchKey('coin', tokenId), () => prepareCoin(tokenId))
+  return ready && coinService.getById(tokenId) !== undefined
+}
+
+function CoinPagePlaceholderDesktop({ onBack }: { onBack: () => void }) {
+  return (
+    <div className="absolute inset-0 z-20 flex flex-col gap-4 bg-canvas" aria-busy>
+      <header className="flex items-center gap-3.5">
+        <IconButton label="Back" size={36} className="shrink-0 bg-raised text-fg-2 hover:bg-raised-hover hover:text-fg" onClick={onBack}>
+          <ArrowLeft className="size-4" strokeWidth={1.6} />
+        </IconButton>
+        <Skeleton className="size-10 shrink-0 rounded-full" />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <Skeleton className="h-4 w-40" />
+          <Skeleton className="h-3 w-64" />
+        </div>
+        <div className="flex shrink-0 items-center gap-6">
+          <Skeleton className="h-9 w-20" />
+          <Skeleton className="h-9 w-16" />
+          <Skeleton className="h-9 w-24" />
+          <Skeleton className="h-9 w-14" />
+        </div>
+      </header>
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_380px] gap-4">
+        <section className="flex min-h-0 flex-col gap-4 rounded-panel border border-line p-4">
+          <Skeleton className="h-[min(440px,48vh)] w-full" />
+          <Skeleton className="h-8 w-60" />
+          <Skeleton className="h-40 w-full" />
+        </section>
+        <aside className="flex min-h-0 flex-col gap-4 rounded-panel border border-line p-4">
+          <Skeleton className="h-64 w-full" />
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-32 w-full" />
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+function CoinPagePlaceholderMobile({ onBack }: { onBack: () => void }) {
+  return (
+    <div className="fixed inset-0 z-30 flex flex-col bg-canvas" aria-busy>
+      <header className="glass-bar flex min-h-[52px] shrink-0 items-center gap-2 border-b border-white/[0.08] px-3 pt-[max(6px,env(safe-area-inset-top))] pb-1.5 md:px-4">
+        <IconButton label="Back" size={44} className="-ml-1.5 shrink-0 text-fg" onClick={onBack}>
+          <ArrowLeft className="size-5" strokeWidth={1.75} />
+        </IconButton>
+      </header>
+      <div className="flex flex-col gap-5 px-4 pt-4 md:mx-auto md:w-full md:max-w-[720px] md:px-6">
+        <div className="flex items-center gap-3">
+          <Skeleton className="size-12 shrink-0 rounded-full" />
+          <div className="flex flex-1 flex-col gap-2">
+            <Skeleton className="h-4 w-32" />
+            <Skeleton className="h-3 w-48" />
+          </div>
+        </div>
+        <Skeleton className="h-8 w-40" />
+        <Skeleton className="h-[236px] w-full md:h-[290px]" />
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-20 w-full" />
+      </div>
+    </div>
+  )
+}
+
+export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
+  const nav = useNav()
+  return (
+    <Reveal ready={useCoinReady(tokenId)} className="absolute inset-0 z-20 animate-view-in" placeholder={<CoinPagePlaceholderDesktop onBack={() => nav.close('token')} />}>
+      <TokenDetailDesktopBody tokenId={tokenId} />
+    </Reveal>
+  )
+}
+
+export function TokenDetailMobile({ tokenId }: { tokenId: string }) {
+  const nav = useNav()
+  return (
+    <Reveal ready={useCoinReady(tokenId)} placeholder={<CoinPagePlaceholderMobile onBack={() => nav.close('token')} />}>
+      <TokenDetailMobileBody tokenId={tokenId} />
+    </Reveal>
   )
 }

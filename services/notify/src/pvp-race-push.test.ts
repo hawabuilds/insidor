@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { raceKey, racesDue, raceSubject, type RaceRow } from './pvp-race-push.ts';
+import { liveCaps, raceKey, racesDue, raceSubject, type RaceRow } from './pvp-race-push.ts';
 import { alertText } from './text.ts';
 
 const at = (iso: string): number => Date.parse(iso);
@@ -27,4 +27,15 @@ test('★ the heads-up in plain words: who, which two coins, both caps of the mi
   const t = alertText('coin_launched', { pvpHeadsUp: true, symbol: 'NEW', mcUsd: 30_000, firstSymbol: 'OLD', firstMcUsd: 45_000, author: '@cb_doge', excerpt: 'x' });
   assert.match(t.title, /PvP on @cb_doge's post: \$NEW is catching up with \$OLD/);
   assert.match(t.body, /\$NEW \$30K, \$OLD \$45K/);
+});
+
+test('★ the caps said are our own trades now: $CHILLBORN 11 Dec 14:28 said $24.3K at $13.1K; a pass no longer ahead is dropped', () => {
+
+  const moment = { kind: 'passed' as const, capUsd: 24_318, againstCapUsd: 1_612 };
+  assert.deepEqual(liveCaps(moment, 13_142, { tradeCapUsd: null, lastTradeCapUsd: 1_610 }), { capUsd: 13_142, againstCapUsd: 1_610 });
+  /* Nothing fresh on either side: the moment's own caps, as before. */
+  assert.deepEqual(liveCaps(moment, null, { tradeCapUsd: null, lastTradeCapUsd: null }), { capUsd: 24_318, againstCapUsd: 1_612 });
+  /* The first coin took it back by the push: not news. A heads-up only says its caps. */
+  assert.equal(liveCaps(moment, 20_000, { tradeCapUsd: 22_000, lastTradeCapUsd: null }), null);
+  assert.deepEqual(liveCaps({ ...moment, kind: 'heads_up' }, 20_000, { tradeCapUsd: 22_000, lastTradeCapUsd: null }), { capUsd: 20_000, againstCapUsd: 22_000 });
 });

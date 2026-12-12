@@ -73,8 +73,40 @@ export function coinLogoSources(address: string, ...pictures: (string | null | u
     if (u !== '' && !out.includes(u)) out.push(u)
   }
   const valid = ADDRESS.test(address)
-  if (valid) add(pic('coin-logos', address))
+  /*
+   * ★ THE LAUNCHPAD'S COPY FIRST FOR ITS OWN COINS (web only, 2026-12-12). Measured on 24 coins a search listed:
+   * our stored copy was missing for 19 of them, so each of those logos spent a round trip on a miss (~0.1 s) before
+   * the launchpad's copy, which answered every one in 0.03–0.24 s. Our copy stays first for every other coin.
+   */
   if (valid && /pump$/.test(address)) add(`${LAUNCHPAD_IMAGE}/${address}?variant=256x256`)
+  if (valid) add(pic('coin-logos', address))
   for (const p of pictures) if (typeof p === 'string' && p !== '') for (const u of pictureChain(p)) add(u)
   return out
 }
+
+/*
+ * ★ WHICH PICTURE WORKED IS REMEMBERED (the owner, 2026-12-12: everything on a page at once). A logo tried
+ * its pictures one after another on every draw, each miss a round trip, so a row's logo arrived well after
+ * its name. The picture that loaded for a coin is used first from then on, and a link that failed is not
+ * tried again this visit. A picture still being tried carries `data-pending`, so a page waiting to show
+ * itself whole (components/shared/Reveal.tsx) waits for the logo too, not just for the first try to fail.
+ */
+const worked = new Map<string, string>()
+const failed = new Set<string>()
+
+/** Where in `sources` to begin: the picture that worked before, else the first not known to fail. */
+export function logoStart(address: string, sources: readonly string[]): number {
+  const known = worked.get(address)
+  const at = known === undefined ? -1 : sources.indexOf(known)
+  if (at >= 0) return at
+  const first = sources.findIndex((u) => !failed.has(u))
+  return first < 0 ? sources.length : first
+}
+/** The next picture to try after `from` failed. */
+export function logoNext(sources: readonly string[], from: number): number {
+  const src = sources[from]
+  if (src !== undefined) failed.add(src)
+  for (let i = from + 1; i < sources.length; i++) if (!failed.has(sources[i]!)) return i
+  return sources.length
+}
+export const logoWorked = (address: string, url: string) => void worked.set(address, url)

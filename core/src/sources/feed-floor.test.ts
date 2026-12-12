@@ -7,7 +7,7 @@ import { test } from 'node:test';
 
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
-import { bandFloor, bandWindow, effectiveFloor, langBandWindow, langEveryMs, langPostsPerDay, langShare, langSplitOn, langTarget, laneTargets, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceFloor, sliceWindow, slowLaneDue, startFloors } from './feed-floor.ts';
+import { bandFloor, bandWindow, effectiveFloor, langBandWindow, langEveryMs, langPostsPerDay, langShare, langSplitOn, langTarget, laneTargets, lateBandCatchUpMin, lateBandEveryMs, lateBandFloor, lateBands, lateLangs, nextFloor, sentFloors, sliceCoveredByBands, sliceCoveredByLateBand, sliceFloor, sliceWindow, slowLaneDue, startFloors } from './feed-floor.ts';
 
 /* The lanes as they were before the fresh bands, so these tests keep pinning them whatever the live switch says.
    The late bands are pinned off too (also in FRESH, built from this); LATE below turns them on. */
@@ -211,6 +211,27 @@ test('★ a language window goes once it spans the spacing, and reaches back tha
   assert.equal(langBandWindow(6, now - 30 * MIN, now, 30 * MIN, SPLIT), null, '24 minutes of posting time: not yet');
   assert.deepEqual(langBandWindow(6, now - 40 * MIN, now, 30 * MIN, SPLIT), { since: now - 40 * MIN, until: now - 6 * MIN });
   assert.deepEqual(langBandWindow(6, now - 120 * MIN, now, 30 * MIN, SPLIT), { since: now - 51 * MIN, until: now - 6 * MIN }, 'after a gap, the spacing plus the cap and no more');
+});
+
+test('★ a held-back late ask reads back to where it stopped, up to its catch-up (policy.v321)', () => {
+  const now = 10 * 24 * 60 * MIN;
+  const ten = 10 * MIN;
+  /* 12 Dec: the eight-hour band asked at 15:25 (window to 07:25), then not until 16:09: 07:25-07:44 was skipped. */
+  assert.deepEqual(langBandWindow(480, now - 524 * MIN, now, ten, SPLIT), { since: now - 505 * MIN, until: now - 480 * MIN }, 'without a catch-up: the last 25 minutes, the hole behind it lost');
+  assert.deepEqual(langBandWindow(480, now - 524 * MIN, now, ten, SPLIT, 240), { since: now - 524 * MIN, until: now - 480 * MIN }, 'with one: from where the last ask ended');
+  assert.deepEqual(langBandWindow(480, now - 900 * MIN, now, ten, SPLIT, 240), { since: now - 720 * MIN, until: now - 480 * MIN }, 'never further back than the catch-up');
+  assert.deepEqual(langBandWindow(480, now - 495 * MIN, now, ten, SPLIT, 240), { since: now - 495 * MIN, until: now - 480 * MIN }, 'an ask on time is unchanged');
+  assert.equal(langBandWindow(480, now - 485 * MIN, now, ten, SPLIT, 240), null, 'still waits for its spacing');
+  assert.deepEqual(langBandWindow(480, null, now, ten, SPLIT, 240), langBandWindow(480, null, now, ten, SPLIT), 'a restart reaches back as before');
+  assert.deepEqual(langBandWindow(480, now - 524 * MIN, now, ten, SPLIT, Number.NaN), langBandWindow(480, now - 524 * MIN, now, ten, SPLIT), 'an unreadable catch-up is none');
+});
+
+test('the late catch-up is read only while the late bands are on, and 0 when unset', () => {
+  assert.equal(lateBandCatchUpMin(DEFAULT_POLICY), 240);
+  assert.equal(lateBandCatchUpMin(P), 0, 'late bands off');
+  const { catchUpMin: _dropped, ...late } = DEFAULT_POLICY.feed.fresh.late;
+  const unset = { ...DEFAULT_POLICY, feed: { ...DEFAULT_POLICY.feed, fresh: { ...DEFAULT_POLICY.feed.fresh, late } } };
+  assert.equal(lateBandCatchUpMin(unset), 0);
 });
 
 test('a language target is its posts a day over the posting minutes its asks covered, each band tiling the day once', () => {

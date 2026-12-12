@@ -104,6 +104,11 @@ export interface ReadConfig {
   /** The parsed-transactions endpoint for a wallet's buy history; null when no key is set. */
   readonly parseUrl: string | null;
   /**
+   * Our own search engine on Railway's private network (SEARCH_URL, SEARCH_KEY; instant-search.ts).
+   * Null when either is unset: instant search answers 503 and the website waits for the full search.
+   */
+  readonly searchEngine: { readonly url: string; readonly key: string } | null;
+  /**
    * fomoapi.io Bearer key (`FOMOAPI_KEY`). Set: theses are read for every token page from
    * fomoapi.io, filtered to holders above $250. Null: the theses section is simply absent.
    * Never logged, never returned in a reply.
@@ -244,6 +249,7 @@ export function loadReadConfig(env: Env): ReadConfig {
     olderCandlesFree: trimmed(env, 'MARKET_OLDER_CANDLES') === 'free',
     rpcUrl: heliusKey === null ? null : `https://mainnet.helius-rpc.com/?api-key=${heliusKey}`,
     parseUrl: heliusKey === null ? null : `https://api.helius.xyz/v0/transactions?api-key=${heliusKey}`,
+    searchEngine: ((url, key) => (url !== null && /^https?:\/\//.test(url) && key !== null ? { url, key } : null))(trimmed(env, 'SEARCH_URL'), trimmed(env, 'SEARCH_KEY')),
     fomoApiKey: trimmed(env, 'FOMOAPI_KEY'),
     auroraIntentsKey: trimmed(env, 'AURORA_INTENTS_KEY'),
     overnightKey,

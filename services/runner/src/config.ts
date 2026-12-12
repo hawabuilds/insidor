@@ -105,8 +105,10 @@ export type SupervisedStage = (typeof SUPERVISED_STAGES)[number];
    `keypeople`: the key people's posts every minute, judged, tied to a running coin and pushed
    (loops/key-people.ts), with its own cap; with HEARTBEAT=on, HEARTBEAT_SLUG_KEYPEOPLE. `judging`: each new post
    judged, named, embedded every minute (loops/judging.ts), out of the discover pass; with HEARTBEAT=on, HEARTBEAT_SLUG_JUDGING. `enrich`: the steps after the judge (names,
-   crypto attention, pictures, backfill), its own loop (loops/judging.ts); with HEARTBEAT=on, HEARTBEAT_SLUG_ENRICH. */
-export const SUPERVISED_TASKS = ['discover', 'universe', 'missed', 'refill', 'finders', 'middle', 'readings', 'early', 'narratives', 'coinmodel', 'namesearch', 'quotes', 'onecoin', 'accountwatch', 'postcheck', 'linkedreread', 'keypeople', 'judging', 'enrich'] as const;
+   crypto attention, pictures, backfill), its own loop (loops/judging.ts); with HEARTBEAT=on, HEARTBEAT_SLUG_ENRICH.
+   `linkfast`: a coin linking a post matched and its first pick judged within seconds (loops/link-fast.ts,
+   Policy.oneCoin.fastLink); with HEARTBEAT=on, HEARTBEAT_SLUG_LINKFAST. */
+export const SUPERVISED_TASKS = ['discover', 'universe', 'missed', 'refill', 'finders', 'middle', 'readings', 'early', 'narratives', 'coinmodel', 'namesearch', 'quotes', 'onecoin', 'accountwatch', 'postcheck', 'linkedreread', 'keypeople', 'judging', 'enrich', 'linkfast'] as const;
 
 export type SupervisedTask = (typeof SUPERVISED_TASKS)[number];
 
