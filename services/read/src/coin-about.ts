@@ -711,7 +711,7 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
     deps.db.query(NOTIFIED_SQL, [address]).catch(() => []),
     deps.db.query(LINKED_POST_SQL, [assetKey]).catch(() => []),
     deps.db.query(STORY_POST_SQL, [address]).catch(() => []),
-    subject === undefined ? Promise.resolve([]) : deps.db.query(SUBJECT_POSTS_SQL, [subject.authorKeys]).catch(() => []),
+    subject === undefined ? Promise.resolve([]) : deps.db.query(SUBJECT_POSTS_SQL, [subject.authorKeys, subject.quotesToo === true]).catch(() => []),
     readWithCopy(deps.db, ALERTS, [address, DEFAULT_POLICY.runnerLink.comeback.authorPostsMs]).catch(() => []),
   ]);
   const alerts = alertsOf(alertRows, address);

@@ -205,7 +205,7 @@ import { measureDiscovery } from './work/discovery-settings.ts';
 import { sourceHandles } from './work/handle-cache.ts';
 import { readOutages, SPEND_WINDOW_MS, workMissedPosts, type MissedResult } from './work/missed-posts.ts';
 import { embedCoinPictures, pictureCoinMatches } from './work/coin-match.ts';
-import { linkFastPass, newOneCoinState, oneCoinPass, type LinkFastResult, type OneCoinResult } from './work/one-coin.ts';
+import { existingFastPass, linkFastPass, newOneCoinState, oneCoinPass, type LinkFastResult, type OneCoinResult } from './work/one-coin.ts';
 import { coinPostCheckPass, type CoinPostCheckResult } from './work/coin-post-check.ts';
 import { keyPeoplePass, keyPeopleState, type KeyPeopleResult } from './work/key-people.ts';
 import { makerCoinPass, makerCoinState, type MakerCoinResult } from './work/maker-coin.ts';
@@ -2086,7 +2086,20 @@ export async function withRuntime<T>(
                   log: log.child({ step: 'one-coin' }),
                   now: () => Date.now() as Millis,
                 };
-            return { oneCoin: () => oneCoinPass(deps, state), linkFast: () => linkFastPass(deps, state) };
+            /* The link fast lane, then the older-coin fast lane (Policy.oneCoin.fastExisting), in one loop: both write first
+               picks only, one after the other, so neither reads the other's half-written pass. A failed older-coin pass is
+               logged and leaves its posts to the full pass; the link lane's counts still go out. */
+            const linkFast = async (): Promise<LinkFastResult> => {
+              const link = await linkFastPass(deps, state);
+              try {
+                const older = await existingFastPass(deps, state);
+                return { posts: link.posts + older.posts, candidates: link.candidates + older.candidates, judged: link.judged + older.judged, picked: link.picked + older.picked };
+              } catch (e) {
+                deps.log.error('one coin: older-coin fast lane failed; its posts wait for the full pass', { err: e instanceof Error ? e.message : String(e) });
+                return link;
+              }
+            };
+            return { oneCoin: () => oneCoinPass(deps, state), linkFast };
           })(),
           finders: {
             coinLinks: () =>

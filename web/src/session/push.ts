@@ -110,6 +110,18 @@ function report(step: PushStep, error: string): void {
   void call('notify', 'POST', '/push/report', { step, error, permission: permission(), standalone: standalone(), device: deviceLabel() }).catch(() => undefined)
 }
 
+/**
+ * A test push to the member's own devices (POST /push/test, the phone app's same button): every device
+ * of theirs gets "Test / Notifications are working." `why` is the service's reason when none was sent.
+ * Seeing it reach Google or Apple but not the screen means the computer itself hides it (its own
+ * notification settings for the browser, or Focus), which no step here can fix.
+ */
+export async function sendTestPush(): Promise<{ sent: number; devices: number; why: string | null }> {
+  const o = (await call('notify', 'POST', '/push/test')) as Record<string, unknown> | null
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  return { sent: n(o?.sent), devices: n(o?.devices), why: typeof o?.why === 'string' ? o.why : null }
+}
+
 /** `on` only when this browser holds a subscription AND the server holds a device for this member. */
 export async function currentPush(serverDevices: number | null): Promise<'on' | 'off' | 'denied'> {
   if (pushPlace() !== 'ready') return 'off'

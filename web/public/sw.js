@@ -84,6 +84,10 @@ self.addEventListener('push', (event) => {
       badge: '/icons/icon-192.png',
       data: { path },
       tag: typeof data.tag === 'string' && data.tag !== '' ? data.tag : path,
+    }).then(async () => {
+      /* Open tabs read their alert list now, so the bell is never behind this notification (session/alerts.ts). */
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const w of windows) w.postMessage({ type: 'insidor-alert' });
     }),
   );
 });

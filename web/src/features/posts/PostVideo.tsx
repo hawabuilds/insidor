@@ -26,17 +26,31 @@ import { Volume2, VolumeX } from 'lucide-react'
  * person has tapped. Tapping the speaker on any video turns sound on for that one and every one after
  * it in this visit; tapping again mutes them all. Only the video on screen plays, so only one is heard.
  * Kept for the visit only, never saved: a page that opens with sound on is one the browser blocks.
+ *
+ * ★ ON DESKTOP, SOUND IS ONE VIDEO'S, NOT THE FEED'S (the owner, 2026-12-13: "it starts to play every video on
+ * my screen… I just want it to play that video"). Desktop shows several columns, so several videos play at once
+ * and a feed-wide switch made them all loud. There the speaker gives sound to the video tapped and takes it from
+ * whichever had it; the phone (one video on screen) keeps the feed-wide choice above, unchanged.
  */
 let soundOn = false
+/** Desktop: the one video with sound, by its own token; null is all muted. */
+let loud: symbol | null = null
 const soundListeners = new Set<() => void>()
-const setSound = (on: boolean) => {
-  soundOn = on
+const tell = () => {
   for (const l of soundListeners) l()
 }
-const useSound = () =>
+const DESKTOP = '(min-width: 1024px)'
+const onDesktop = () => typeof window !== 'undefined' && window.matchMedia(DESKTOP).matches
+/** Turn sound on or off for this video: on desktop for it alone, on the phone for the whole feed. */
+const setSound = (on: boolean, me: symbol) => {
+  if (onDesktop()) loud = on ? me : loud === me ? null : loud
+  else soundOn = on
+  tell()
+}
+const useSound = (me: symbol) =>
   useSyncExternalStore(
     (l) => (soundListeners.add(l), () => void soundListeners.delete(l)),
-    () => soundOn,
+    () => (onDesktop() ? loud === me : soundOn),
   )
 
 /** How much of the video must be on screen before it plays. A caller whose video is small and low on its page
@@ -56,7 +70,8 @@ export function PostVideo({ src, controls, onShowing, seenAt = SEEN }: { src: st
   const [broken, setBroken] = useState(false)
   const told = useRef(onShowing)
   told.current = onShowing
-  const sound = useSound()
+  const me = useRef(Symbol('video')).current
+  const sound = useSound(me)
 
   useEffect(() => told.current(showing && !broken), [showing, broken])
 
@@ -85,7 +100,7 @@ export function PostVideo({ src, controls, onShowing, seenAt = SEEN }: { src: st
     const el = ref.current
     if (!el || !near || broken) return
     if (seen) {
-      el.muted = !soundOn
+      el.muted = !(onDesktop() ? loud === me : soundOn)
       /* Refused (a browser that blocks even muted autoplay, e.g. Low Power Mode): the picture stays. */
       void el.play().catch(() => {})
     } else {
@@ -93,14 +108,24 @@ export function PostVideo({ src, controls, onShowing, seenAt = SEEN }: { src: st
     }
   }, [seen, near, broken])
 
-  useEffect(() => () => ref.current?.pause(), [])
+  useEffect(
+    () => () => {
+      ref.current?.pause()
+      /* A loud video leaving the page gives its sound back: the next one starts muted. */
+      if (loud === me) {
+        loud = null
+        tell()
+      }
+    },
+    [me],
+  )
 
   /* The feed's sound choice reaches this video at once; a browser that refuses sound keeps it muted. */
   useEffect(() => {
     const el = ref.current
     if (!el) return
     el.muted = !sound
-    if (sound && seen && el.paused) void el.play().catch(() => setSound(false))
+    if (sound && seen && el.paused) void el.play().catch(() => setSound(false, me))
   }, [sound, seen])
 
   if (broken) return null
@@ -129,7 +154,7 @@ export function PostVideo({ src, controls, onShowing, seenAt = SEEN }: { src: st
           /* The card opens the post on a tap; the speaker is its own tap. */
           e.preventDefault()
           e.stopPropagation()
-          setSound(!sound)
+          setSound(!sound, me)
         }}
         className="absolute right-1 bottom-1 z-10 inline-flex size-8 items-center justify-center rounded-full transition-transform active:scale-[0.92]"
       >

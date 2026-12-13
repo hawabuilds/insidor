@@ -810,8 +810,9 @@ export async function checkLaunches(db: Db, ports: LaunchPorts): Promise<number>
       /* Strongest first: one statement per coin, so queue order is cap order. */
       const rows = await db.query<{ n: number }>(
         `with q as (insert into people.alert_queue (user_id, kind, subject, rung, facts, href) select user_id, 'coin_launched', $1, 0, $2, $3 from people.profile returning 1) select count(*)::int as n from q`,
-        /* A PvP push opens the post, where both coins are, never one coin's page. */
-        [d.runner === true ? runnerSubject(d.itemId, d.address) : d.address, JSON.stringify(f), pvp !== undefined ? `/#/post/${encodeURIComponent(d.itemId)}` : launchHref(d)],
+        /* ★ Every coin push opens the coin it names, a PvP one too (the owner, 2026-12-13: a $Punch PvP tap opened the
+           post, whose coin was the other $Punch, never the $765K one the push was about). The rival is on that page. */
+        [d.runner === true ? runnerSubject(d.itemId, d.address) : d.address, JSON.stringify(f), launchHref(d)],
       );
       queued += rows[0]?.n ?? 0;
       /* ★ The story remembers the coin it pushed (story-root.ts), this pass's later pushes included. */
@@ -1010,7 +1011,8 @@ async function queuePvpSwitches(db: Db, ports: LaunchPorts, switches: readonly P
          select distinct user_id, 'coin_launched', $1, 0, $2::jsonb, $3 from people.alert
           where kind = 'coin_launched' and delivery = 'push' and facts ->> 'item' = $4 and facts ->> 'address' = $5
          returning 1) select count(*)::int as n from q`,
-      [pvpSwitchSubject(now.itemId), JSON.stringify(facts), postHref(now.itemId), now.itemId, first.address],
+      /* Opens the coin that passed, as every coin push does (the owner, 2026-12-13). */
+      [pvpSwitchSubject(now.itemId), JSON.stringify(facts), tokenHref(now.address), now.itemId, first.address],
     );
     queued += rows[0]?.n ?? 0;
     spend.push(pvpSwitchKey(p.itemId));

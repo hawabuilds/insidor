@@ -5,6 +5,9 @@ import type { Account, Narrative, Post, Token } from '@/types/domain'
 export type SearchScope = 'all' | 'coins' | 'posts' | 'narratives' | 'people'
 export type SearchResults = { coins: Token[]; posts: Post[]; narratives: Narrative[]; people: Account[]; exactCa: boolean }
 
+/** The search box lists no coin worth less than this now (the owner, 2026-12-13). */
+const SEARCH_BOX_MIN_CAP = 10_000
+
 const EMPTY_RESULTS: SearchResults = { coins: [], posts: [], narratives: [], people: [], exactCa: false }
 
 export const RECENT_SEARCHES: string[] = []
@@ -99,13 +102,14 @@ export const searchService = {
    */
   answer(raw: string, scope: SearchScope = 'all'): SearchResults | null {
     if (!raw.trim()) return this.browse(raw, scope)
-    const r = this.search(raw, scope)
+    const r = this.search(raw, scope, true)
     const term = raw.trim().replace(/^[$@]/, '')
     if (r.exactCa || term.length < 2) return r
     return getFound(term) === undefined ? null : r
   },
 
-  search(raw: string, scope: SearchScope = 'all'): SearchResults {
+  /** `box`: the search box's own rules (coins under SEARCH_BOX_MIN_CAP left out, three in All); other callers get every match. */
+  search(raw: string, scope: SearchScope = 'all', box = false): SearchResults {
     const q = raw.trim().replace(/^[$@]/, '').toLowerCase()
     if (!q) return EMPTY_RESULTS
 
@@ -133,13 +137,18 @@ export const searchService = {
      * our own rows; a copy that is only loaded here because a feed post named it goes after it, never before.
      */
     const served = (more?.coins ?? []).map((id) => tokenById.get(id)).filter((t): t is Token => Boolean(t))
-    const allCoins = more === undefined ? coins : join(served, coins.map((t) => t.id), tokenById)
+    const joined = more === undefined ? coins : join(served, coins.map((t) => t.id), tokenById)
+    /* ★ NO DUST IN THE SEARCH BOX (the owner, 2026-12-13, "why the fuck am I seeing coins below 10k"): "punch" listed
+       nine same-name copies at $4K–$11K around the real $3M coin. A coin whose cap now is under the floor, or unread,
+       is left out of the box; a pasted address still finds any coin (exactCa above). */
+    const allCoins = box ? joined.filter((t) => (t.mcap ?? 0) >= SEARCH_BOX_MIN_CAP) : joined
     const allPosts = join(posts, more?.posts, postById)
     const allNarratives = join(narratives, more?.narratives, narrativeById)
 
     const limit = (n: number) => (scope === 'all' ? n : 20)
     return {
-      coins: scope === 'all' || scope === 'coins' ? allCoins.slice(0, limit(5)) : [],
+      /* Three coins in All, as she asked: the biggest that answer the name, then posts. Coins shows the rest. */
+      coins: scope === 'all' || scope === 'coins' ? allCoins.slice(0, limit(box ? 3 : 5)) : [],
       posts: scope === 'all' || scope === 'posts' ? allPosts.slice(0, limit(4)) : [],
       narratives: scope === 'all' || scope === 'narratives' ? allNarratives.slice(0, limit(3)) : [],
       /* Members only, as above; the X accounts matched still find their posts. */

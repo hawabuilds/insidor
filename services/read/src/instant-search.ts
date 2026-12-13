@@ -581,7 +581,10 @@ export function createInstantSearch(deps: InstantDeps) {
     const fromMarket = market.rows.flatMap((r, i) => {
       const a = str(r['address']);
       if (a === null || scam.has(a)) return [];
-      const cap = num(r['marketCapUsd']);
+      /* The market's rows carry their cap as the screen reads it, { v }. Read as a bare number it was always
+         null, so the real $Punch ($3.27M) sank below nine $5K copies whose cap our engine knew (2026-12-13). */
+      const said = r['marketCapUsd'];
+      const cap = num(said) ?? (said !== null && typeof said === 'object' ? num((said as Row)['v']) : null);
       const exact = (str(r['ticker']) ?? '').trim().toLowerCase() === lower || (str(r['name']) ?? '').trim().toLowerCase() === lower;
       return [{ rank: i, exact, cap, item: r as Record<string, unknown> }];
     });

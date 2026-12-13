@@ -72,6 +72,15 @@ function SolMark({ size }: { size: number }) {
 }
 
 const paidSuffix = (cost: number | null) => (cost === null ? '' : ` · ${sol(cost, 2)} in`)
+/*
+ * ★ A HOLDING WITH NO PRICE IS A DASH WITH ITS REASON, NEVER 0 SOL (the owner, 2026-12-13: "you're telling
+ * me my xQc bag is worth zero dollars, zero sol"). Its value is null (tradingService), so it has no gain,
+ * and the totals it would be part of are dashed too rather than added up without it.
+ */
+const UNPRICED = 'Price not read yet'
+const solText = (v: number | null) => (v === null ? '—' : `${sol(v, 2)} SOL`)
+/** Largest first; an unpriced holding last. */
+const byValue = (a: number | null, b: number | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : b - a)
 const noGainToShare = () => toast.info('No gain to share', { id: 'flex', description: "This coin wasn't bought in Insidor, so its cost isn't known.", duration: 2800 })
 
 export function WalletView() {
@@ -131,14 +140,14 @@ export function WalletView() {
         const t = coinService.getById(p.tokenId)!
         const v = tradingService.getPositionValueSol(p, t, tick)
         const paid = p.costSol !== null && p.costSol > 0 ? p.costSol : null
-        const pnl = paid !== null ? v - paid : null
-        const pnlPct = paid !== null ? ((v - paid) / paid) * 100 : null
-        const gainMultiple = paid !== null ? v / paid : null
+        const pnl = paid !== null && v !== null ? v - paid : null
+        const pnlPct = paid !== null && v !== null ? ((v - paid) / paid) * 100 : null
+        const gainMultiple = paid !== null && v !== null ? v / paid : null
         /* The gain in dollars as the read service worked it out (today's SOL price); null when it gave none. */
         const gainUsd = live.walletRead?.positions.find((x) => x.tokenId === p.tokenId)?.gainUsd ?? null
         return { p, t, v, pnl, pnlPct, gainMultiple, gainUsd }
       })
-      .sort((a, b) => (holdingSort === 'value' ? b.v - a.v : (b.pnl ?? Number.NEGATIVE_INFINITY) - (a.pnl ?? Number.NEGATIVE_INFINITY)))
+      .sort((a, b) => (holdingSort === 'value' ? byValue(a.v, b.v) : (b.pnl ?? Number.NEGATIVE_INFINITY) - (a.pnl ?? Number.NEGATIVE_INFINITY)))
   }, [positions, tick, holdingSort])
 
 
@@ -175,12 +184,15 @@ export function WalletView() {
     )
   }
 
-  const holdings = rows.reduce((s, r) => s + r.v, 0)
-  /* Cost and gain cover only the coins bought here; a wallet with none has no gain to state. */
+  /* Null while any holding is unpriced: a total without it would read as money gone. */
+  const holdings = rows.some((r) => r.v === null) ? null : rows.reduce((s, r) => s + (r.v ?? 0), 0)
+  /* Cost and gain cover only the coins bought here; a wallet with none has no gain to state. A coin
+     bought here whose price is unread leaves the total gain unknown, not smaller. */
+  const boughtHere = rows.filter((r) => r.p.costSol !== null && r.p.costSol > 0)
   const bought = rows.filter((r) => r.pnl !== null)
   const cost = bought.length ? bought.reduce((s, r) => s + (r.p.costSol ?? 0), 0) : null
-  const totalSol = balanceRead ? balance + holdings : null
-  const totalPnl = cost !== null ? bought.reduce((s, r) => s + r.v, 0) - cost : null
+  const totalSol = balanceRead && holdings !== null ? balance + holdings : null
+  const totalPnl = cost !== null && bought.length === boughtHere.length ? bought.reduce((s, r) => s + (r.v ?? 0), 0) - cost : null
   const totalPnlPct = cost !== null && cost > 0 && totalPnl !== null ? (totalPnl / cost) * 100 : null
   /* A count only when the service's own list was read; otherwise the tab carries none. */
   const autoBuyCount = autoBuy.access === 'allowed' && autoBuy.on !== null ? autoBuy.on.length : undefined
@@ -233,7 +245,7 @@ export function WalletView() {
       entryLabel: 'Cost basis',
       entryValue: `${sol(cost, 2)} SOL`,
       currentLabel: 'Live value',
-      currentValue: `${sol(holdings, 2)} SOL`,
+      currentValue: solText(holdings),
       badge: 'Live Portfolio',
     })
   }
@@ -371,7 +383,8 @@ export function WalletView() {
                             </div>
 
                             <div className="shrink-0 text-right whitespace-nowrap">
-                              <div className="ios-callout font-normal text-fg">{sol(v, 2)} SOL</div>
+                              <div className="ios-callout font-normal text-fg">{solText(v)}</div>
+                              {v === null && <div className="ios-footnote mt-0.5 text-fg-3">{UNPRICED}</div>}
                               {gainWords(pnl, pnlPct) !== null && <div className={`ios-footnote mt-0.5 ${gainTone(pnl)}`}>{gainWords(pnl, pnlPct)}</div>}
                             </div>
                           </button>
@@ -428,7 +441,8 @@ export function WalletView() {
               <Squircle cornerRadius={24} cornerSmoothing={0.6} className="flex items-baseline justify-between bg-raised px-5 py-4">
                 <div>
                   <div className="ios-caption-1 text-fg-3">Position value</div>
-                  <div className="ios-title-2 mt-1 font-normal text-fg">{sol(activeHolding.v, 2)} SOL</div>
+                  <div className="ios-title-2 mt-1 font-normal text-fg">{solText(activeHolding.v)}</div>
+                  {activeHolding.v === null && <div className="ios-footnote mt-0.5 text-fg-3">{UNPRICED}</div>}
                 </div>
                 {gainWords(activeHolding.pnl, activeHolding.pnlPct) !== null && (
                   <div className="text-right">
@@ -490,7 +504,7 @@ export function WalletView() {
                   onClick={() => {
                     const { p, t, v, pnl, pnlPct } = activeHolding
                     setActiveHoldingId(null)
-                    if (pnl === null || pnlPct === null) return noGainToShare()
+                    if (pnl === null || pnlPct === null || v === null) return noGainToShare()
                     shareCoin(t.ca, p.costSol ?? 0, v, coinService.getLiveMcap(t, tick), () =>
                       setFlexData({
                       title: `$${t.ticker}`,
@@ -500,7 +514,7 @@ export function WalletView() {
                       entryLabel: 'Cost basis',
                       entryValue: `${sol(p.costSol, 2)} SOL`,
                       currentLabel: 'Value',
-                      currentValue: `${sol(v, 2)} SOL`,
+                      currentValue: solText(v),
                       badge: 'Live Position',
                     }),
                     )
@@ -630,9 +644,9 @@ export function WalletView() {
             </div>
 
             <div className="min-w-0 px-6">
-              <div className="text-20 leading-none font-medium whitespace-nowrap text-fg">{sol(holdings, 2)} SOL</div>
+              <div className="text-20 leading-none font-medium whitespace-nowrap text-fg">{solText(holdings)}</div>
               <div className="mt-2 truncate text-12 leading-4 text-fg-3">
-                In positions · {rows.length} {rows.length === 1 ? 'bag' : 'bags'}
+                {holdings === null ? `In positions · ${UNPRICED}` : `In positions · ${rows.length} ${rows.length === 1 ? 'bag' : 'bags'}`}
               </div>
             </div>
 
@@ -712,7 +726,7 @@ export function WalletView() {
                   const liveMcap = coinService.getLiveMcap(t, tick)
                   const isQuickSelling = quickSellId === t.id
                   const openShare = () =>
-                    pnl === null || pnlPct === null ? noGainToShare() : shareCoin(t.ca, p.costSol ?? 0, v, liveMcap, () => setFlexData({
+                    pnl === null || pnlPct === null || v === null ? noGainToShare() : shareCoin(t.ca, p.costSol ?? 0, v, liveMcap, () => setFlexData({
                       title: `$${t.ticker}`,
                       subtitle: t.name,
                       pnlSol: pnl,
@@ -720,7 +734,7 @@ export function WalletView() {
                       entryLabel: 'Cost basis',
                       entryValue: `${sol(p.costSol, 2)} SOL`,
                       currentLabel: 'Value',
-                      currentValue: `${sol(v, 2)} SOL`,
+                      currentValue: solText(v),
                       badge: 'Live Position',
                     }))
                   return (
@@ -744,9 +758,9 @@ export function WalletView() {
                         </div>
 
                         <div className="text-right whitespace-nowrap">
-                          <div className="text-14 font-medium leading-4 text-fg">{sol(v, 2)} SOL</div>
+                          <div className="text-14 font-medium leading-4 text-fg">{solText(v)}</div>
                           <div className="mt-1.5 text-12 leading-4 text-fg-4">
-                            <LiveNum align="right">{`≈ ${usd(inUsd(v), 0)}`}</LiveNum>{paidSuffix(p.costSol)}
+                            {v === null ? `${UNPRICED}${paidSuffix(p.costSol)}` : <><LiveNum align="right">{`≈ ${usd(inUsd(v), 0)}`}</LiveNum>{paidSuffix(p.costSol)}</>}
                           </div>
                         </div>
 

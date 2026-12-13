@@ -6,7 +6,7 @@
  * field so a changed reply shows as a missing value, never as a crash.
  *
  *   GET  /alerts?list=notifications[&cursor]   one page, newest first, with `bell` (every unread)
- *   GET  /alerts/unread                        { unread }: the bell's count, cheap, asked each minute
+ *   GET  /alerts/unread                        { unread }: the bell's count, cheap, asked every 10 s
  *   POST /alerts/seen                          everything up to now is read
  *   GET  /prefs      PUT /prefs { prefs }      the alert settings, saved as the service normalises them
  *
@@ -20,9 +20,14 @@
  * So there is "mark all read" and no per-row read/unread, and no undo: a row cannot be made
  * unread again, and a control that pretended to would be decoration.
  *
- * ★ THE LIST IS THE HEAVY READ, THE COUNT THE LIGHT ONE. Each minute, while the tab is visible,
- * only the count is asked; the list is read again when the count moved or a screen asks. Polling
- * the list itself each minute would put a page of joins on the database per open tab.
+ * ★ THE LIST IS THE HEAVY READ, THE COUNT THE LIGHT ONE. Every `ASK_AGAIN_MS`, while the tab is
+ * visible, only the count is asked; the list is read again when the count moved or a screen asks.
+ * Polling the list itself would put a page of joins on the database per open tab.
+ *
+ * ★ NEVER BEHIND THE PHONE (the owner, 2026-12-13: $MISO's push reached her phone before the bell
+ * on her desktop). The count was asked once a minute, so the bell could trail the phone by up to
+ * 60 s. It is asked every 10 s now, and a push this browser receives itself (public/sw.js posts
+ * `insidor-alert` to open tabs) reads the list at once.
  *
  * ★ SETTINGS ARE SENT BACK WHOLE. The service stores the object it is given, normalised. What
  * this app does not show (quiet hours, the hourly limit, the multiples) is kept exactly as read
@@ -36,6 +41,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { keepValue, keptValue } from '@/data/live/kept'
 import { session } from './session'
 import { COULD_NOT_ASK, SocialError, call } from './social'
+import { CUES, type Cue } from './alertCues'
 
 const obj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {})
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
@@ -70,6 +76,8 @@ export type Alert = {
   /** The coin the row is about, by address. */
   coin: string | null
   target: AlertTarget
+  /** The owner's laptop sound for it (services/notify sound-cue.ts, session/alertSounds.ts); null is silence. */
+  cue: Cue | null
 }
 
 const part = (s: string | undefined): string | null => {
@@ -113,10 +121,11 @@ function alertOf(v: unknown): Alert | null {
     pictureFile: file !== null && /^[0-9a-f]{32}$/.test(file) ? file : null,
     coin,
     target: targetOf(typeof o.href === 'string' ? o.href : '', coin),
+    cue: typeof o.cue === 'string' && (CUES as readonly string[]).includes(o.cue) ? (o.cue as Cue) : null,
   }
 }
 
-type Page = { alerts: Alert[]; unread: number | null; cursor: string | null }
+type Page = { alerts: Alert[]; unread: number | null; cursor: string | null; sounds: boolean }
 
 async function fetchPage(cursor: string | null): Promise<Page> {
   const q = new URLSearchParams({ list: 'notifications' })
@@ -128,6 +137,7 @@ async function fetchPage(cursor: string | null): Promise<Page> {
     /* `bell` is every unread notification; a service from before paging sends only this page's. */
     unread: count(o.bell) ?? count(o.unread),
     cursor: str(o.cursor),
+    sounds: o.sounds === true,
   }
 }
 
@@ -139,14 +149,17 @@ export type Inbox = {
   alerts: Alert[]
   /** Every unread notification; null until the service has said a number. */
   unread: number | null
+  /** The service plays alert sounds for this account (the owner's alone, services/notify sound-cue.ts). */
+  sounds: boolean
   /** The list on screen is from an earlier read; the latest one did not answer. */
   refreshFailed: boolean
   /** Whether there are older rows to ask for, and how the last ask for them went. */
   more: 'none' | 'idle' | 'loading' | 'failed'
 }
 
-const OFF: Inbox = { state: 'off', alerts: [], unread: null, refreshFailed: false, more: 'none' }
-const ASK_AGAIN_MS = 60_000
+const OFF: Inbox = { state: 'off', alerts: [], unread: null, sounds: false, refreshFailed: false, more: 'none' }
+/** How often the bell's count is asked while the tab is visible: the most the bell may trail a phone push. */
+const ASK_AGAIN_MS = 10_000
 
 let inbox: Inbox = OFF
 let cursor: string | null = null
@@ -154,6 +167,8 @@ let cursor: string | null = null
 let account: string | null = null
 let run = 0
 let lastAsked = 0
+/** Keep checking while the tab is hidden: the owner's alert sounds need it (session/alertSounds.ts). */
+let background = false
 const listeners = new Set<() => void>()
 
 function set(next: Partial<Inbox>) {
@@ -169,7 +184,7 @@ async function load() {
     const page = await fetchPage(null)
     if (mine !== run) return
     cursor = page.cursor
-    set({ state: 'ready', alerts: page.alerts, unread: page.unread ?? inbox.unread, refreshFailed: false, more: page.cursor === null ? 'none' : 'idle' })
+    set({ state: 'ready', alerts: page.alerts, unread: page.unread ?? inbox.unread, sounds: page.sounds, refreshFailed: false, more: page.cursor === null ? 'none' : 'idle' })
     if (account !== null) keepValue(`inbox:${account}`, { alerts: page.alerts, unread: inbox.unread, cursor })
   } catch {
     if (mine !== run) return
@@ -177,9 +192,9 @@ async function load() {
   }
 }
 
-/** The minute's check: the count alone, and the list only when the count moved or was never read. */
+/** The regular check: the count alone, and the list only when the count moved or was never read. */
 async function check() {
-  if (account === null || inbox.state === 'loading' || document.visibilityState !== 'visible') return
+  if (account === null || inbox.state === 'loading' || (document.visibilityState !== 'visible' && !background)) return
   if (inbox.state !== 'ready' || inbox.refreshFailed) return load()
   const mine = run
   lastAsked = Date.now()
@@ -188,7 +203,7 @@ async function check() {
     if (mine !== run || n === null) return
     if (n !== inbox.unread) await load()
   } catch {
-    /* The count stays as last read; the next minute asks again. */
+    /* The count stays as last read; the next check asks again. */
   }
 }
 
@@ -203,7 +218,7 @@ function keptInbox(who: string): Inbox | null {
   const o = obj(keptValue(`inbox:${who}`)?.body)
   if (!Array.isArray(o.alerts)) return null
   cursor = str(o.cursor)
-  return { state: 'ready', alerts: o.alerts.flatMap((a) => (alertOf(a) === null ? [] : [a as Alert])), unread: count(o.unread), refreshFailed: false, more: cursor === null ? 'none' : 'idle' }
+  return { state: 'ready', alerts: o.alerts.flatMap((a) => (alertOf(a) === null ? [] : [a as Alert])), unread: count(o.unread), sounds: false, refreshFailed: false, more: cursor === null ? 'none' : 'idle' }
 }
 
 function onSession() {
@@ -232,10 +247,21 @@ if (typeof window !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Date.now() - lastAsked >= ASK_AGAIN_MS) void check()
   })
+  /* A push this browser received (public/sw.js): the alert is already written, so read the list now. */
+  navigator.serviceWorker?.addEventListener('message', (e: MessageEvent) => {
+    if ((e.data as { type?: unknown } | null)?.type !== 'insidor-alert' || account === null || inbox.state === 'loading') return
+    void load()
+  })
 }
 
 export const alerts = {
   get: () => inbox,
+  /** The account the inbox is read for, null when signed out. */
+  account: () => account,
+  /** Whether the count is asked while the tab is hidden (Chrome slows a hidden tab's timer to about once a minute; a push to this browser still reads at once). */
+  listenInBackground(on: boolean) {
+    background = on
+  },
   subscribe(l: () => void) {
     listeners.add(l)
     return () => void listeners.delete(l)

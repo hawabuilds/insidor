@@ -35,6 +35,7 @@ export {
   refresh,
   tokenById,
   wantCaps,
+  wantCapsNow,
   wantDesktopColumns,
   watchWallet,
   type CoinDetail,

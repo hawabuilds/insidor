@@ -57,3 +57,19 @@ test('no pairs, or a reply that is not a list: no pool, never a guessed one', as
   assert.deepEqual(poolsFromPairs('nonsense'), []);
   assert.deepEqual(poolsFromPairs([{ dexId: 'pumpswap' }]), [], 'a pair with no address is left out');
 });
+
+test('★ $xQc: a pool of the coin the pair source cannot price (against ANT) sends the question to the market source', async () => {
+  const ANT = 'AntTokenMint11111111111111111111111111111111';
+  const pairs = [
+    { ...pair('meteora', '94S76WHYkwMTNbJ7khCTWKm9zZ1ei32rkH7cf3ZMKTTw', 504.45, SOL, ['DLMM Pro'], 10868) },
+    { ...pair('pumpswap', '4HvgxTMc8JxQcAntPool', null, ANT) },
+  ];
+  assert.equal(await dexPool(async () => pairs)(COIN), null, 'not the $504 side pool');
+});
+
+test('other coins\' curves quoted in this coin are not its unpriced pools: the rule still answers', async () => {
+  const OTHER = 'OtherCoinMint1111111111111111111111111111pump';
+  const otherCurve = { ...pair('pumpfun', 'OtherCurve', null, COIN), baseToken: { address: OTHER, name: 'Other', symbol: 'O' } };
+  const pool = await dexPool(async () => [...PAIRS_364, otherCurve])(COIN);
+  assert.equal(pool?.address, '7a5itSdNU31mZzvvDj8p67MiGJiy5t56nfYnVEqqmfMH');
+});

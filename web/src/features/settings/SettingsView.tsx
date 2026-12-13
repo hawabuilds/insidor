@@ -30,7 +30,7 @@
  * What breaks if changed carelessly: a row writes ALL of its switches together (the phone's
  * grouping); splitting a group here would leave the phone's row half on.
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   ArrowLeft,
   Bell,
@@ -57,8 +57,11 @@ import { Squircle } from '@/components/ui/Squircle'
 import { usePushTransition } from '@/hooks/useEdgeSwipeBack'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { DASH, shortAddress, sol, usd } from '@/lib/format'
-import { useAlertSettings, type AlertSettings, type AlertSettingsLoad } from '@/session/alerts'
+import { alerts, useAlertSettings, type AlertSettings, type AlertSettingsLoad } from '@/session/alerts'
 import { COULD_NOT_ASK } from '@/session/social'
+import { sendTestPush } from '@/session/push'
+import { playCue, setSoundsOn, soundsOn } from '@/session/alertSounds'
+import type { Cue } from '@/session/alertCues'
 import type { SourceFilter } from '@/types/domain'
 import { AUTO_BUY_OPEN } from '@/lib/features'
 import { AdminPage } from '@/features/owner/AdminPage'
@@ -314,6 +317,8 @@ export function SettingsView() {
   const [mobilePage, setMobilePage] = useState<MobileSubPage>(null)
   /* Admin (features/owner/AdminPage.tsx) is listed only once the member service said this sign-in is the owner. */
   const owner = useIsOwner()
+  /* The owner's alert sounds: shown when the alert service plays them for this account (session/alertSounds.ts). */
+  const soundsHere = useSyncExternalStore(alerts.subscribe, () => alerts.get().sounds, () => false)
   const [feedSheetOpen, setFeedSheetOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   /* Asked only once the sign-in is truly back (the address is known): before that there is no token to send. */
@@ -801,11 +806,14 @@ export function SettingsView() {
                         <SettingRow label="Push notifications" hint="Your alerts as pushes in this browser" onClick={pushSwitch.toggle}>
                           <Checkbox label="Push notifications" checked={pushSwitch.on} onChange={pushSwitch.toggle} />
                         </SettingRow>
+                        {pushSwitch.on && <PushTestRow />}
                       </Squircle>
                     )}
                     <p className="text-12 leading-4 text-fg-4">{pushSwitch.line}</p>
                   </div>
                 )}
+
+                {soundsHere && <AlertSoundsGroup />}
 
                 <AlertSettingsBody
                   load={alertsLoad}
@@ -960,6 +968,83 @@ export function SettingsView() {
         </div>
       </div>
     </SettingsFrame>
+  )
+}
+
+/*
+ * "Send a test" (the owner, 2026-12-13: pushes reached her Mac's browser but never showed). Desktop only, as
+ * the rest of this layout. It says what the service did, so "sent but not on screen" points at the computer.
+ */
+/*
+ * The owner's alert sounds (session/alertSounds.ts): on/off and a play button per clip. Owner only, desktop only;
+ * a play button also gives the browser the click it wants before it lets this page make sound.
+ */
+const SOUND_ROWS: readonly { cue: Cue; label: string; line: string }[] = [
+  { cue: 'new', label: 'New coin', line: '“There he is”' },
+  { cue: 'headsup', label: 'PvP heads-up', line: '“It’s getting closer”' },
+  { cue: 'switch', label: 'PvP switch', line: '“There’s a new king”' },
+  { cue: 'comeback', label: 'Comeback', line: '“Guess who’s back”' },
+  { cue: 'elon', label: 'Elon posted', line: '“This is Elon Musk”' },
+  { cue: 'trump', label: 'Trump posted', line: '“Get down, Mr President”' },
+  { cue: 'maker', label: 'Maker coin', line: '“Mine!”' },
+]
+
+function AlertSoundsGroup() {
+  const [on, setOn] = useState(soundsOn)
+  const flip = () => {
+    setSoundsOn(!on)
+    setOn(!on)
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-12 leading-4 text-fg-3">Alert sounds</h3>
+      <Squircle cornerRadius={16} cornerSmoothing={0.6} stroke="var(--color-line)" strokeWidth={1} strokePosition="inside" className="overflow-hidden bg-canvas">
+        <SettingRow label="Play a sound for coin alerts" hint="While an insidor.app tab is open on this computer" onClick={flip}>
+          <Checkbox label="Play a sound for coin alerts" checked={on} onChange={flip} />
+        </SettingRow>
+        {SOUND_ROWS.map((r) => (
+          <div key={r.cue} className="border-t border-line">
+            <SettingRow label={r.label} hint={r.line}>
+              <Button variant="secondary" size="sm" onClick={() => void playCue(r.cue)}>
+                Play
+              </Button>
+            </SettingRow>
+          </div>
+        ))}
+      </Squircle>
+      <p className="text-12 leading-4 text-fg-4">Only you hear these. Every other key account and rising posts stay silent.</p>
+    </div>
+  )
+}
+
+function PushTestRow() {
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<string | null>(null)
+  const run = async () => {
+    if (busy) return
+    setBusy(true)
+    setSaid(null)
+    try {
+      const r = await sendTestPush()
+      setSaid(
+        r.sent > 0
+          ? `Sent to ${r.sent === 1 ? '1 device' : `${r.sent} devices`}. Nothing on this screen? Turn on notifications for your browser in your computer's settings, and check Focus or Do Not Disturb.`
+          : (r.why ?? 'Nothing was sent.'),
+      )
+    } catch {
+      setSaid(COULD_NOT_ASK)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="border-t border-line">
+      <SettingRow label="Send a test" hint={said ?? 'A test push to every device of yours'}>
+        <Button variant="secondary" size="sm" onClick={() => void run()} disabled={busy}>
+          {busy ? 'Sending' : 'Send'}
+        </Button>
+      </SettingRow>
+    </div>
   )
 }
 

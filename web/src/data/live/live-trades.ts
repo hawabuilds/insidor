@@ -56,6 +56,11 @@ const CONFIRM_MS = 5_000
 const far = (a: number, b: number, share: number) => Math.abs(a - b) > share * b
 
 const followers = new Map<string, number>()
+/* SOL's dollar price as chainwatch sends it with each batch of trades (read live-coins.ts `solUsd`): read
+   from the chain, not from the rate-limited market source, so store.ts falls back to it (`liveSolUsd`). */
+let solPrice: number | null = null
+/** SOL's last dollar price from the live line; null before the line has sent one. */
+export const liveSolUsd = (): number | null => solPrice
 const kept = new Map<string, LiveTick[]>()
 const guard = new Map<string, { last: number | null; held: { tick: LiveTick; at: number } | null }>()
 const listeners = new Set<(ticks: readonly LiveTick[]) => void>()
@@ -107,12 +112,13 @@ function reopen() {
   if (coins.length === 0 || typeof EventSource === 'undefined') return
   const es = new EventSource(`${LIVE_BASE}/live/coins?c=${coins.map(encodeURIComponent).join(',')}`)
   es.onmessage = (e) => {
-    let msg: { ticks?: LiveTick[] }
+    let msg: { ticks?: LiveTick[]; solUsd?: unknown }
     try {
       msg = JSON.parse(String(e.data))
     } catch {
       return
     }
+    if (typeof msg.solUsd === 'number' && Number.isFinite(msg.solUsd) && msg.solUsd > 0) solPrice = msg.solUsd
     const shown = pass(Array.isArray(msg.ticks) ? msg.ticks : [], Date.now())
     if (shown.length === 0) return
     for (const t of shown) {

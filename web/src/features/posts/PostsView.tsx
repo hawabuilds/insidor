@@ -14,7 +14,7 @@ import type { SourceFilter, StreamKind } from '@/types/domain'
 import { PostCard, PostSkeleton } from './PostCard'
 import { useIsOwner, useOwnerState, useSavedCalls, withoutHidden } from '@/features/owner/ownerStore'
 
-function StreamList({
+export function StreamList({
   stream,
   source,
   scrollRef,

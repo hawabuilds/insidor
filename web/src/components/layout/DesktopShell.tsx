@@ -26,6 +26,7 @@ import { HideBar } from '@/features/owner/OwnerPost'
 import { PushAsk } from '@/features/notifications/PushAsk'
 import { NarrativeHideBar } from '@/features/owner/OwnerNarrative'
 import { KeptPage } from './KeptPage'
+import '@/session/alertSounds'
 
 export function DesktopShell() {
   const nav = useRouter()

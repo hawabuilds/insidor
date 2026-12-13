@@ -31,6 +31,7 @@ import {
   TokenStats,
   TradesTable,
 } from './TokenSections'
+import { CoinPageLists, listsFolded, preparePanel } from './CoinPageLists'
 
 type Tab = 'trades' | 'holders' | 'safety' | 'comments'
 
@@ -70,16 +71,15 @@ function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
   }, [nav])
 
   return (
-    <div className="absolute inset-0 z-20 flex flex-col gap-4 bg-canvas">
-      <header className="flex items-center gap-3.5">
-        <IconButton
-          label="Back"
-          size={36}
-          className="shrink-0 bg-raised text-fg-2 hover:bg-raised-hover hover:text-fg"
-          onClick={() => nav.close('token')}
-        >
-          <ArrowLeft className="size-4" strokeWidth={1.6} />
-        </IconButton>
+    /* ★ The lists run the page's full height on the left; the coin's own header sits above the chart, its name level
+       with the lists' headings (the owner, 2026-12-13, after fomo's coin page). The header is the lists' heading row's
+       height plus its border, so the two read as one line. */
+    <div className="absolute inset-0 z-20 flex gap-4 bg-canvas">
+      {/* The lists on the left (CoinPageLists.tsx; the owner, 2026-12-13), folding to a thin rail with [. */}
+      <CoinPageLists token={token} />
+      <div className="flex min-w-0 flex-1 flex-col gap-4">
+      {/* No back button on desktop (the owner, 2026-12-13): the browser's back, Esc and the top menu leave the page. */}
+      <header className="flex h-[54px] shrink-0 items-center gap-3.5">
         <div className="min-w-0 flex-1">
           <TokenIdentity token={token} size={40} hideWatch />
         </div>
@@ -95,7 +95,7 @@ function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_380px] gap-4">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_380px] gap-4">
         <section className="scrollbar-thin min-h-0 overflow-y-auto rounded-panel border border-line bg-canvas">
           <div ref={chartRef} className="h-[min(500px,54vh)] p-4">
             <ChartPanel token={token} height={Math.max(200, (chartSize.height || 440) - 76)} />
@@ -140,6 +140,7 @@ function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
             <SafetyList token={token} />
           </section>
         </aside>
+      </div>
       </div>
     </div>
   )
@@ -278,18 +279,31 @@ function TokenDetailMobileBody({ tokenId }: { tokenId: string }) {
  * and its pictures are in (components/shared/Reveal.tsx), then all of it at once. A coin hovered or pressed on
  * the way here (lib/prefetch.ts) has usually landed already and opens with no placeholder at all.
  */
-function useCoinReady(tokenId: string): boolean {
-  const ready = usePrepared(prefetchKey('coin', tokenId), () => prepareCoin(tokenId))
+function useCoinReady(tokenId: string, withLists = false): boolean {
+  /* The desktop page also waits for its left lists' pictures (CoinPageLists.tsx), under its own key so a hover's
+     prepared coin does not let the lists draw a beat late. */
+  const ready = usePrepared(withLists ? `lists+${prefetchKey('coin', tokenId)}` : prefetchKey('coin', tokenId), () =>
+    withLists ? Promise.all([prepareCoin(tokenId), preparePanel(tokenId)]) : prepareCoin(tokenId),
+  )
   return ready && coinService.getById(tokenId) !== undefined
 }
 
 function CoinPagePlaceholderDesktop({ onBack }: { onBack: () => void }) {
   return (
-    <div className="absolute inset-0 z-20 flex flex-col gap-4 bg-canvas" aria-busy>
-      <header className="flex items-center gap-3.5">
-        <IconButton label="Back" size={36} className="shrink-0 bg-raised text-fg-2 hover:bg-raised-hover hover:text-fg" onClick={onBack}>
-          <ArrowLeft className="size-4" strokeWidth={1.6} />
-        </IconButton>
+    <div className="absolute inset-0 z-20 flex gap-4 bg-canvas" aria-busy>
+      {listsFolded() ? (
+        <aside className="w-14 shrink-0 rounded-panel border border-line" />
+      ) : (
+        <aside className="flex w-[340px] shrink-0 flex-col gap-3 rounded-panel border border-line p-4">
+          <Skeleton className="h-5 w-48" />
+          <Skeleton className="h-7 w-64" />
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <Skeleton key={i} className="h-11 w-full" />
+          ))}
+        </aside>
+      )}
+      <div className="flex min-w-0 flex-1 flex-col gap-4">
+      <header className="flex h-[54px] shrink-0 items-center gap-3.5">
         <Skeleton className="size-10 shrink-0 rounded-full" />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <Skeleton className="h-4 w-40" />
@@ -302,7 +316,7 @@ function CoinPagePlaceholderDesktop({ onBack }: { onBack: () => void }) {
           <Skeleton className="h-9 w-14" />
         </div>
       </header>
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_380px] gap-4">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_380px] gap-4">
         <section className="flex min-h-0 flex-col gap-4 rounded-panel border border-line p-4">
           <Skeleton className="h-[min(440px,48vh)] w-full" />
           <Skeleton className="h-8 w-60" />
@@ -313,6 +327,7 @@ function CoinPagePlaceholderDesktop({ onBack }: { onBack: () => void }) {
           <Skeleton className="h-24 w-full" />
           <Skeleton className="h-32 w-full" />
         </aside>
+      </div>
       </div>
     </div>
   )
@@ -346,7 +361,7 @@ function CoinPagePlaceholderMobile({ onBack }: { onBack: () => void }) {
 export function TokenDetailDesktop({ tokenId }: { tokenId: string }) {
   const nav = useNav()
   return (
-    <Reveal ready={useCoinReady(tokenId)} className="absolute inset-0 z-20 animate-view-in" placeholder={<CoinPagePlaceholderDesktop onBack={() => nav.close('token')} />}>
+    <Reveal ready={useCoinReady(tokenId, true)} className="absolute inset-0 z-20 animate-view-in" placeholder={<CoinPagePlaceholderDesktop onBack={() => nav.close('token')} />}>
       <TokenDetailDesktopBody tokenId={tokenId} />
     </Reveal>
   )

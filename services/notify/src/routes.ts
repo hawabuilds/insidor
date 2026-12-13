@@ -47,6 +47,7 @@ import { postWatchRoute } from './post-watch.ts';
 import { autoBuyRoute } from './auto-buy.ts';
 import { NO_POT, potRoute, type PotEnv } from './pot.ts';
 import { tapRows } from './tap-diag.ts';
+import { isOwnerAccount, soundCue } from './sound-cue.ts';
 
 export interface NotifyDeps {
   readonly db: Db;
@@ -129,6 +130,8 @@ export async function handle(req: Request, deps: NotifyDeps): Promise<Reply> {
     /* What each row is about, drawn as such (faces.ts): a post's own card, a post's or narrative's picture. */
     const thumbs = await thumbsOf(deps.db, rows);
     const cards = await cardsOf(deps.db, rows);
+    /* Alert sounds are the owner's alone (sound-cue.ts): any of her accounts, by Policy.owner.wallets. */
+    const sounds = await isOwnerAccount(deps.db, deps.owner?.wallets ?? [], me.userId, deps.now());
     const alerts = rows.map((r) => {
       const facts = r.facts;
       const at = new Date(r.at).getTime();
@@ -145,12 +148,14 @@ export async function handle(req: Request, deps: NotifyDeps): Promise<Reply> {
         story: NARRATIVE_ROWS.includes(r.kind) && facts['what'] !== 'post' && typeof facts['title'] === 'string'
           ? { title: facts['title'], newPosts: typeof facts['newPosts'] === 'number' ? facts['newPosts'] : null, viewsGained: typeof facts['viewsGained'] === 'number' ? facts['viewsGained'] : null, starred: r.kind === 'starred_speed' }
           : null,
+        /* The sound the owner's laptop plays for it (sound-cue.ts); null is silence. */
+        cue: sounds ? soundCue(r.kind, facts) : null,
         actor: r.kind === 'follow' && person !== null && person.userId !== me.userId ? { userId: person.userId, handle: person.handle, name: person.name, iFollow: iFollow.has(person.userId) } : null,
       };
     });
     /* `unread` is this reply's unread rows, as before; `bell` is every unread notification; `seenAt`
        lets the app keep the line between new and read where it was when the screen opened. */
-    return json(200, { unread: alerts.filter((a) => a.unread).length, bell: await bellCount(deps.db, me.userId), seenAt, alerts, cursor: page.cursor });
+    return json(200, { unread: alerts.filter((a) => a.unread).length, bell: await bellCount(deps.db, me.userId), seenAt, alerts, cursor: page.cursor, sounds });
   }
   const watchedPost = await postWatchRoute(deps.db, m, seg, me.userId);
   if (watchedPost !== null) return watchedPost;

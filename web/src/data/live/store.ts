@@ -30,7 +30,7 @@ import { hash } from '@/lib/random'
 import type { Account, Call, Holder, MarketTrade, Narrative, Post, PostSource, Token, ViewsPoint } from '@/types/domain'
 import { hasKept, keptReply } from './kept'
 import { pic, read, ReadError, replaying } from './read'
-import { liveTradesOf, liveVersion, onLiveTrades, type LiveTick } from './live-trades'
+import { liveSolUsd, liveTradesOf, liveVersion, onLiveTrades, type LiveTick } from './live-trades'
 import { preloadAll, preloadCoinLogo, preloadFace } from '@/lib/pictures'
 
 type W = any
@@ -230,6 +230,11 @@ const wanted = new Map<string, readonly string[]>()
 export function wantCaps(screen: string, addresses: readonly string[]) {
   if (addresses.length === 0) wanted.delete(screen)
   else wanted.set(screen, addresses)
+}
+/** `wantCaps`, then asked at once rather than at the next round: for a list that must draw whole (the coin page's left lists). */
+export function wantCapsNow(screen: string, addresses: readonly string[]): Promise<void> {
+  wantCaps(screen, addresses)
+  return addresses.length === 0 ? Promise.resolve() : loadWantedCaps().catch(() => {})
 }
 const CAPS_PER_ASK = 60
 async function loadWantedCaps() {
@@ -837,10 +842,24 @@ async function loadCalls() {
 }
 
 const SOL = 'So11111111111111111111111111111111111111112'
+/*
+ * ★ SOL'S PRICE FROM ANY READING THAT HAS ONE (the owner, 2026-12-13: the desktop wallet said her $xQc bag
+ * was worth 0 SOL and $0, and the trades showed no SOL). SOL's chart read comes from the market source,
+ * which on its free minute answers 429 and leaves SOL's candles unread; a desktop opened then never had a
+ * SOL price, so every holding was valued at nothing and no trade could be put in SOL. The chart's close
+ * stays first; the live line's price (chainwatch, from the chain) and the wallet read's (the keyless pair
+ * source) fill in when it is unread. A price once read is kept until a newer one; it is never set to 0.
+ */
+function takeSolUsd(v: unknown) {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) live.solUsd = v
+}
+
 async function loadSol() {
-  const m = await read(`/coin/solana:${SOL}/market?tf=1m`)
+  const m = await read(`/coin/solana:${SOL}/market?tf=1m`).catch(() => null)
   const last = Array.isArray(m?.candles) ? m.candles[m.candles.length - 1] : null
   if (last && typeof last.c === 'number' && last.c > 0) live.solUsd = last.c
+  else if (live.solUsd === null) takeSolUsd(liveSolUsd())
+  if (m === null && live.solUsd === null) throw new Error('SOL price unread')
 }
 
 async function settle(jobs: Record<string, Promise<unknown>>) {
@@ -982,6 +1001,8 @@ function takeWallet(address: string, w: W, at: number) {
     })
   }
   live.walletRead = { address, at, sol: num(w.solBalance?.v), positions, totalUsd: num(w.totalUsd), notShown: num(w.notShown) ?? 0, failed: false }
+  /* The wallet's own SOL price (read wallet.ts `solPriceUsd`), only while the chart read has given none. */
+  if (live.solUsd === null) takeSolUsd(num(w.solPriceUsd))
 }
 
 /** Whose wallet to keep read: the signed-in member's address, or null when nobody is signed in. */
@@ -1358,6 +1379,7 @@ export function supplyOf(id: string): number | null {
 
 /* Each live trade moves its coin's price and cap at once, as the phone's chart page does. */
 onLiveTrades((ticks) => {
+  if (live.solUsd === null) takeSolUsd(liveSolUsd())
   const newest = new Map<string, LiveTick>()
   for (const x of ticks) if (x.p !== null && x.p > 0 && (newest.get(x.a)?.t ?? 0) <= x.t) newest.set(x.a, x)
   for (const [a, x] of newest) {

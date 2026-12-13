@@ -367,6 +367,8 @@ export function createWallet(deps: WalletDeps) {
       address,
       range,
       solBalance: { v: sol },
+      /* SOL's dollar price this answer used: the screen's fallback when its own SOL chart read is unread (web store.ts `takeSolUsd`). */
+      solPriceUsd: measured(solUsd, 'no_market'),
       totalUsd: measured(solUsd === null ? null : sol * solUsd + coinsUsd, 'no_market'),
       totalSol: measured(solUsd === null ? null : sol + coinsUsd / solUsd, 'no_market'),
       holdings: shown,

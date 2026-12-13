@@ -2947,6 +2947,17 @@ export interface OneCoinPolicy {
    * writing only a FIRST pick: every later change (hand-over, rug, narrative) stays the full pass's. Off: `on: false`.
    */
   readonly fastLink: { readonly on: boolean; readonly everyMs: number; readonly windowMs: number; readonly perPass: number };
+  /**
+   * ★ THE OLDER-COIN FAST LANE (policy.v323; the owner, 2026-12-13, $BROK: "I needed that before it pumped"). A post newly
+   * judged coinable whose coin already trades (the full pass's `existing` step: launched before the post, tied by its
+   * names) waited for the next full pass to start and then for the whole pass: $BROK's news post was judged at 19:44:19,
+   * the pass running then had read its posts at 19:43:06, the next matched and picked it at 19:51:58, and the coin went
+   * $42K → $84K before the card showed it. In the same fifteen-second loop as `fastLink`, the posts judged coinable in the
+   * last `windowMs` and not yet matched are matched to their older coins by the full pass's own `existing` step, at most
+   * `perPass` a pass, and a post with no pick yet is judged by the same rule and screens — writing only a FIRST pick, as
+   * `fastLink` does. A post in a narrative is left to the full pass (its coin is the narrative's). Off: `on: false`.
+   */
+  readonly fastExisting: { readonly on: boolean; readonly windowMs: number; readonly perPass: number };
   /** A new launch is matched against the posts of this long before it. */
   readonly postWindowMs: number;
   /**
@@ -7822,8 +7833,13 @@ const POLICY_V1: Policy = {
      v322 (2026-12-12, the owner, $GROKIA: "build something that would have caught it") adds
      `runnerLink.comeback.keyWake`: an older coin we tied that wakes within five minutes after a key person's or Elon's
      post, repost, quote or reply is told to the owner only, with those posts. Replay 6-12 Dec: 6 alerts in 7 days,
-     $GROKIA at $27K at 16:58. Nothing reaches anyone else. To undo: `keyWake.on: false`. */
-  version: 'policy.v322',
+     $GROKIA at $27K at 16:58. Nothing reaches anyone else. To undo: `keyWake.on: false`.
+     v323 (2026-12-13, the owner, $BROK: "I needed that before it pumped") adds `oneCoin.fastExisting`: a post newly judged
+     coinable whose coin already trades is matched to it and its first pick judged in the fifteen-second link-fast loop,
+     not on the next full pass. $BROK's news post (judged 19:44:19) was picked at 19:51:58 and shown at ~19:58 at $84K;
+     its cap at 19:45 was ~$43K. Same rule and screens; first picks only; narrative posts stay the full pass's. To undo:
+     `fastExisting.on: false`. */
+  version: 'policy.v323',
 
   admit: {
     maxAgeMin: 240,
@@ -9722,6 +9738,10 @@ const POLICY_V1: Policy = {
     /* v319: the posts coins linked in the last hour, judged every fifteen seconds (see the type); a pass reads about 2 s on 12 Dec's load. An hour covers the watch's
        first-pick window on most link coins; each pass reads only those posts and their coins, by key. */
     fastLink: { on: true, everyMs: 15_000, windowMs: 3_600_000, perPass: 40 },
+    /* v323: posts judged coinable in the last ten minutes, matched to their older coins in the same loop (see the type). Ten
+       minutes is two full passes on a loaded day: a post older than that the full pass has met already. Ten posts a pass
+       keeps a pass to a few short reads even after a burst of judgements (each post is one name read, ten share one lookback). */
+    fastExisting: { on: true, windowMs: 600_000, perPass: 10 },
     postWindowMs: 21_600_000, // six hours
     /* Two days, the owner's word (20 Oct): unbounded, links reopened 16-18 Oct posts a day or two on
        with copycats of the viral post and moved their pick. HI's quote link was 24 h. */

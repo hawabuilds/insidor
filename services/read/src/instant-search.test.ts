@@ -188,6 +188,17 @@ test('★ the market\'s coins join the engine\'s: a real coin our engine ranked 
   assert.equal(r.coins.items[0].venue, 'pool');
 });
 
+test('★ a market coin\'s { v } cap ranks it: the real $3M coin comes before copies whose small cap the engine knows', async () => {
+  const REAL = 'NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump';
+  const engine = fakeEngine({ coins: [{ id: COPY, ticker: 'punch', name: 'Punch death', capUsd: 10_900, capAt: NOW - 30_000 }] });
+  const market = async () => [
+    { coinId: `solana:${REAL}`, address: REAL, ticker: 'Punch', name: 'パンチ', imageUrl: null, marketCapUsd: { v: 3_271_677 }, venue: 'pool' },
+  ];
+  const search = createInstantSearch({ db: fakeDb({}), engine, log: SILENT, policy: DEFAULT_POLICY.search, now: () => NOW, market });
+  const r = body(await search.search('punch'));
+  assert.deepEqual(r.coins.items.map((c: any) => c.address), [REAL, COPY]);
+});
+
 test('a market read slower than its limit is left out of that answer, and that answer is not kept', async () => {
   let asked = 0;
   const engine = fakeEngine({ coins: [{ id: PUNCH, ticker: 'Punch', name: 'パンチ' }] });

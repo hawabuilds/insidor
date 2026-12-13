@@ -70,7 +70,20 @@ export function poolsFromPairs(raw: unknown): Pool[] {
   });
 }
 
-/** The coin's pool from the pair source, by the market source's own rule; null when it lists none. */
+/**
+ * The coin's pool from the pair source, by the market source's own rule; null when it lists none — or when it
+ * lists a pool of the coin it cannot price, which hands the question to the market source (coinPool's fallback).
+ *
+ * ★ AN UNPRICED POOL IS NOT AN EMPTY ONE (the owner, 2026-12-13, $xQc "The Prompter": "it's an Anthropic pair, why
+ * are you not showing the right liquidity"). Its real pool is PumpSwap against ANT ($40.7K, $379K traded a day); the
+ * pair source does not price ANT and sends that pool with no liquidity, so the rule read it as $0 and chose a stray
+ * $504 SOL side pool, whose liquidity the page then showed. The market source prices every quote token, so a coin
+ * with any listed pool of its own the pair source left unpriced is asked of it instead (one read, kept as ever).
+ */
 export function dexPool(pairsForToken: (chain: string, address: string) => Promise<unknown>): (mint: string) => Promise<Pool | null> {
-  return async (mint) => primaryPool(poolsFromPairs(await pairsForToken('solana', mint)));
+  return async (mint) => {
+    const pools = poolsFromPairs(await pairsForToken('solana', mint));
+    if (pools.some((p) => p.dex !== 'pump-fun' && p.reserveUsd === null && p.base?.address === mint)) return null;
+    return primaryPool(pools);
+  };
 }

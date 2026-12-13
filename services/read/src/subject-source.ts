@@ -33,17 +33,24 @@ export interface SubjectAccount {
   readonly authorKeys: readonly string[];
   /** A post names the subject when its text matches (the same words as notify's SUBJECT_SOURCES). */
   readonly words: RegExp;
+  /** The account's quotes count too: $TWO's maker posted the coin's address as a quote of his own launch post. */
+  readonly quotesToo?: boolean;
 }
 
 /* The owner, 2026-12-11/12: $Punch (パンチ) NV2RY…, told by @ichikawa_zoo (x:587130728). */
 export const SUBJECT_ACCOUNTS: readonly SubjectAccount[] = [
   { address: 'NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump', authorKeys: ['x:587130728'], words: /パンチ(?!力|ライン)|\bpunch\b/i },
+  /* The owner, 2026-12-13: $TWO's Source is its maker's own post naming the coin he made for TwoStrangers (9 Dec,
+     12:09 UTC), not a card it was matched to. Source only, on purpose: his posts are not pushed as subject news and
+     not matched by name (notify's maker watch already covers him), so this one has no twin in the other two lists. The
+     words are the address itself: his 09:44 post the same morning named a different coin in the same sentence. */
+  { address: '7jHGjfwer6d7eMjvPuHJdxpRxsQk7TDZ7BxVyHEFpump', authorKeys: ['x:2119678334393331712'], words: /7jHGjfwer6d7eMjvPuHJdxpRxsQk7TDZ7BxVyHEFpump/, quotesToo: true },
 ];
 
 /** The newest posts of an account looked at. The zoo posted ~80 in its first five weeks with us. */
 const LOOKED_AT = 300;
 
-/** The account's own posts, newest first, in LINKED_POST_SQL's shape. `$1` the author keys. */
+/** The account's own posts, newest first, in LINKED_POST_SQL's shape. `$1` the author keys, `$2` whether quotes count. */
 export const SUBJECT_POSTS_SQL = `
 select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at,
        case when pv.read_at is not null and extract(epoch from pv.read_at) * 1000 > coalesce((i.counters #>> '{reach,observedAt}')::float8, 0)
@@ -57,7 +64,7 @@ select i.item_id, i.body, i.media, i.posted_at, i.first_seen_at,
   left join public.post_views pv on pv.item_id = i.item_id
  where i.author_key = any($1::text[])
    and i.item_id like 'x:%'
-   and i.rebroadcast_of is null and i.reproduction_of is null
+   and i.rebroadcast_of is null and (i.reproduction_of is null or $2::boolean)
    and ${notAdult('i.item_id')}
  order by i.first_seen_at desc
  limit ${LOOKED_AT}`;

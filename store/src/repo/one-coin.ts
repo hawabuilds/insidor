@@ -581,6 +581,26 @@ export class PgOneCoinRepo {
   }
 
   /**
+   * The posts judged coinable since `judgedSinceMs` and posted since `postedSinceMs`, newest judgement first, on the same
+   * terms as `recentPosts` (observed, the first question's newest answer a yes, never a kind answer): the runner's
+   * older-coin fast lane (Policy.oneCoin.fastExisting). By the judgements' time index, so its cost is the few answers of
+   * the last minutes, not the window's posts.
+   */
+  async freshJudgedPosts(judgedSinceMs: number, postedSinceMs: number, limit: number, hashVersion: string): Promise<readonly RecentPost[]> {
+    const rows = await this.#db.query<PostRow>(
+      `select i.item_id, coalesce(i.posted_at, i.first_seen_at) as posted_at, j.proposed_name, j.alternate_names, i.body, ${postExtras('$4')}
+         from (select distinct on (item_id) item_id, proposed_name, alternate_names, coinable, judged_at
+                 from internal.post_judgement where judged_at >= $1 and prompt_id not like 'post-kind%' order by item_id, judged_at desc) j
+         join public.item i on i.item_id = j.item_id
+        where i.origin = 'observed' and coalesce(i.posted_at, i.first_seen_at) >= $2 and j.coinable is true
+        order by j.judged_at desc
+        limit $3`,
+      [new Date(judgedSinceMs).toISOString(), new Date(postedSinceMs).toISOString(), limit, hashVersion],
+    );
+    return rows.map(postOf);
+  }
+
+  /**
    * These posts by id, whatever their age, on the same terms as `recentPosts` (observed, the newest
    * judgement coinable): the posts a launch's link names that are older than the window.
    */

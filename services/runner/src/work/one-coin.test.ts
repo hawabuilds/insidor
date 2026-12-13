@@ -13,7 +13,7 @@ import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { CandidateRow, ExistingCoinRow, PickWrite, PriorCoinRow, RecentLaunch, RecentPost, StoredPick, TradeRollup } from '@insidor/store';
 
 import type { Logger } from '../log.ts';
-import { capsOfWrites, contendersOf, gateWrite, holderOf, leaderOf, linkFastPass, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
+import { capsOfWrites, contendersOf, existingFastPass, gateWrite, holderOf, leaderOf, linkFastPass, newOneCoinState, oneCoinPass, pickWrite, withCandleCaps, type OneCoinDeps } from './one-coin.ts';
 import { ownerRow } from './owner-name-coin.ts';
 
 const quiet: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined, child: () => quiet } as unknown as Logger;
@@ -1067,3 +1067,81 @@ test('★ a full pass that began before a fast pick does not write its older vie
   await oneCoinPass({ ...d, now: () => (NOW + 2_000) as Millis }, state);
   assert.equal(w.writes.some((x) => x.subjectId === 'x:viral'), true);
 });
+
+/* ── the older-coin fast lane (policy.v323, $BROK) ── */
+
+/** $BROK's shape: a news post judged coinable a minute ago, its coin launched the day before and trading again. */
+const olderFast = (o: Partial<World> = {}) => {
+  const news: RecentPost = { itemId: 'x:news', postedAtMs: NOW - 120 * MIN, judgeNames: ['BROK'], guessNames: [], hash: null, text: 'A developer inscribed a language model on Bitcoin' };
+  const w = world({
+    named: [{ address: 'BROKETCH', name: 'Brok', ticker: 'BROK', launchedAtMs: NOW - 36 * 60 * MIN, capUsd: 43_000, readAtMs: NOW - MIN, liquidityUsd: 20_000 }],
+    market: new Map([['BROKETCH', { capUsd: 43_000, peakCapUsd: 113_000, readAtMs: NOW - MIN, liquidityUsd: 20_000 }]]),
+    ...o,
+  });
+  const d = deps(w);
+  const asked: number[] = [];
+  const repo = { ...d.repo, freshJudgedPosts: async (judgedSinceMs: number) => (asked.push(judgedSinceMs), [news]) };
+  return { w, d: { ...d, repo }, asked };
+};
+
+test('★ older-coin fast lane: a post judged lately is matched to its older coin and picked in the same pass ($BROK)', async () => {
+  const { w, d, asked } = olderFast();
+  const state = newOneCoinState();
+  const r = await existingFastPass(d, state);
+  assert.deepEqual(asked, [NOW - DEFAULT_POLICY.oneCoin.fastExisting.windowMs]);
+  assert.deepEqual(w.candidates.map((c) => [c.itemId, c.address, c.path]), [['x:news', 'BROKETCH', 'existing']]);
+  const pick = w.picks.get('x:news');
+  assert.equal(pick?.address, 'BROKETCH');
+  assert.equal(pick?.evidence['fastExisting'], true);
+  assert.deepEqual(r, { posts: 1, candidates: 1, judged: 1, picked: 1 });
+  assert.equal(state.fastPicked.get('x:news'), NOW);
+  assert.ok(state.existingDone.has('x:news'), 'marked done: the full pass does not read its names again');
+});
+
+test('★ older-coin fast lane: the full pass then does not re-read the post\'s names and keeps the fast pick', async () => {
+  const { w, d } = olderFast();
+  const state = newOneCoinState();
+  await existingFastPass(d, state);
+  let named = 0;
+  const full = { ...d, repo: { ...d.repo, recentPosts: async () => [{ itemId: 'x:news', postedAtMs: NOW - 120 * MIN, judgeNames: ['BROK'], guessNames: [], hash: null, text: null }], coinsNamed: async (asks: readonly (readonly string[])[]) => (named += 1, asks.map(() => w.named)) } };
+  await oneCoinPass(full, state);
+  assert.equal(named, 0, 'the post\'s names are not read a second time');
+  assert.equal(w.picks.get('x:news')?.address, 'BROKETCH', 'the full pass keeps the fast pick as the holder');
+});
+
+test('★ older-coin fast lane: a post already matched, holding a pick, owner-called or in a narrative is the full pass\'s', async () => {
+  const done = olderFast();
+  const state = newOneCoinState();
+  state.existingDone.add('x:news');
+  assert.deepEqual(await existingFastPass(done.d, state), { posts: 0, candidates: 0, judged: 0, picked: 0 });
+  assert.equal(done.w.candidates.length, 0);
+  const held: StoredPick = { subjectId: 'x:news', address: 'OTHER', outcome: 'picked', decidedAtMs: NOW - 3 * MIN, evidence: {} };
+  const a = olderFast({ picks: new Map([['x:news', held]]) });
+  await existingFastPass(a.d, newOneCoinState());
+  assert.equal(a.w.writes.length, 0);
+  assert.equal(a.w.candidates.length, 1, 'still a candidate: the full pass judges it with the rest');
+  const b = olderFast();
+  await existingFastPass({ ...b.d, ownerCalled: async () => new Set(['x:news']) }, newOneCoinState());
+  assert.equal(b.w.writes.length, 0);
+  const c = olderFast();
+  await existingFastPass({ ...c.d, repo: { ...c.d.repo, narrativesOf: async () => new Map([['n-x:1', ['x:news']]]) } }, newOneCoinState());
+  assert.equal(c.w.writes.length, 0);
+});
+
+test('★ older-coin fast lane: the same bars as the full pass — a coin under them is not picked, and waiting is not written', async () => {
+  const { w, d } = olderFast({
+    named: [{ address: 'TINY', name: 'Brok', ticker: 'BROK', launchedAtMs: NOW - 36 * 60 * MIN, capUsd: 900, readAtMs: NOW - MIN, liquidityUsd: 100 }],
+    market: new Map([['TINY', { capUsd: 900, peakCapUsd: 1_000, readAtMs: NOW - MIN, liquidityUsd: 100 }]]),
+  });
+  await existingFastPass(d, newOneCoinState());
+  assert.equal(w.writes.length, 0);
+});
+
+test('★ older-coin fast lane: off reads nothing and writes nothing', async () => {
+  const off = olderFast();
+  const P = DEFAULT_POLICY.oneCoin;
+  assert.deepEqual(await existingFastPass({ ...off.d, policy: { ...DEFAULT_POLICY, oneCoin: { ...P, fastExisting: { ...P.fastExisting, on: false } } } }, newOneCoinState()), { posts: 0, candidates: 0, judged: 0, picked: 0 });
+  assert.deepEqual(off.asked, []);
+  assert.equal(off.w.candidates.length, 0);
+});
+

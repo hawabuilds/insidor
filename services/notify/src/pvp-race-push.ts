@@ -8,7 +8,8 @@
  *   passed    "PvP on @X's post: $NEW just passed $OLD" / "$NEW $51K, $OLD $12K. Tap to see both." — the words of
  *             the switch alert launch.ts already sends (`pvpSwitch`), so a pass reads the same however it was found
  *
- * Both open the post, where both coins are. Its own pass beside launch.ts's switch alert, which waits for the pick to
+ * Both open the chart of the coin catching up or passing (the owner, 2026-12-13: a $Punch heads-up opened the post, whose
+ * coin is the first $Punch, so the $765K rival the push was about never showed). The post is that chart's Source. Its own pass beside launch.ts's switch alert, which waits for the pick to
  * move by the hand-over's three times and is told once a post: here the moment comes from our minute candles, and
  * each rival is told once for each of the two moments. launch.ts leaves a pick this race moved (`pvp_passed`) to
  * this pass, so a pass is never told twice.
@@ -35,7 +36,8 @@ import { notAdult } from './adult-posts.ts';
 import { coinFacts, type Quotes } from './coin-facts.ts';
 import { coinGateFacts } from './coin-gate.ts';
 import type { Db } from './deliver.ts';
-import { LAUNCH_STREAM, onLaunchpad, postHref } from './launch.ts';
+import { LAUNCH_STREAM, onLaunchpad } from './launch.ts';
+import { tokenHref } from './pipeline.ts';
 import { chainDown, newestCandleMs, NO_FACTS, screenFacts, screenPush, type ScreenFacts } from './push-screens.ts';
 import { seenKeys } from './seen.ts';
 
@@ -181,7 +183,7 @@ export async function queueRaces(db: Db, ports: RacePorts): Promise<number> {
              returning 1)
            select count(*)::int as n from q`,
           /* The post's pushes are all within the race's window of the moment (0211's index on `at` reads only those). */
-          [raceSubject(d.itemId, d.address, d.kind), JSON.stringify(payload), postHref(d.itemId), d.itemId, R.withinMs + R.pushWithinMs],
+          [raceSubject(d.itemId, d.address, d.kind), JSON.stringify(payload), tokenHref(d.address), d.itemId, R.withinMs + R.pushWithinMs],
         );
         queued += q[0]?.n ?? 0;
         ports.log?.(d.kind === 'passed' ? 'pvp race: pass told' : 'pvp race: heads-up told', { address: d.address, against: d.against, item: d.itemId, capUsd: Math.round(d.capUsd), againstCapUsd: Math.round(d.againstCapUsd), people: q[0]?.n ?? 0 });
