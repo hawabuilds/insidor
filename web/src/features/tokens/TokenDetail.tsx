@@ -13,7 +13,7 @@ import { usePushTransition } from '@/hooks/useEdgeSwipeBack'
 import { useCoinTitle } from '@/hooks/useCoinTitle'
 import { useElementSize } from '@/hooks/useElementSize'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { compact, price, sol, usd } from '@/lib/format'
+import { cap, compact, price, sol, usd } from '@/lib/format'
 import { ensureCoin, prepareCoin } from '@/data/live'
 import { Reveal } from '@/components/shared/Reveal'
 import { Skeleton } from '@/components/ui/Primitives'
@@ -32,8 +32,12 @@ import {
   TradesTable,
 } from './TokenSections'
 import { CoinPageLists, listsFolded, preparePanel } from './CoinPageLists'
+import { TopTradersTable } from './TopTraders'
 
-type Tab = 'trades' | 'holders' | 'safety' | 'comments'
+/* The Holders tab's count in the same short form as everywhere else on the page (31.6K, not 31567). */
+const holderPill = (n: number | null): string | undefined => (n === null ? undefined : compact(n))
+
+type Tab = 'trades' | 'holders' | 'traders' | 'safety' | 'comments'
 
 function HeadStat({ label, value, className = '', lead }: { label: string; value: React.ReactNode; className?: string; lead?: boolean }) {
   return (
@@ -85,7 +89,7 @@ function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
         </div>
         <div className="flex shrink-0 items-center gap-6">
           {/* Option A (the owner, 2026-12-11): Liquidity beside the cap, the cap the bigger of the two. Desktop only; the phone's headline is unchanged. */}
-          <HeadStat label="Market cap" value={usd(mcap, 2)} className="min-w-[82px]" lead />
+          <HeadStat label="Market cap" value={cap(mcap, 2)} className="min-w-[82px]" lead />
           <HeadStat label="Liquidity" value={usd(token.liquidity)} className="min-w-[64px]" />
           <HeadStat label="Price" value={price(token.price)} className="min-w-[96px]" />
           <HeadStat label="24h" value={<Change value={token.change24h} className="text-14" />} className="min-w-[54px]" />
@@ -98,13 +102,16 @@ function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_380px] gap-4">
         <section className="scrollbar-thin min-h-0 overflow-y-auto rounded-panel border border-line bg-canvas">
           <div ref={chartRef} className="h-[min(500px,54vh)] p-4">
-            <ChartPanel token={token} height={Math.max(200, (chartSize.height || 440) - 76)} />
+            {/* The box's inner height less the 44px interval bar: the chart reaches the bottom, no empty band under it
+                (the owner, 2026-12-14). The CoinGecko credit hangs in the box's bottom padding. */}
+            <ChartPanel token={token} height={Math.max(200, (chartSize.height || 440) - 46)} />
           </div>
           <div className="sticky top-0 z-10 border-y border-line bg-canvas px-4 py-3">
             <Pills
               items={[
                 { value: 'trades', label: 'Trades' },
-                { value: 'holders', label: 'Holders', count: token.holders ?? undefined },
+                { value: 'holders', label: 'Holders', count: holderPill(coinService.getHolderCount(token).count) },
+                { value: 'traders', label: 'Top traders' },
                 { value: 'comments', label: 'Comments' },
               ]}
               value={tab}
@@ -114,6 +121,7 @@ function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
           <div key={tab} className="animate-view-in pt-3 pb-6">
             {tab === 'trades' && <TradesTable token={token} />}
             {tab === 'holders' && <HoldersTable token={token} />}
+            {tab === 'traders' && <TopTradersTable token={token} />}
             {tab === 'comments' && (
               /* What members say about this coin (features/posts/Comments.tsx); only its holders can like. */
               <div className="px-4 pt-1">
@@ -136,8 +144,8 @@ function TokenDetailDesktopBody({ tokenId }: { tokenId: string }) {
             <TokenStats token={token} cols={2} header />
           </section>
           <section className="border-t border-line pt-4">
-            <h3 className="mb-3 px-4 text-14 text-fg">Safety</h3>
-            <SafetyList token={token} />
+            {/* Its heading and GT Score chip are the list's own (TokenSections.tsx SafetyList); "N of 20" opens Top traders. */}
+            <SafetyList token={token} onTraders={() => setTab('traders')} />
           </section>
         </aside>
       </div>
@@ -195,7 +203,7 @@ function TokenDetailMobileBody({ tokenId }: { tokenId: string }) {
         >
           <CoinImage token={token} size={20} round />
           <span className="ios-headline truncate text-fg">${token.ticker}</span>
-          <span className="ios-footnote shrink-0 font-normal whitespace-nowrap text-fg-2 tabular-nums">{usd(mcap, 2)}</span>
+          <span className="ios-footnote shrink-0 font-normal whitespace-nowrap text-fg-2 tabular-nums">{cap(mcap, 2)}</span>
         </div>
         <IconButton
           label={watched ? 'Remove from Watchlist' : 'Save to Watchlist'}
@@ -228,6 +236,7 @@ function TokenDetailMobileBody({ tokenId }: { tokenId: string }) {
               items={[
                 { value: 'trades', label: 'Trades' },
                 { value: 'holders', label: 'Holders' },
+                { value: 'traders', label: 'Top traders' },
                 { value: 'safety', label: 'Safety' },
                 { value: 'comments', label: 'Comments' },
               ]}
@@ -238,7 +247,8 @@ function TokenDetailMobileBody({ tokenId }: { tokenId: string }) {
           <div className="pt-3 pb-6 md:px-2">
             {tab === 'trades' && <TradesTable token={token} dense={!isTablet} />}
             {tab === 'holders' && <HoldersTable token={token} />}
-            {tab === 'safety' && <SafetyList token={token} />}
+            {tab === 'traders' && <TopTradersTable token={token} dense={!isTablet} />}
+            {tab === 'safety' && <SafetyList token={token} phone onTraders={() => setTab('traders')} />}
             {tab === 'comments' && (
               /* What members say about this coin (features/posts/Comments.tsx); only its holders can like. */
               <div className="px-4 pt-1">

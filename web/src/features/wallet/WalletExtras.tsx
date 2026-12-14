@@ -32,7 +32,7 @@ import { live } from '@/data/live'
 import { pic, read } from '@/data/live/read'
 import { explorerUrl } from '@/features/trading/orders'
 import { tradeHistory, useTradeHistory, type TradeRow } from '@/session/tradeHistory'
-import { compact, formatTime, shortAddress, sol, usd } from '@/lib/format'
+import { cap, compact, formatTime, shortAddress, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
 import { autoBuyWords, type AutoBuyState } from '@/session/autobuy'
@@ -400,7 +400,7 @@ export function TradeHistoryList({ address, filter, onFilter, onOpenCoin }: { ad
                       <div className="ios-callout truncate font-normal text-fg">{headline(h, f.label)}</div>
                       <div className="ios-footnote mt-0.5 truncate text-fg-3" title={formatTime(new Date(h.at), true)}>
                         {dayAndTime(h.at)}
-                        {h.marketCapUsd !== null ? ` · ${usd(h.marketCapUsd)} MC at fill` : ''}
+                        {h.marketCapUsd !== null && h.marketCapUsd > 0 ? ` · ${cap(h.marketCapUsd)} MC at fill` : ''}
                       </div>
                     </div>
                   </div>
@@ -452,7 +452,7 @@ export function TradeHistoryTable({ address, filter, onOpenCoin }: { address: st
                 <span className={`font-medium ${h.kind === 'buy' || h.kind === 'launch' ? 'text-up' : 'text-down'}`}>{SIDE[h.kind]}</span>
                 <span className="text-right whitespace-nowrap text-fg-2">{f.coins === null ? '—' : `${compact(f.coins)}${f.ticker ? ` ${f.ticker}` : ''}`}</span>
                 <span className="text-right font-medium whitespace-nowrap text-fg">{f.sol === null ? '—' : `${sol(f.sol, 3)} SOL`}</span>
-                <span className="text-right whitespace-nowrap text-fg-3">{h.marketCapUsd === null ? '—' : usd(h.marketCapUsd)}</span>
+                <span className="text-right whitespace-nowrap text-fg-3">{cap(h.marketCapUsd)}</span>
                 <span className={`text-right whitespace-nowrap ${h.status === 'failed' ? 'text-down' : 'text-fg-3'}`} title={h.error ?? undefined}>
                   {h.signature ? (
                     <a href={explorerUrl(h.signature)} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()} className="underline-offset-2 hover:text-fg hover:underline">

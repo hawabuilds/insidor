@@ -168,19 +168,22 @@ export function coinBars(
   token: Token,
   view: ChartView,
   step = 0,
-): { bars: CoinBar[] | null; barSecs: number; unit: 'mcap' | 'price'; hasVolume: boolean; why: string | null; readCandles: number | null } {
+): { bars: CoinBar[] | null; barSecs: number; unit: 'mcap' | 'price'; hasVolume: boolean; why: string | null; readCandles: number | null; byMarket: boolean; streaming: boolean } {
   const tf = fetchTimeframe(view, token.ageMin, step)
   const barSecs = view === '1s' ? 1 : TF_SECS[tf]
   const supply = supplyOf(token.id)
   const unit = supply !== null ? 'mcap' : 'price'
-  const market = getMarket(token.id, tf)
-  if (!market) return { bars: null, barSecs, unit, hasVolume: false, why: 'Reading the chart…', readCandles: null }
+  /* The open chart is the one read that asks for the streamed price (`live`): a hover's read ahead never does. */
+  const market = getMarket(token.id, tf, true)
+  if (!market) return { bars: null, barSecs, unit, hasVolume: false, why: 'Reading the chart…', readCandles: null, byMarket: false, streaming: false }
   const source = view === '1s' ? secondCandles(market.fills) : market.candles
   if (source.length < 2) {
     const why = view === '1s' ? 'Not enough recent trades for 1s candles' : market.why ? 'No chart for this coin yet' : 'Not enough trades to draw a chart yet'
-    return { bars: null, barSecs, unit, hasVolume: false, why, readCandles: market.readCandles }
+    return { bars: null, barSecs, unit, hasVolume: false, why, readCandles: market.readCandles, byMarket: false, streaming: false }
   }
   const k = supply ?? 1
   const bars: CoinBar[] = source.map((c) => ({ t: c.t, o: c.o * k, h: c.h * k, l: c.l * k, c: c.c * k, ...(c.v === undefined ? {} : { v: c.v }) }))
-  return { bars, barSecs, unit, hasVolume: bars.every((b) => b.v !== undefined), why: null, readCandles: market.readCandles }
+  /* The 1s view is built from the trades, every other from the candles: whichever drew it decides the credit (CoinChart.tsx). */
+  const by = view === '1s' ? market.drawnBy.trades : market.drawnBy.candles
+  return { bars, barSecs, unit, hasVolume: bars.every((b) => b.v !== undefined), why: null, readCandles: market.readCandles, byMarket: by === 'market' || by === 'both', streaming: view !== '1s' && market.streaming }
 }

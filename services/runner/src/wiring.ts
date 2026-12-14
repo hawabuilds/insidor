@@ -1685,6 +1685,7 @@ export async function withRuntime<T>(
             const linked = new PgLinkedRereadRepo(db);
             return linkedRereadPass({
               due: (wantedSince, postedAfter, readBefore, limit) => linked.due(wantedSince, postedAfter, readBefore, limit),
+              newsDue: (pickedSince, olderThanMs, postedAfter, readBefore, minReach, limit) => linked.newsDue(pickedSince, olderThanMs, postedAfter, readBefore, minReach, limit),
               platforms,
               items: repos.items,
               store: storeArrivals(repos, policy, () => Date.now() as Millis, log),

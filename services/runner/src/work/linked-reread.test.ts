@@ -118,3 +118,24 @@ test('★ a post the source does not return is not asked again for a day; the ot
   await linkedRereadPass(h.deps, memory);
   assert.deepEqual(h.looked, [['1', '2'], ['1'], ['1', '2']]);
 });
+
+test('★ v325, $Poppy: the posts the news push waits on are read first, asked with its window, a post named twice read once', async () => {
+  const h = harness({ due: [{ itemId: 'x:2', source: 'x', sourceItemId: '2' }, { itemId: 'x:3', source: 'x', sourceItemId: '3' }] });
+  const newsAsked: number[][] = [];
+  const deps: LinkedRereadDeps = {
+    ...h.deps,
+    newsDue: async (...a) => {
+      newsAsked.push(a);
+      return [{ itemId: 'x:poppy', source: 'x', sourceItemId: 'poppy' }, { itemId: 'x:2', source: 'x', sourceItemId: '2' }];
+    },
+  };
+  await linkedRereadPass(deps);
+  assert.deepEqual(h.looked, [['poppy', '2', '3']]);
+  const N = DEFAULT_POLICY.notify.launch.newsPush;
+  const R = DEFAULT_POLICY.feed.linkedReread;
+  assert.deepEqual(newsAsked, [[NOW - N.withinMs, N.olderThanMs, NOW - N.postMaxAgeMs, NOW - R.news.minGapMs, N.minReach, R.perPass]]);
+  /* Off: the news push's posts are not asked for. */
+  newsAsked.length = 0;
+  await linkedRereadPass({ ...deps, policy: withReread({ news: { on: false, minGapMs: R.news.minGapMs } }) });
+  assert.deepEqual(newsAsked, []);
+});

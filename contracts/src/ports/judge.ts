@@ -124,7 +124,8 @@ export interface JudgePort {
  */
 export interface CoinPostSides {
   readonly coin: { readonly name: string | null; readonly ticker: string | null; readonly description: string | null; readonly linkedText: string | null; readonly picture: MediaRef };
-  readonly post: { readonly text: string | null; readonly picture: MediaRef };
+  /** Null: a post of words only, asked by the words-only wording (`CoinPostCheckPort.wordsPromptId`). */
+  readonly post: { readonly text: string | null; readonly picture: MediaRef | null };
 }
 
 /**
@@ -136,5 +137,10 @@ export interface CoinPostCheckPort {
   /** The model and the prompt's hash: stored on every answer. */
   readonly id: string;
   readonly promptId: string;
+  /**
+   * The words-only wording's id, stored on an answer about a post with no picture (policy.v324). Absent: such a
+   * post is never asked. Kept apart from `promptId` because a words-only "no" must not take a coin off a card.
+   */
+  readonly wordsPromptId?: string;
   check(sides: CoinPostSides, budget: Budget): Promise<Metered<SameSubjectAnswer | null>>;
 }

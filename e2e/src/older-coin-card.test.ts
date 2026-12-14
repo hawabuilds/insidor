@@ -98,10 +98,10 @@ async function reading(db: Db, address: string, atMs: number, cap: number | null
 }
 
 async function pairAnswer(db: Db, u: string, v: string, answer: 'yes' | 'no' | 'unsure', prompt = 'same-character@v1'): Promise<void> {
-  const [a, b] = u < v ? [u, v] : [v, u];
   await db.query(
-    `insert into internal.image_pair_check (uri_a, uri_b, prompt_id, answer, judge_id, checked_at, cost_usd) values ($1, $2, $3, $4, 'judge:test', now(), 0)`,
-    [a, b, prompt, answer],
+    `insert into internal.image_pair_check (uri_a, uri_b, prompt_id, answer, judge_id, checked_at, cost_usd)
+     values (least($1::text, $2::text), greatest($1::text, $2::text), $3, $4, 'judge:test', now(), 0)`,
+    [u, v, prompt, answer],
   );
 }
 

@@ -159,6 +159,19 @@ export const COIN_POST_PROMPT = Object.freeze({
 });
 
 /**
+ * The same question for a post with no picture, only words (policy.v324; the owner, 2026-12-14, after $Solve: a
+ * 1.2M-view text post whose coin ran 10x was never asked, because the question above needs the post's picture).
+ * Its own file and hash, not a branch of the template above: answers to it carry their own prompt id, so the
+ * readers that drop a coin on "no" can leave these out (store repo coin-post-check.ts `refused`) — a words-only
+ * "no" only keeps a coin from the older-coin news push, it never takes a coin off a card.
+ */
+const coinPostWordsText = readFileSync(join(PROMPT_DIR, 'coin-post-words.txt'), 'utf8');
+export const COIN_POST_WORDS_PROMPT = Object.freeze({
+  text: coinPostWordsText,
+  sha: createHash('sha256').update(coinPostWordsText).digest('hex').slice(0, 8),
+});
+
+/**
  * The words that introduce the owner's labelled posts when they ride along with the post question
  * as precedent (client.ts `buildRequestBody`). Kept out of the post prompt set, like the
  * same-subject prompt: its hash is folded into the post question's id only when precedents are on

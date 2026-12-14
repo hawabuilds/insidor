@@ -76,8 +76,9 @@ test('★ served from our own data, the reply has the same shape, and the market
   });
   assert.equal(asked, 0);
   const body = JSON.parse(r!.body);
-  assert.deepEqual(Object.keys(body), ['kind', 'timeframe', 'venue', 'candles', 'chartFrom', 'trades', 'curveProgress', 'pair', 'coin', 'poolAddress']);
+  assert.deepEqual(Object.keys(body), ['kind', 'timeframe', 'venue', 'candles', 'chartFrom', 'trades', 'curveProgress', 'pair', 'coin', 'drawnBy', 'live', 'poolAddress']);
   assert.equal(body.chartFrom, null, 'recorded from launch: the chart says nothing about where it starts');
+  assert.deepEqual(body.drawnBy, { candles: 'ours', trades: 'ours' }, 'no market source credit under a chart we drew');
   assert.equal(body.venue, 'curve');
   assert.deepEqual(body.curveProgress, { v: 0.42 });
   assert.deepEqual(body.trades[0], { tx: 's1', side: 'buy', tokenAmount: { v: 10 }, usd: { v: null, why: 'not_reported' }, priceUsd: { v: 0.1 }, at: { at: NOW - 1000 }, maker: 'w1' });
@@ -96,8 +97,8 @@ test('★ an older coin our candles do not cover is drawn by `olderCoins` (the f
     },
   };
   const asked: string[] = [];
-  const reply = { pool: null, candles: [], trades: [] };
-  await coinMarket(`solana:${LAURA}`, '1h', {
+  const reply = { pool: null, candles: [{ t: 1, o: 1, h: 1, l: 1, c: 1 }], trades: [] };
+  const r = await coinMarket(`solana:${LAURA}`, '1h', {
     db: db as never,
     log: { info: () => undefined, error: () => undefined } as never,
     market: { coin: async () => { asked.push('paid'); return reply as never; }, pool: async () => null },
@@ -106,6 +107,7 @@ test('★ an older coin our candles do not cover is drawn by `olderCoins` (the f
     heldTrades: async () => ({ held: false, whole: false, trades: [] }),
   });
   assert.deepEqual(asked, ['free']);
+  assert.deepEqual(JSON.parse(r!.body).drawnBy, { candles: 'market', trades: 'market' }, 'the market source drew it: the page credits it');
 });
 
 test('★ a coin the market source charts has its other views read behind the one asked for, in the background, once', async () => {
@@ -202,6 +204,7 @@ test('★ an older coin our recording joined mid-life: our chart, labelled where
   assert.ok(body.candles.length > 0);
   assert.deepEqual(body.chartFrom, { at: from });
   assert.equal(body.trades.length, 1, 'the latest trades we hold, though not the whole list');
+  assert.deepEqual(body.drawnBy, { candles: 'ours', trades: 'ours' });
 });
 
 /* ★ A COIN SECONDS OLD (2026-11-03): no source names its pool, so its own curve does. */
@@ -348,6 +351,7 @@ test('★ a coin whose source stopped charting it (TRENCHER, 24 Nov): 1h ends at
   assert.equal(body.candles[0].c, 4.16e-5);
   assert.equal(body.candles.at(-1).c, 2.44e-6, 'ends at the price the coin trades at now');
   assert.equal(body.poolAddress, 'livePool', 'the pool that trades, not the curve it left');
+  assert.equal(body.drawnBy.candles, 'both', 'the source drew the start: still credited');
 });
 
 test('staleCandles: older than two of the view\'s candles, and an hour at least', async () => {
@@ -412,4 +416,95 @@ test('★ the source refusing a coin we recorded in a token quote: our recording
   const body = JSON.parse(r!.body);
   assert.equal(body.kind, 'read');
   assert.equal(body.candles.at(-1).c, 2.44e-6);
+});
+
+test('★ a coin whose trades are not ours is streamed from CoinGecko while its page reads, and its tick is sent at CoinGecko\'s time', async () => {
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL } = await import('./own-market.ts');
+  const db = { query: async (sql: string) => (sql === ASSET_SQL ? [{ chain: 'solana', address: LAURA }] : sql === CHART_SQL ? [] : []) };
+  const wanted: string[] = [];
+  const pool = { address: 'Fv44', dex: 'pumpswap', dexName: 'PumpSwap', reserveUsd: 1, base: LAURA_SIDE, quote: MSTRX };
+  const deps = {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool, candles: [{ t: 1, o: 1, h: 1, l: 1, c: 1 }], trades: [] }) as never, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: false as const }),
+    liveStream: { want: (m: string) => void wanted.push(m), latest: () => ({ priceUsd: 0.0018, capUsd: null, at: 1_797_270_150_000 }) },
+  };
+  await coinMarket(`solana:${LAURA}`, '1m', deps);
+  assert.deepEqual(wanted, [], 'a read without `live` (a hover\'s read ahead) never starts the stream');
+  const body = JSON.parse((await coinMarket(`solana:${LAURA}`, '1m', deps, { live: true }))!.body);
+  assert.deepEqual(wanted, [LAURA]);
+  assert.deepEqual(body.live, { priceUsd: 0.0018, capUsd: { v: null, why: 'not_reported' }, at: 1_797_270_150_000, by: 'market' }, 'a missing cap is a reason, never 0');
+  const none = JSON.parse((await coinMarket(`solana:${LAURA}`, '1m', { ...deps, liveStream: { want: () => undefined, latest: () => null } }, { live: true }))!.body);
+  assert.equal(none.live, null, 'nothing streamed yet: no live price');
+});
+
+test('★ a coin our recording trades live is never streamed: the live line moves it', async () => {
+  const NOW = Date.now();
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL, CANDLES_SQL } = await import('./own-market.ts');
+  const db = {
+    query: async (sql: string) => {
+      if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
+      if (sql === CHART_SQL) return [{ recorded_from: NOW - 600_000, from_launch: true, pool: 'pump', pool_address: 'curve1', quote_mint: SOL.address, symbol: 'Laura', name: 'Forever Laura', image_uri: null }];
+      if (sql === CANDLES_SQL) return [{ t: NOW - 120_000, o: 1, h: 2, l: 0.5, c: 1.5 }];
+      return [];
+    },
+  };
+  let asked = 0;
+  const trade = { tx: 's1', side: 'buy' as const, tokenAmount: 10, usd: null, priceUsd: 0.1, at: NOW - 1000, maker: 'w1' };
+  const r = await coinMarket(`solana:${LAURA}`, '1m', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => { throw new Error('not asked'); }, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: true, whole: true, trades: [trade] }),
+    liveStream: { want: () => void (asked += 1), latest: () => { asked += 1; return { priceUsd: 9, capUsd: 9, at: NOW }; } },
+  }, { live: true });
+  assert.equal(asked, 0);
+  assert.equal(JSON.parse(r!.body).live, null);
+});
+
+test('★ SOL itself is never streamed: every page reads its market for the SOL price', async () => {
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const db = { query: async (sql: string) => (sql === ASSET_SQL ? [{ chain: 'solana', address: SOL.address }] : []) };
+  const pool = { address: 'Pool9', dex: 'meteora', dexName: 'Meteora', reserveUsd: 1, base: SOL, quote: SOL };
+  let asked = 0;
+  const r = await coinMarket(`solana:${SOL.address}`, '1m', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool, candles: [{ t: 1, o: 1, h: 1, l: 1, c: 1 }], trades: [] }) as never, pool: async () => null },
+    curveProgress: null,
+    heldTrades: async () => ({ held: false as const }),
+    liveStream: { want: () => void (asked += 1), latest: () => { asked += 1; return { priceUsd: 9, capUsd: 9, at: 1 }; } },
+  }, { live: true });
+  assert.equal(asked, 0);
+  assert.equal(JSON.parse(r!.body).live, null);
+});
+
+test('★ $Punch (14 Dec): the one-day view has the pool\'s older days in front, still credited to the market; other views never ask', async () => {
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const db = { query: async (sql: string) => (sql === ASSET_SQL ? [{ chain: 'solana', address: LAURA }] : []) };
+  const pool = { address: 'poolPunch', dex: 'pumpswap', reserveUsd: 1, base: LAURA_SIDE, quote: SOL };
+  const recent = [{ t: 200, o: 1, h: 1, l: 1, c: 1 }, { t: 300, o: 1, h: 1, l: 1, c: 1 }];
+  const asked: string[] = [];
+  const deps = {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => ({ pool, candles: recent, trades: [] }) as never },
+    curveProgress: null,
+    olderHistory: async (_mint: string, p: string, candles: readonly { t: number }[]) => (asked.push(p), [{ t: 100, o: 2, h: 2, l: 2, c: 2 }, ...candles] as never),
+  };
+  const day = JSON.parse((await coinMarket(`solana:${LAURA}`, '1D', deps))!.body);
+  assert.deepEqual(day.candles.map((c: { t: number }) => c.t), [100, 200, 300]);
+  assert.equal(day.drawnBy.candles, 'market');
+  assert.deepEqual(asked, ['poolPunch']);
+  const hour = JSON.parse((await coinMarket(`solana:${LAURA}`, '1h', deps))!.body);
+  assert.equal(hour.candles.length, 2);
+  assert.equal(asked.length, 1);
+  /* A failing older read leaves the six months as they are. */
+  const failing = JSON.parse((await coinMarket(`solana:${LAURA}`, '1D', { ...deps, olderHistory: async () => Promise.reject(new Error('down')) }))!.body);
+  assert.equal(failing.candles.length, 2);
 });

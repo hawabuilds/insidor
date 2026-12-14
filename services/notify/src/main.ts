@@ -29,13 +29,26 @@ import { checkJunk, JUNK_LOOP_MS, junkMemory } from './junk.ts';
 import { checkLaunches, queuePicks } from './launch.ts';
 import { queueSubjectNews } from './subject-news.ts';
 import { queueComebacks } from './comeback-push.ts';
+import { queueNewsPushes } from './news-push.ts';
 import { queueRaces } from './pvp-race-push.ts';
+import { calloutBoard, calloutKey, probeBoard } from '@insidor/venue-solana-pumpfun/callout.ts';
+import { createSender, solBalanceOf, tradeServiceTrader } from './pump-callout.ts';
+import { readAttention, xLookup } from './attention.ts';
+import { createShadow } from './callout-shadow.ts';
+import { httpClient } from '@insidor/platform-x/client.ts';
+import { DEFAULT_BASE_URL } from '@insidor/platform-x/credentials.ts';
+import { PgObservationRepo } from '@insidor/store/repo/observations.ts';
+import { PgReadingsRepo } from '@insidor/store/repo/readings.ts';
+import { ownerIds } from './alarm.ts';
+import { queue as queueAlert } from './deliver.ts';
 import { claimPotBuys, NO_POT, runPotBuys, runPotSells, type PotEnv } from './pot.ts';
 import { loadNotifyConfig } from './config.ts';
 import { checkBlowingUp } from './blowing-up.ts';
 import { checkCreatorBuyers, type CreatorState } from './creator-buyers.ts';
 import { deliverGroups, deliverQueued } from './deliver.ts';
 import { earlyScreen } from './early-screen.ts';
+import { createFreezeLookup } from './freeze-check.ts';
+import { useFreezeLookup } from './push-screens.ts';
 import { checkStarred } from './starred.ts';
 import { pacer, serve } from './http.ts';
 import { checkMarket, type MarketPorts } from './market.ts';
@@ -85,6 +98,9 @@ const fetchText = async (url: string): Promise<string | null> => {
   return text.slice(0, METADATA_MAX_BYTES);
 };
 
+/* ★ The freeze screen (freeze-check.ts): every coin push's screens ask it, cut at 1.5 s. No key: off, said once. */
+useFreezeLookup(createFreezeLookup({ apiKey: cfg.freezeKey, fetch: globalThis.fetch, now: Date.now, policy: P.launch.screens.freeze, log: (msg, f) => log('info', msg, f) }));
+
 /* ★ The pot (pot.ts): the provider's wallet list (app secret only, no signing key here) and the chain's balance read. */
 const potChain = cfg.rpcUrl === null ? null : chainClient({ launchpadBaseUrl: '', rpcUrl: cfg.rpcUrl, fetch: globalThis.fetch });
 const potWallets = cfg.pot.appSecret === null ? null : walletApi({ appId: cfg.appId, appSecret: cfg.pot.appSecret, fetch: globalThis.fetch });
@@ -116,8 +132,91 @@ const onPushed = async (c: { address: string; symbol: string; itemId: string | n
   }
 };
 
+/* ★ THE PUBLIC CALLOUT SENDER (pump-callout.ts): its own one-connection pool, its own loop, fed by the deliverer's
+   hook without a wait. No PUMP_CALLOUT_SECRET: a dry run that logs the text it would post. The key is never logged. */
+const calloutPool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 1, idleTimeoutMillis: IDLE_CLIENT_MS, application_name: 'insidor-notify-callout', keepAlive: true, query_timeout: 10_000, connectionTimeoutMillis: 8_000 });
+calloutPool.on('error', (e) => log('error', 'callout database connection dropped', { err: e.message.slice(0, 200) }));
+const calloutDb = { query: async <R>(sql: string, params?: readonly unknown[]) => (await calloutPool.query(sql, params as unknown[])).rows as R[] };
+const calloutLive = (() => {
+  const secret = process.env['PUMP_CALLOUT_SECRET']?.trim() ?? '';
+  if (secret === '') return null;
+  if (cfg.rpcUrl === null || cfg.pot.tradeUrl === null) {
+    log('error', 'pump callout: the key is set but the chain or the trade service is not; dry run');
+    return null;
+  }
+  try {
+    const key = calloutKey(secret);
+    const rpcUrl = cfg.rpcUrl;
+    const chain = chainClient({ launchpadBaseUrl: '', rpcUrl, fetch: globalThis.fetch });
+    return {
+      key,
+      board: calloutBoard({ key, fetch: globalThis.fetch, now: Date.now, timeoutMs: 20_000 }),
+      trader: tradeServiceTrader(cfg.pot.tradeUrl, globalThis.fetch, 30_000),
+      chain: { landed: async (sig: string) => chain.landed(sig), solBalance: (a: string) => solBalanceOf(rpcUrl, globalThis.fetch, a) },
+    };
+  } catch (e) {
+    log('error', 'pump callout: the key could not be read; dry run', { err: e instanceof Error ? e.message : 'error' });
+    return null;
+  }
+})();
+const openRouterKey = process.env['OPENROUTER_API_KEY']?.trim() ?? '';
+/* The post's real reach at the push (attention.ts): the runner's X client and key, one lookup per push taken, with
+   its whole wait bounded by policy; the reading is stored through the runner's own write path. No key: stored only. */
+const xKey = process.env['X_API_KEY']?.trim() ?? '';
+const xLookupFn = (() => {
+  if (xKey === '') return null;
+  try {
+    return xLookup(httpClient({ apiKey: xKey, baseUrl: process.env['X_API_BASE']?.trim() || DEFAULT_BASE_URL, fetch: globalThis.fetch, timeoutMs: P.pumpCallout.attention.lookupTimeoutMs }), Date.now);
+  } catch (e) {
+    log('error', 'pump callout: the X key could not be used; stored reach only', { err: e instanceof Error ? e.message.slice(0, 200) : 'error' });
+    return null;
+  }
+})();
+const calloutObservations = new PgObservationRepo(calloutDb);
+const calloutReadings = new PgReadingsRepo(calloutDb);
+/* The swarm's winner D04 beside the trigger, in shadow: logged and kept in people.pump_callout_shadow, never posted. */
+const calloutShadow = createShadow({ db: calloutDb, policy: P.pumpCallout.shadowD04, maxLateMinutes: P.pumpCallout.maxLateMinutes, now: Date.now, log: (level, msg, f = {}) => log(level, msg, f) });
+const callouts = createSender({
+  shadow: calloutShadow,
+  db: calloutDb,
+  policy: P.pumpCallout,
+  now: Date.now,
+  random: Math.random,
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  log: (level, msg, f = {}) => log(level, msg, f),
+  live: calloutLive,
+  forceDry: process.env['PUMP_CALLOUT_DRY_RUN']?.trim() === 'on',
+  rewrite: openRouterKey === '' ? null : { apiKey: openRouterKey, model: process.env['PUMP_CALLOUT_MODEL']?.trim() || 'google/gemini-3.8-flash', fetch: globalThis.fetch, timeoutMs: 20_000 },
+  attention: (itemId) =>
+    readAttention(
+      {
+        db: calloutDb,
+        policy: P.pumpCallout,
+        kinetics: DEFAULT_POLICY.kinetics,
+        lookup: xLookupFn,
+        store: {
+          latestForItems: async (ids) => calloutObservations.latestForItems(ids as never) as never,
+          append: (obs) => calloutObservations.append(obs),
+          noteViews: (rows) => calloutReadings.noteViews(rows),
+        },
+        now: Date.now,
+        log: (level, msg, f = {}) => log(level, msg, f),
+      },
+      itemId,
+    ),
+  alarm: async (what, facts) => {
+    const owners = await ownerIds(calloutDb, DEFAULT_POLICY.owner.wallets);
+    const hour = new Date().toISOString().slice(0, 13);
+    for (const userId of owners) await queueAlert(calloutDb, { userId, kind: 'outage', subject: `callout|${String(facts['reason'] ?? '')}|${hour}`, rung: 0, facts: { what, ...facts }, href: '/#/alerts' });
+  },
+});
+log('info', 'pump callout sender', { on: P.pumpCallout.on, trigger: P.pumpCallout.trigger, postReach: xLookupFn === null ? 'no X key: stored counts only' : 'one lookup a push', shadow: P.pumpCallout.shadowD04.on ? 'd04' : 'off', mode: callouts.mode().why, wallet: calloutLive?.key.address ?? null, rewrite: openRouterKey === '' ? 'no key: plain template' : 'on' });
+/* Whether the board can be reached from this host at all (an unsigned read: 401 is reachable, a 403 page is the edge blocking). */
+void probeBoard(globalThis.fetch, 'So11111111111111111111111111111111111111112', 10_000).then((r) => log('info', 'pump callout: board reachability', r));
+
 const deps = {
   db,
+  onDelivered: callouts.onDelivered,
   pot: potEnv,
   identity: privyIdentity({ appId: cfg.appId }),
   push,
@@ -168,6 +267,8 @@ if (cfg.notifyOn) {
   /* ★ An older coin that woke when its poster posted again (comeback-push.ts, Policy.runnerLink.comeback): pushed once per post and coin. */
   every(P.pipelineLoopMs, 'subject news alerts', () => queueSubjectNews(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
   every(P.pipelineLoopMs, 'comeback alerts', () => queueComebacks(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
+  /* ★ An older coin a fresh, widely seen post is about (news-push.ts, Policy.notify.launch.newsPush, v324): pushed once per post and coin. */
+  every(P.pipelineLoopMs, 'news alerts', () => queueNewsPushes(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
   every(P.pipelineLoopMs, 'pvp race alerts', () => queueRaces(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f) }));
   /* Every pick (launch.ts queuePicks), only to the people who switched it on. */
   every(P.pipelineLoopMs, 'every pick alerts', () => queuePicks(db, { policy: P, now: Date.now, quotes, log: (msg, f) => log('info', msg, f), onPushed }));
@@ -179,6 +280,8 @@ if (cfg.notifyOn) {
     return 0;
   });
   every(P.pot.sellLoopMs, 'pot sells', () => runPotSells(db, P.pot, potEnv, Date.now()));
+  /* The public callout sender's own loop (pump-callout.ts): never inside the deliverer's. */
+  every(P.pumpCallout.loopMs, 'pump callouts', () => callouts.tick());
   /* The notification design (2026-10-18): For You posts and new narratives blowing up, starred narratives' speed and big accounts. */
   every(P.pipelineLoopMs, 'blowing up alerts', () => checkBlowingUp(db, DEFAULT_POLICY, Date.now()));
   every(P.pipelineLoopMs, 'starred narrative alerts', () => checkStarred(db, P, Date.now()));

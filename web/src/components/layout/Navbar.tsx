@@ -152,9 +152,7 @@ export function Navbar() {
                 <AssetIcon name="wallet" size={20} />
                 <span className="inline-flex items-baseline gap-1 tabular-nums">
                   <span className="inline-grid justify-items-start align-baseline">
-                    <span aria-hidden className="pointer-events-none invisible col-start-1 row-start-1 select-none">
-                      {sol(balance, 1).replace(/\d/g, '0')}
-                    </span>
+                    <span aria-hidden data-mask={sol(balance, 1).replace(/\d/g, '0')} className="pointer-events-none invisible col-start-1 row-start-1 select-none before:content-[attr(data-mask)]" />
                     <RollText className="col-start-1 row-start-1">{sol(balance, 1)}</RollText>
                   </span>
                   <span className="text-fg-3">SOL</span>

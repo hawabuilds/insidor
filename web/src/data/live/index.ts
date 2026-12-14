@@ -73,3 +73,16 @@ import { live as state } from './store'
 export const inUsd = (solAmount: number | null | undefined): number | null =>
   solAmount == null || state.solUsd === null ? null : solAmount * state.solUsd
 export { postPictures, prepareCoin, prepareNarrative, preparePost } from './prepare'
+export {
+  GECKO_CREDIT,
+  GECKO_CREDIT_URL,
+  ensureGecko,
+  getGecko,
+  type GeckoCheck,
+  type GeckoCreator,
+  type GeckoMissing,
+  type GeckoReply,
+  type GeckoTrader,
+  type GeckoTraders,
+  type GeckoWhy,
+} from './gecko'

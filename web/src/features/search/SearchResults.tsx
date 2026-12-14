@@ -1,7 +1,7 @@
 import { CornerDownLeft } from 'lucide-react'
 import { Avatar, Change, CoinImage, NarrativeThumb } from '@/components/shared/Avatar'
 import { CoinStatus } from '@/components/shared/CoinBadges'
-import { compact, shortAddress, usd } from '@/lib/format'
+import { cap, compact, shortAddress, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
@@ -68,7 +68,7 @@ export function SearchResultsList({
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1 whitespace-nowrap">
                   <span className="text-12 leading-4 font-normal text-fg lg:font-medium">
-                    {usd(t.mcap)} <span className="font-normal text-fg-3">MC</span>
+                    {cap(t.mcap)} <span className="font-normal text-fg-3">MC</span>
                   </span>
                   <Change value={t.change24h} />
                 </div>

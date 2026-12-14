@@ -8,9 +8,10 @@ const CARD = `pointer-events-none z-50 w-max animate-pop-in rounded-[14px] bg-su
 
 /* Above its target by default; `below` for a target near the top of the screen (a coin page's header), where
    above would be cut off by the window. `float` draws it on the page's top layer, placed from the target's spot on
-   screen, for a target inside a box that clips what spills out of it (a coin page's Source card). Mouse only: a
-   phone never opens one. */
-export function Tooltip({ content, children, below, float, card }: { content: ReactNode; children: ReactNode; below?: boolean; float?: boolean; card?: boolean }) {
+   screen, for a target inside a box that clips what spills out of it (a coin page's Source card). `end` (with `float`) lines its right edge up with the target's,
+   for a target at a column's right edge (the coin page's GT Score chip), where centring would push half the card
+   off the window. Mouse only: a phone never opens one. */
+export function Tooltip({ content, children, below, float, card, end }: { content: ReactNode; children: ReactNode; below?: boolean; float?: boolean; card?: boolean; end?: boolean }) {
   const look = card ? CARD : TIP
   const [open, setOpen] = useState<DOMRect | null>(null)
   const t = useRef<number | undefined>(undefined)
@@ -28,8 +29,8 @@ export function Tooltip({ content, children, below, float, card }: { content: Re
           createPortal(
             <span
               role="tooltip"
-              className={`fixed -translate-x-1/2 ${below ? '' : '-translate-y-full'} ${look}`}
-              style={{ left: open.left + open.width / 2, top: below ? open.bottom + 8 : open.top - 8 }}
+              className={`fixed ${end ? '-translate-x-full' : '-translate-x-1/2'} ${below ? '' : '-translate-y-full'} ${look}`}
+              style={{ left: end ? open.right : open.left + open.width / 2, top: below ? open.bottom + 8 : open.top - 8 }}
             >
               {content}
             </span>,
@@ -119,9 +120,10 @@ export function LiveNum({
         align === 'right' ? 'justify-items-end' : 'justify-items-start'
       } ${className}`}
     >
-      <span aria-hidden className="pointer-events-none invisible col-start-1 row-start-1 select-none">
-        {mask}
-      </span>
+      {/* The width-holding zeros are drawn by CSS from an attribute, never as text: as text, "$0.0M MC" sat in the
+          page beside the real "$3.4M MC", and anything that reads a page's words (a page reader, translation, copy,
+          a judge's agent) took the zeros for the cap (desktop Just matched, $TWO, 14 Dec). */}
+      <span aria-hidden data-mask={mask} className="pointer-events-none invisible col-start-1 row-start-1 select-none before:content-[attr(data-mask)]" />
       <span className="col-start-1 row-start-1">{children}</span>
     </span>
   )

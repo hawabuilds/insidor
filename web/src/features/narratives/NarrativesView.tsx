@@ -22,7 +22,7 @@ import { BuyButton, CoinFooter, EngagementRow, PostHeader } from '@/features/pos
 import { usePushTransition } from '@/hooks/useEdgeSwipeBack'
 import { useInfiniteSlice } from '@/hooks/useInfiniteSlice'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { ago, compact, pct, sol, usd } from '@/lib/format'
+import { cap, ago, compact, pct, sol, usd } from '@/lib/format'
 import { narrativeService, type NarrativeMediaItem } from '@/services/narrativeService'
 import { postService, SOURCES } from '@/services/postService'
 import type { Post, SourceFilter, Token } from '@/types/domain'
@@ -159,7 +159,7 @@ function NarrativeList({
                         {topCoin ? (
                           <span className="ios-caption-2 inline-flex h-[19px] min-w-0 items-center justify-center gap-1 rounded-pill bg-raised px-1.5 font-normal text-fg-2 min-[360px]:px-2 lg:h-[18px] lg:text-10 lg:tracking-normal">
                             <span className="cap-trim truncate">${topCoin.ticker}</span>
-                            <span className="cap-trim hidden text-fg-4 sm:inline lg:hidden xl:inline">{usd(topCoin.mcap)}</span>
+                            <span className="cap-trim hidden text-fg-4 sm:inline lg:hidden xl:inline">{cap(topCoin.mcap)}</span>
                           </span>
                         ) : (
                           <span className="ios-caption-2 text-fg-5 lg:text-10 lg:leading-3 lg:tracking-normal">No coin</span>
@@ -207,7 +207,7 @@ function CoinLine({ token, kind }: { token: Token; kind: 'matched' | 'story' }) 
             <CoinStatus kind={kind} minimal />
           </span>
           <span className="flex items-center gap-2 text-fg-3">
-            <LiveNum>{`${usd(mcap)} MC`}</LiveNum>
+            <LiveNum>{`${cap(mcap)} MC`}</LiveNum>
             <Change value={token.change24h} />
           </span>
         </span>

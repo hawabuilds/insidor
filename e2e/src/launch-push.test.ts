@@ -167,13 +167,14 @@ test('★ a PvP on a post already pushed: only whom the first push reached are t
   await pick(made);
   await tie(made, ['link', 'name_judge']);
   assert.equal(await launches(), 0, 'not ahead of the first: nothing, and the post is not spent');
-  /* Now it is ahead: one PvP alert, to u1 alone, opening the post. */
+  /* Now it is ahead: one PvP alert, to u1 alone, opening the coin that passed — as every coin push does
+     (the owner, 2026-12-13, df52991e8; it opened the post before). */
   await post('x:sw', { address: made, ticker: 'MADE', cap: 51_000, launchedAgoMin: 10, racingCoins: race(made, 51_000, 12_000) });
   assert.equal(await launches(), 1, 'u1 only');
   assert.deepEqual(await deliver(), ['push']);
   assert.equal(sent.at(-1), "PvP on @x:sw's post: $MADE just passed $FIRST");
   const [row] = await db.query<{ user_id: string; body: string; href: string }>(`select user_id, body, href from people.alert where facts ->> 'pvpSwitch' = 'true'`);
-  assert.deepEqual(row, { user_id: 'u1', body: '$MADE $51K, $FIRST $12K. Tap to see both.', href: '/#/post/x%3Asw' });
+  assert.deepEqual(row, { user_id: 'u1', body: '$MADE $51K, $FIRST $12K. Tap to see both.', href: `/#/token/${encodeURIComponent(`solana:${made}`)}` });
   assert.equal(await launches(), 0, 'once per post');
   /* A later switch to a coin tied only by a name guess is not told. */
   const guessed = mint(83);

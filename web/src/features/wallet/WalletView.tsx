@@ -33,7 +33,7 @@ import { inUsd, live, wantCaps } from '@/data/live'
 import { outcomeLine, sendSolFromDialog } from '@/features/trading/orders'
 import { SolGlyph } from '@/features/trading/TradePanel'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { compact, multiple, pct, shortAddress, sol, usd } from '@/lib/format'
+import { cap, compact, multiple, pct, shortAddress, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { tradingService } from '@/services/tradingService'
 import { useAutoBuy } from '@/session/autobuy'
@@ -749,7 +749,7 @@ export function WalletView() {
                           <div className="flex min-w-0 flex-col gap-1.5">
                             <span className="truncate text-14 font-medium leading-4 text-fg">${t.ticker}</span>
                             <span className="truncate text-12 leading-4 text-fg-3">
-                              {compact(p.tokens)} · {usd(liveMcap)} MC
+                              {compact(p.tokens)} · {cap(liveMcap)} MC
                             </span>
                           </div>
                         </div>

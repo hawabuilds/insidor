@@ -86,7 +86,7 @@ export const INSIDOR_FAQ: FaqItem[] = [
     id: 'not-advice',
     question: 'Is this financial advice?',
     answer:
-      'No. A matched coin is not a promise it will go up. Memecoins are volatile and you can lose everything you put in.',
+      'No. A matched coin is not a promise it will go up. Coins are volatile and you can lose everything you put in.',
   },
 ]
 

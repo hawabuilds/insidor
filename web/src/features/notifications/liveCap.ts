@@ -17,7 +17,7 @@
  * What breaks if changed carelessly: match a dollar amount that is not a cap ("$63.3K traded") and the
  * traded sum is replaced by a cap; drop the "at alert" label and an old number reads as current again.
  */
-import { usd } from '@/lib/format'
+import { cap, usd } from '@/lib/format'
 
 /** "$3.6K MC", "$13.6K cap": a dollar amount followed by the word for a market cap. */
 const CAP = /\$[\d.,]+[KMB]?\s(MC|cap)\b/g
@@ -25,6 +25,6 @@ const CAP = /\$[\d.,]+[KMB]?\s(MC|cap)\b/g
 export function liveCapText(text: string, capNow: number | null): string {
   const found = text.match(CAP)
   if (found === null) return text
-  if (found.length === 1 && capNow !== null) return text.replace(CAP, (_m, word: string) => `${usd(capNow)} ${word} now`)
+  if (found.length === 1 && capNow !== null && capNow > 0) return text.replace(CAP, (_m, word: string) => `${cap(capNow)} ${word} now`)
   return text.replace(CAP, (m) => `${m} at alert`)
 }

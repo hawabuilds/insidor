@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Alerts: the list, settings, devices and web push, and the checks that fire them — prices, curves, and the pipeline's rising posts and narratives. Push goes out only with NOTIFY=on.",
+  "description": "Alerts: the list, settings, devices and web push, and the checks that fire them \u2014 prices, curves, and the pipeline's rising posts and narratives. Push goes out only with NOTIFY=on.",
   "main": "./src/main.ts",
   "exports": {
     ".": "./src/routes.ts",
@@ -21,7 +21,9 @@
     "@insidor/core": "workspace:*",
     "@insidor/identity-privy": "workspace:*",
     "@insidor/market-dexscreener": "workspace:*",
+    "@insidor/platform-x": "workspace:*",
     "@insidor/push-webpush": "workspace:*",
+    "@insidor/store": "workspace:*",
     "@insidor/venue-solana-pumpfun": "workspace:*",
     "pg": "^8.16.0"
   },

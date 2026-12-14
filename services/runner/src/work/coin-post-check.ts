@@ -13,6 +13,11 @@
  * within seconds; a judge call takes seconds of its own. Here, on its own loop, a slow host delays only
  * the next answer, never a match.
  *
+ * ★ A POST OF WORDS ONLY IS ASKED TOO (policy.v324, `postCheck.wordsOnly`; the owner, 2026-12-14, after $Solve's
+ * 1.2M-view text post was never asked): with the coin's picture alone and its own wording, stored under its own
+ * prompt id. Its "yes" lets the older-coin news push go (services/notify news-push.ts); its "no" takes no coin off
+ * a card (store repo coin-post-check.ts `refused`), so cards and the key-people push read exactly what they did.
+ *
  * ★ NO ANSWER IS NOT A NO. A dry run, the cap, a refused budget or a failed host leaves the pair unasked
  * (asked again later); an unreadable picture or a garbled reply is stored as null, which keeps the coin.
  *
@@ -55,7 +60,9 @@ export async function coinPostCheckPass(deps: CoinPostCheckDeps): Promise<CoinPo
   const asked = await deps.repo.countSince((Math.floor(now / DAY_MS) * DAY_MS) as Millis);
   const room = Math.min(P.perPass, P.perDay - asked);
   if (room <= 0) return none;
-  const due = await deps.repo.due((now - P.withinMs) as Millis, room);
+  /* A post of words only is asked too when the policy says so and the judge has the words-only wording (policy.v324). */
+  const wordsOnly = P.wordsOnly && deps.judge.wordsPromptId !== undefined;
+  const due = await deps.repo.due((now - P.withinMs) as Millis, room, wordsOnly);
   if (due.length === 0) return none;
 
   const judge = deps.judge;
@@ -67,11 +74,12 @@ export async function coinPostCheckPass(deps: CoinPostCheckDeps): Promise<CoinPo
         const result = await judge.check(
           {
             coin: { name: d.coinName, ticker: d.coinTicker, description: d.coinDescription, linkedText: d.linkedText, picture: image(d.coinPicture) },
-            post: { text: d.postText, picture: image(d.postPicture) },
+            post: { text: d.postText, picture: d.postPicture === null ? null : image(d.postPicture) },
           },
           { capUsd: deps.policy.budget.supplierLines.judge, spentUsd: 0, maxCalls: 1, deadline: (now + CHECK_DEADLINE_MS) as Millis },
         );
-        await deps.repo.record(d.itemId, d.address, result.value, judge.promptId, judge.id, result.spend.usd, deps.now());
+        const promptId = d.postPicture === null ? (judge.wordsPromptId ?? judge.promptId) : judge.promptId;
+        await deps.repo.record(d.itemId, d.address, result.value, promptId, judge.id, result.spend.usd, deps.now());
         return { answer: result.value, usd: result.spend.usd };
       } catch (e) {
         if (e instanceof BudgetRefused) deps.log.warn('coin-post check paused for budget', {});

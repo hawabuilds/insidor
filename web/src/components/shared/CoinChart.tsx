@@ -11,10 +11,12 @@
  * ★ WHAT IS DRAWN IS WHAT TRADED. Candles and volume are the read's (services/read own-market.ts),
  *   with each live trade laid over the last one (store.ts `withLive`). Volume is drawn only when every
  *   bar of the view carries it (series.ts `coinBars`): a gap would read as nothing traded.
- * ★ ONLY FACTS ON THE CHART: when the coin was created, when its post was posted, the keyhole pin
+ * ★ ONLY FACTS ON THE CHART: the keyhole pin
  *   where Insidor notified it, and a pin for every later push we sent about it (a comeback, an every-pick
  *   push) carrying the picture of the account whose post set it off (the owner, 2026-12-12, design A,
  *   after $Grokia's comeback push left no mark). No trader faces, no drawing tools, no indicators.
+ * ★ A CHART THE MARKET SOURCE DREW SAYS SO: "Data by Coingecko API" under it, only then (services/read market.ts
+ *   decides whose data answers and says so in `drawnBy`; series.ts `coinBars` reads it for the view shown).
  * ★ LOCAL TIME. The library labels its axis in UTC; every time is shifted by this browser's offset
  *   before it goes in (`toChart`), so the axis, the crosshair and the markers all read local time.
  *
@@ -43,9 +45,10 @@ import {
 } from 'lightweight-charts'
 import { useLiveMcap } from '@/app/providers/StoreProvider'
 import { Avatar } from '@/components/shared/Avatar'
+import { GeckoCredit } from '@/components/shared/GeckoCredit'
 import { CALLS, FULL_READ, coinBars, fetchTimeframe, getCoinDetail, pictureFallback, type ChartView, type CoinBar } from '@/data/live'
 import { alertPins, alertWhen, isPhoneWidth, placePopup, POPUP_PLAYING_PX, popupWidth, popupWords, sinceMultiple, type CoinAlert } from '@/lib/alerts'
-import { ago, multiple, multipleDown, usd } from '@/lib/format'
+import { cap, ago, multiple, multipleDown, usd } from '@/lib/format'
 import { postService } from '@/services/postService'
 import type { Post, Token } from '@/types/domain'
 
@@ -114,7 +117,7 @@ export function CoinChart({
   /** When the coin's source post was posted (ms); null draws no Posted marker. */
   postedAt: number | null
 }) {
-  const { bars, barSecs, hasVolume, why, readCandles } = coinBars(token, view, step)
+  const { bars, barSecs, hasVolume, why, readCandles, byMarket, streaming } = coinBars(token, view, step)
   const full = view === 'all' && readCandles !== null && readCandles >= FULL_READ && fetchTimeframe('all', token.ageMin, step) !== '1D'
   useEffect(() => {
     if (full) onFullRead()
@@ -149,14 +152,13 @@ export function CoinChart({
       scale={scale}
       height={height}
       format={format}
-      createdAt={createdAt}
-      postedAt={postedAt}
-      coinLogo={token.logo ?? null}
       callAt={callAt}
       callMcap={callMcap}
       peakX={peakX}
       alerts={pins.later}
       nowCap={nowCap}
+      credit={byMarket}
+      streaming={streaming}
     />
   )
 }
@@ -171,14 +173,13 @@ function Plot({
   scale,
   height,
   format,
-  createdAt,
-  postedAt,
-  coinLogo,
   callAt,
   callMcap,
   peakX,
   alerts,
   nowCap,
+  credit,
+  streaming,
 }: {
   bars: CoinBar[]
   barSecs: number
@@ -189,9 +190,6 @@ function Plot({
   scale: ScaleMode
   height: number
   format: (v: number) => string
-  createdAt: number | null
-  postedAt: number | null
-  coinLogo: string | null
   callAt: number | null
   callMcap: number | null
   peakX: number | null
@@ -199,6 +197,10 @@ function Plot({
   alerts: CoinAlert[]
   /** The coin's market cap now, for each pin's "since"; null when not known. */
   nowCap: number | null
+  /** The market source drew some of what is shown: its credit goes under the chart. */
+  credit: boolean
+  /** The last candle is moving on CoinGecko's streamed price (services/read gecko-stream.ts): the credit says "Live price". */
+  streaming: boolean
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -212,8 +214,6 @@ function Plot({
   const [hover, setHover] = useState<Readout | null>(null)
   const [layout, setLayout] = useState(0)
   const pinRef = useRef<HTMLDivElement>(null)
-  const createdRef = useRef<HTMLDivElement>(null)
-  const postedRef = useRef<HTMLDivElement>(null)
   const [pinOpen, setPinOpen] = useState(false)
   const alertRefs = useRef(new Map<number, HTMLDivElement>())
   const [alertOpen, setAlertOpen] = useState<number | null>(null)
@@ -390,31 +390,6 @@ function Plot({
       el.style.left = `${Math.round(x)}px`
       if (y !== undefined) el.style.top = `${Math.round(y)}px`
     }
-    /* The two axis marks: each kept whole inside the plot (its point, `--at`, still on its moment), and
-       when they would overlap, Posted keeps only its ring (its hover still gives the time). */
-    const mark = (el: HTMLDivElement | null, x: number | null): DOMRect | null => {
-      if (!el) return null
-      if (x === null || x < 0 || x > width) {
-        el.style.visibility = 'hidden'
-        return null
-      }
-      el.dataset.tight = ''
-      const w = el.offsetWidth
-      const anchor = el.dataset.anchor === 'start' ? 9 : w / 2
-      const left = Math.max(0, Math.min(width - w, x - anchor))
-      el.style.left = `${Math.round(left)}px`
-      el.style.setProperty('--at', `${Math.round(x - left)}px`)
-      el.style.visibility = 'visible'
-      return new DOMRect(left, 0, w, 1)
-    }
-    const created = mark(createdRef.current, createdAt === null ? null : xOf(createdAt))
-    const posted = mark(postedRef.current, postedAt === null ? null : xOf(postedAt))
-    if (created && posted && posted.left < created.right + 6 && created.left < posted.right + 6 && postedRef.current) {
-      postedRef.current.dataset.tight = '1'
-      const x = posted.left + parseFloat(postedRef.current.style.getPropertyValue('--at'))
-      postedRef.current.style.left = `${Math.round(x - 5)}px`
-      postedRef.current.style.setProperty('--at', '5px')
-    }
     if (callAt !== null) {
       const b = callAt >= firstMs ? barAt(callAt) : undefined
       const y = b ? price.priceToCoordinate(mode === 'candle' ? b.h : b.c) : null
@@ -427,7 +402,7 @@ function Plot({
       place(alertRefs.current.get(a.at) ?? null, b ? xOf(a.at) : null, y === null ? null : Math.max(PIN_PX + PIN_STEM, y) - PIN_PX - PIN_STEM)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- alertKey stands for the alerts
-  }, [layout, bars, barSecs, mode, createdAt, postedAt, callAt, alertKey])
+  }, [layout, bars, barSecs, mode, callAt, alertKey])
 
   useEffect(() => {
     if (!pinOpen) return
@@ -451,7 +426,7 @@ function Plot({
   const tone = shown.bar.c >= shown.bar.o ? 'text-up' : 'text-down'
   const READOUT_H = 24
   return (
-    <div style={{ height }} className="flex w-full flex-col select-none">
+    <div style={{ height }} className="relative flex w-full flex-col select-none">
       <div className="mb-1 flex min-h-5 flex-wrap items-center gap-x-4 gap-y-1 pl-1 text-12 leading-4 tabular-nums" style={{ minHeight: READOUT_H - 4 }}>
         {mode === 'candle' ? (
           (['O', 'H', 'L', 'C'] as const).map((k) => (
@@ -473,8 +448,6 @@ function Plot({
       </div>
       <div className="relative min-h-0 flex-1 cursor-crosshair touch-pan-y" onDoubleClick={fitView}>
         <div ref={hostRef} className="absolute inset-0" />
-        <CreatedMark refEl={createdRef} when={createdAt} logo={coinLogo} />
-        <PostedMark refEl={postedRef} when={postedAt} />
         {callAt !== null && (
           <div
             ref={pinRef}
@@ -498,7 +471,7 @@ function Plot({
             <span className="pointer-events-none absolute bottom-full mb-2 w-max translate-y-1 rounded-[10px] bg-surface px-2.5 py-2 opacity-0 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.75),0_4px_12px_-2px_rgba(0,0,0,0.45)] ring-1 ring-line transition-[opacity,transform] duration-150 group-hover/call:translate-y-0 group-hover/call:opacity-100 group-data-[open]/call:translate-y-0 group-data-[open]/call:opacity-100 group-data-[side=left]/call:left-0 group-data-[side=right]/call:right-0">
               <span className="block text-12 leading-4 text-fg-3">Notified {ago((Date.now() - callAt) / 60_000)} ago</span>
               <span className="mt-1 flex items-baseline gap-2.5 text-[13px] leading-4 tabular-nums">
-                <span className="text-fg">{callMcap !== null ? usd(callMcap) : '—'}</span>
+                <span className="text-fg">{cap(callMcap)}</span>
                 {peakX !== null && (
                   <span>
                     <span className="text-up">{multiple(peakX)}</span> <span className="text-fg-3">peak</span>
@@ -524,6 +497,11 @@ function Plot({
           />
         ))}
       </div>
+      {/* ★ CREDITED ONLY WHEN THE MARKET SOURCE DREW IT (services/read market.ts `drawnBy`): our own candles first, then
+          CoinGecko's GeckoTerminal for what ours do not hold. It hangs just under the chart, in the space that was
+          already there, so the chart keeps its full height (the owner, 2026-12-14: the first version shrank the chart and
+          the space under it read as a new gap). */}
+      {credit && <GeckoCredit {...(streaming ? { lead: 'Live price' } : {})} className="absolute top-full left-0 pt-1 pl-1" />}
     </div>
   )
 }
@@ -693,8 +671,8 @@ function AlertPin({
         {/* Each part stays whole: on a phone's narrow card the line breaks between parts ("2.0× since" drops a
             line), never inside one, which left "at" alone under "Alerted 16:59". */}
         <span className={`flex flex-wrap items-baseline gap-x-1 text-[10px] leading-[13px] tabular-nums ${alerted && face ? (playing !== null ? 'mt-1.5' : 'mt-[5px]') : ''}`}>
-          <span className="whitespace-nowrap text-fg-3">Alerted {when}{alert.marketCapUsd !== null ? ' at' : ''}</span>
-          {alert.marketCapUsd !== null && <span className="whitespace-nowrap text-fg">{usd(alert.marketCapUsd)}</span>}
+          <span className="whitespace-nowrap text-fg-3">Alerted {when}{alert.marketCapUsd !== null && alert.marketCapUsd > 0 ? ' at' : ''}</span>
+          {alert.marketCapUsd !== null && alert.marketCapUsd > 0 && <span className="whitespace-nowrap text-fg">{cap(alert.marketCapUsd)}</span>}
           {since !== null && <span className="ml-auto whitespace-nowrap text-up">{multipleDown(since)} since</span>}
         </span>
       </span>
@@ -816,49 +794,3 @@ function PopupThumb({ src, height, onPlay }: { src: string; height: number; onPl
   )
 }
 
-/** Height of the library's time-axis row, where the two markers sit over the tick labels. */
-const AXIS_ROW = 26
-
-/*
- * ★ COIN CREATED, AS OPTION B DREW IT (the owner, 2026-12-11: "i like the way coin created looks in B
- * … below the chart"): the coin's own logo, "Coin created" and the day, sitting in the time-axis row
- * on a canvas-coloured backing so the tick label under it never shows through. Hover gives the exact
- * time. Hidden when the moment is off screen or before the first bar held.
- */
-function CreatedMark({ refEl, when, logo }: { refEl: React.RefObject<HTMLDivElement | null>; when: number | null; logo: string | null }) {
-  if (when === null) return null
-  const d = new Date(when)
-  return (
-    <div ref={refEl} data-anchor="start" className="pointer-events-none absolute bottom-0 z-[1]" style={{ height: AXIS_ROW, visibility: 'hidden' }}>
-      <span
-        title={`Coin created ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`}
-        className="pointer-events-auto flex h-full items-center gap-1.5 bg-canvas pr-6 text-[11px] leading-4 whitespace-nowrap text-fg-2"
-      >
-        {logo ? <img src={logo} alt="" className="size-4 rounded-[4px] object-cover" draggable={false} /> : <span className="size-1.5 rounded-full bg-fg-4" />}
-        Coin created <span className="text-fg-4">{dayWords(when)}</span>
-      </span>
-    </div>
-  )
-}
-
-/* POSTED, AS OPTION A DREW IT: a small hollow ring on the axis line and "Posted 08:23" under it. */
-function PostedMark({ refEl, when }: { refEl: React.RefObject<HTMLDivElement | null>; when: number | null }) {
-  if (when === null) return null
-  const d = new Date(when)
-  return (
-    <div ref={refEl} className="group/posted pointer-events-none absolute bottom-0 z-[2]" style={{ height: AXIS_ROW + 5, visibility: 'hidden' }}>
-      <span
-        aria-hidden
-        title={`Posted ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`}
-        className="pointer-events-auto block size-[9px] rounded-full bg-canvas ring-[1.5px] ring-fg-3"
-        style={{ marginLeft: 'calc(var(--at, 50%) - 4.5px)' }}
-      />
-      <span
-        title={`Posted ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`}
-        className="pointer-events-auto mt-0.5 block bg-canvas px-1 text-[11px] leading-4 whitespace-nowrap text-fg-2 group-data-[tight=1]/posted:hidden"
-      >
-        Posted <span className="text-fg-4">{pad2(d.getHours())}:{pad2(d.getMinutes())}</span>
-      </span>
-    </div>
-  )
-}

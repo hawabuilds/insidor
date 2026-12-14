@@ -7,7 +7,7 @@ import { CoinStatus } from '@/components/shared/CoinBadges'
 import { Button } from '@/components/ui/Button'
 import { SmoothCollapse } from '@/components/ui/Primitives'
 import { Squircle } from '@/components/ui/Squircle'
-import { age, usd } from '@/lib/format'
+import { cap, age, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import type { Post } from '@/types/domain'
 
@@ -67,7 +67,7 @@ export function ChooseCoin({ post, onDone }: { post: Post; onDone: () => void })
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1 whitespace-nowrap">
                   <span className="text-12 leading-4 font-normal text-fg lg:font-medium">
-                    {usd(t.mcap)} <span className="font-normal text-fg-3">MC</span>
+                    {cap(t.mcap)} <span className="font-normal text-fg-3">MC</span>
                   </span>
                   <Change value={t.change24h} />
                 </div>

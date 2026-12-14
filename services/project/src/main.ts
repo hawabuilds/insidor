@@ -33,7 +33,8 @@ import { holdArchiveFrom, keepLogoHold, restoreLogoHold } from './logo-hold-arch
 import { projectRisingFeeds } from './rising.ts';
 import { keepFeedHistory } from './feed-history.ts';
 import { announceBoard } from './notify.ts';
-import { projectFeedSource, projectLaunch } from './project.ts';
+import { readFeedSource } from './feed-source.ts';
+import { projectLaunch } from './project.ts';
 import type { ProjectOptions } from './project.ts';
 import { WireLeakError } from './wire.ts';
 import type { WireCoinLink, WireLaunch } from './wire.ts';
@@ -224,15 +225,14 @@ async function main(): Promise<void> {
          The chain set comes from the store rather than from a constant here: `chains()`
          exists so no service has to type a chain's name, which is the first step of the
          leak the vocabulary gate stops one layer up. */
+      /* ★ JUDGED AGAINST A CLOCK READ AFTER THE ASKING, not the frame's `nowMs` from 10+ minutes
+         earlier: against that one every recent hearing was a future instant and the rail read not
+         live over a healthy feed (feed-source.ts). */
       const assets = new PgAssetRepo(db);
-      let lastHeardAtMs: number | null = null;
-      let heardOnEvery = true;
-      for (const chain of await assets.chains()) {
-        const heard = await assets.lastHeardAt(chain);
-        if (heard === null) heardOnEvery = false;
-        else lastHeardAtMs = lastHeardAtMs === null ? heard : Math.min(lastHeardAtMs, heard);
-      }
-      const source = projectFeedSource(heardOnEvery ? lastHeardAtMs : null, options);
+      const source = await readFeedSource(
+        { chains: () => assets.chains(), lastHeardAt: (chain) => assets.lastHeardAt(chain), clock: () => Date.now() },
+        options,
+      );
 
       const launchTick = await nextLaunchTick(db, LAUNCH_FEED_ID);
       const launchRows = await writeLaunches(db, LAUNCH_FEED_ID, launchTick, launches, source);

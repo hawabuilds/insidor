@@ -50,7 +50,7 @@ import type { NarrativeReviewAnswer, NarrativeReviewPort, NarrativeSide, ReviewP
 import type { Frame } from '@insidor/judge-anthropic';
 import { SAME_SUBJECT_SCHEMA, decodeSameSubject } from '@insidor/judge-anthropic/client.ts';
 import { NAME_INSTRUCTIONS, NAME_PROMPT_SHA, NAME_SYSTEM, decodeNames, namePosts, nameRequestBody } from '@insidor/judge-anthropic/name-guess.ts';
-import { COIN_POST_PROMPT, NARRATIVE_REVIEW_PROMPT, SAME_CHARACTER_PROMPT, SAME_NARRATIVE_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
+import { COIN_POST_PROMPT, COIN_POST_WORDS_PROMPT, NARRATIVE_REVIEW_PROMPT, SAME_CHARACTER_PROMPT, SAME_NARRATIVE_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
 import { TRANSLATE_PROMPT_SHA, decodeTranslations, outcomeOf, translateRequestBody } from '@insidor/judge-anthropic/translate.ts';
 import { mergeSpend, metered, type PriceBook } from '@insidor/meter';
 import { BudgetRefused, VendorUnavailable } from '@insidor/vendor-kit';
@@ -412,7 +412,7 @@ export function openSameCharacter(deps: OpenQuestionDeps, maxOutputTokens: numbe
 const POST_TEXT_CHARS = 400;
 const COIN_TEXT_CHARS = 300;
 
-/** The template with each side's words in place; a field we do not hold is "(none)". */
+/** The template with each side's words in place; a field we do not hold is "(none)". A post with no picture gets the words-only template. */
 export function coinPostText(s: CoinPostSides): string {
   const cut = (t: string | null, n: number, none: string): string => {
     const v = t === null ? '' : t.replace(/\s+/g, ' ').trim().slice(0, n);
@@ -426,13 +426,16 @@ export function coinPostText(s: CoinPostSides): string {
     post_text: cut(s.post.text, POST_TEXT_CHARS, '(no text)'),
   };
   /* One pass over the template, so a coin's own words carrying "{{post_text}}" are never filled in. */
-  return COIN_POST_PROMPT.text.replace(/\{\{(\w+)\}\}/g, (all, k: string) => fields[k] ?? all);
+  const template = s.post.picture === null ? COIN_POST_WORDS_PROMPT.text : COIN_POST_PROMPT.text;
+  return template.replace(/\{\{(\w+)\}\}/g, (all, k: string) => fields[k] ?? all);
 }
 
 /**
  * The coin-and-post question (contracts ports/judge.ts `CoinPostCheckPort`): both pictures read
  * first, before any money moves — either unreadable, or a model that reads none, comes back null
- * with no call. A host error is booked and THROWN, as the same-subject question's is.
+ * with no call. A host error is booked and THROWN, as the same-subject question's is. A post of
+ * words only (policy.v324) is asked with the coin's picture alone by the words-only template, and
+ * says so by `wordsPromptId`, so its answers never pass for the two-picture question's.
  */
 export function openCoinPostCheck(deps: OpenQuestionDeps): CoinPostCheckPort {
   const p = pricing(deps);
@@ -440,18 +443,22 @@ export function openCoinPostCheck(deps: OpenQuestionDeps): CoinPostCheckPort {
   return {
     id: `judge:${deps.vendor}/${deps.model.id}@coin-post-${COIN_POST_PROMPT.sha}`,
     promptId: `coin-post@${COIN_POST_PROMPT.sha}`,
+    wordsPromptId: `coin-post-words@${COIN_POST_WORDS_PROMPT.sha}`,
     async check(sides, _budget) {
       const at = deps.now();
       const nothing = { value: null, spend: mergeSpend([], { vendor: deps.vendor, endpoint: OPEN_COIN_POST_ENDPOINT, unit: 'per-call', estUnits: 1, at }, 'per-call') };
-      if (!deps.model.vision || sides.coin.picture.kind !== 'image' || sides.post.picture.kind !== 'image') return nothing;
-      const [fc, fp] = [await deps.client.frame(sides.coin.picture.uri), await deps.client.frame(sides.post.picture.uri)];
-      if (fc === null || fp === null) return nothing;
+      const postPicture = sides.post.picture;
+      if (!deps.model.vision || sides.coin.picture.kind !== 'image' || (postPicture !== null && postPicture.kind !== 'image')) return nothing;
+      const fc = await deps.client.frame(sides.coin.picture.uri);
+      /* A post of words only is asked with the coin's picture alone (the words-only template says so). */
+      const fp = postPicture === null ? null : await deps.client.frame(postPicture.uri);
+      if (fc === null || (postPicture !== null && fp === null)) return nothing;
       const messages = {
         max_tokens: deps.judge.pairMaxOutputTokens,
         messages: [{ role: 'user', content: [
           { type: 'text', text: coinPostText(sides) },
           imagePart(fc),
-          imagePart(fp),
+          ...(fp === null ? [] : [imagePart(fp)]),
         ] }],
         output_config: { format: { type: 'json_schema', schema: SAME_SUBJECT_SCHEMA } },
       };

@@ -13,7 +13,7 @@ export function Pills<T extends string>({
   full = false,
   className = '',
 }: {
-  items: { value: T; label: ReactNode; title?: string; count?: number }[]
+  items: { value: T; label: ReactNode; title?: string; count?: number | string }[]
   value: T
   onChange: (v: T) => void
   size?: 'xs' | 'md'

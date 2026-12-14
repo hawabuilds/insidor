@@ -175,6 +175,13 @@ export interface MarketData extends CoinSearch {
    * when the coin has none.
    */
   minutes(mint: string, beforeMs: number, options?: { readonly background?: boolean; readonly poolAddress?: string }): Promise<{ readonly pool: string | null; readonly candles: readonly FullCandle[] }>;
+  /**
+   * A pool's daily candles up to and including the day holding `beforeMs`, oldest first: one page of
+   * at most `CANDLE_LIMIT`, and never more than the vendor's six-month range per request. What a coin's
+   * history older than the one-day view's own read is paged from (services/read older-history.ts).
+   * Not kept here: the caller keeps closed days for good.
+   */
+  daysBefore(mint: string, poolAddress: string, beforeMs: number, options?: ReadOptions): Promise<readonly Candle[]>;
 }
 
 /** The vendor serves this many pages of a listing and no more. */
@@ -308,6 +315,11 @@ export function geckoterminal(config: GeckoConfig): MarketData {
       const before = Math.floor(beforeMs / 1000);
       const raw = await get(`/networks/solana/pools/${pool}/ohlcv/minute?aggregate=1&before_timestamp=${before}&limit=${CANDLE_LIMIT}&token=${mint}&currency=usd`, background);
       return { pool, candles: readFullCandles(raw) };
+    },
+
+    async daysBefore(mint, poolAddress, beforeMs, options) {
+      const before = Math.floor(beforeMs / 1_000);
+      return readCandles(await get(`/networks/solana/pools/${poolAddress}/ohlcv/day?aggregate=1&limit=${CANDLE_LIMIT}&before_timestamp=${before}&token=${mint}&currency=usd`, options?.background === true));
     },
 
     pool(mint) {

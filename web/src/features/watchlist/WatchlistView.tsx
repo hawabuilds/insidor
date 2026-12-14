@@ -32,7 +32,7 @@ import { EmptyState, LiveNum } from '@/components/ui/Primitives'
 import { SwipeRevealRow } from '@/components/ui/SwipeRevealRow'
 import { PostCard } from '@/features/posts/PostCard'
 import { ensureCoin, ensureNarrative, ensurePost, narrativeById, postById, tokenById, wantCaps } from '@/data/live'
-import { compact, usd } from '@/lib/format'
+import { cap, compact, usd } from '@/lib/format'
 import { useWatch, watchlist } from '@/session/watch'
 import { COULD_NOT_ASK } from '@/session/social'
 import { coinService } from '@/services/coinService'
@@ -217,7 +217,7 @@ export function WatchlistView({ embedded = false }: { embedded?: boolean } = {})
                         <span className="ios-footnote truncate text-fg-4 lg:text-12 lg:leading-4 lg:text-fg-5 lg:tracking-normal">{t.name}</span>
                       </div>
                       <div className="flex w-20 flex-col items-end gap-0.5 whitespace-nowrap tabular-nums">
-                        <span className="ios-footnote font-normal text-fg lg:text-12 lg:leading-4 lg:tracking-normal">{usd(coinService.getLiveMcap(t, tick), 2)}</span>
+                        <span className="ios-footnote font-normal text-fg lg:text-12 lg:leading-4 lg:tracking-normal">{cap(coinService.getLiveMcap(t, tick), 2)}</span>
                         <Change value={t.change24h} className="ios-caption-1 lg:text-12" />
                       </div>
                     </button>

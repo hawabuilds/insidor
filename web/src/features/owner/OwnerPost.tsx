@@ -25,7 +25,7 @@ import { Button } from '@/components/ui/Button'
 import { Squircle } from '@/components/ui/Squircle'
 import { read } from '@/data/live/read'
 import { Popup, PopupNote, useLoad } from '@/features/profile/PeopleParts'
-import { compact } from '@/lib/format'
+import { cap } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
 import { searchService } from '@/services/searchService'
@@ -84,7 +84,7 @@ export async function showPost(itemId: string): Promise<boolean> {
 function coinLine(post: Post): Record<string, string> {
   const t = post.tokenId ? coinService.getById(post.tokenId) : undefined
   if (!t) return { line: post.coinState ?? 'unknown' }
-  return { line: `$${t.ticker}${t.mcap !== null ? `, $${compact(t.mcap)} market cap` : ''}`, coinId: `solana:${t.id}` }
+  return { line: `$${t.ticker}${t.mcap !== null && t.mcap > 0 ? `, ${cap(t.mcap)} market cap` : ''}`, coinId: `solana:${t.id}` }
 }
 
 async function coinCall(post: Post, c: CoinCall, coin: string | null): Promise<void> {
@@ -221,7 +221,6 @@ function WhichCoin({ post, pickedCall, onClose }: { post: Post; pickedCall: Coin
 }
 
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
-const usd = (v: number | null): string | null => (v === null ? null : `$${compact(v)}`)
 const when = (ms: number): string => new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC'
 const gap = (ms: number): string => {
   const m = Math.round(Math.abs(ms) / 60_000)
@@ -340,7 +339,7 @@ export function PasteCoin({ post, onSaved }: { post: PostRef | (() => PostRef | 
                     {t.name} · {t.ca.slice(0, 4)}…{t.ca.slice(-4)}
                   </span>
                 </span>
-                <span className="shrink-0 text-12 leading-4 text-fg-2 tabular-nums">{t.mcap !== null ? `$${compact(t.mcap)}` : '—'}</span>
+                <span className="shrink-0 text-12 leading-4 text-fg-2 tabular-nums">{cap(t.mcap)}</span>
               </button>
             ))}
           </Squircle>
@@ -370,8 +369,8 @@ function Preview({ result, saving, onConfirm }: { result: Found; saving: boolean
           <span className="block truncate text-12 leading-4 text-fg-3">{c.ticker !== null ? `$${c.ticker}` : '— no ticker listed'}</span>
         </span>
       </div>
-      {fact('MC', usd(c.marketCapUsd) ?? '— not listed by the markets')}
-      {fact('Highest MC so far', usd(c.highestMarketCapUsd) ?? `— ${c.highestWhy ?? 'not read'}`)}
+      {fact('MC', c.marketCapUsd != null && c.marketCapUsd > 0 ? cap(c.marketCapUsd) : '— not listed by the markets')}
+      {fact('Highest MC so far', c.highestMarketCapUsd != null && c.highestMarketCapUsd > 0 ? cap(c.highestMarketCapUsd) : `— ${c.highestWhy ?? 'not read'}`)}
       {fact('Launched', c.launchedAt !== null ? when(c.launchedAt) : '— the launch time could not be read')}
       <p className="text-12 leading-4 text-fg-2">{launch}</p>
       {after !== null && after < 0 && <p className="text-12 leading-4 text-warn">This coin is older than the post</p>}

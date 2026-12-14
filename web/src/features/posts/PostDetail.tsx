@@ -17,7 +17,7 @@ import { usePrepared } from '@/hooks/usePrepared'
 import { prefetchKey } from '@/lib/prefetch'
 import { Squircle } from '@/components/ui/Squircle'
 import { ensurePost, formatUnixClock, preparePost, type ViewsRange } from '@/data/live'
-import { ago, compact, formatTime, shortAddress, sol, usd } from '@/lib/format'
+import { cap, ago, compact, formatTime, shortAddress, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { narrativeService } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
@@ -268,7 +268,7 @@ function MatchedBlock({ post, token }: { post: Post; token: Token }) {
       </button>
 
       <div className="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-3.5">
-        <Stat label="Market cap" value={usd(mcap, 2)} sub={<Change value={token.change24h} />} />
+        <Stat label="Market cap" value={cap(mcap, 2)} sub={<Change value={token.change24h} />} />
         <Stat label="Liquidity" value={usd(token.liquidity)} />
         <Stat label="Holders" value={compact(token.holders)} />
       </div>

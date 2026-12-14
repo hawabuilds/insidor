@@ -96,3 +96,39 @@ test('the answers unreadable: every candidate is judged, as before the check', a
   const kept = await withoutRefused({ refused: async () => { throw new Error('db'); }, log: quiet }, rows);
   assert.equal(kept.length, 1);
 });
+
+test('★ v324: a post of words only is due when the policy and the judge allow it, and stored under the words-only id', async () => {
+  const recorded: { address: string; promptId: string }[] = [];
+  let wordsAsked: boolean | undefined;
+  let sentPicture: unknown = 'unset';
+  const judge: CoinPostCheckPort = {
+    id: 'judge:test',
+    promptId: 'coin-post@test',
+    wordsPromptId: 'coin-post-words@test',
+    async check(sides) {
+      sentPicture = sides.post.picture;
+      return { value: 'yes', spend: { usd: 0.0002 } as never };
+    },
+  };
+  const repo = {
+    due: async (_since: Millis, _limit: number, wordsOnly?: boolean) => {
+      wordsAsked = wordsOnly;
+      return [{ ...due(1)[0]!, postPicture: null }];
+    },
+    record: async (_i: string, address: string, _a: SameSubjectAnswer | null, promptId: string) => {
+      recorded.push({ address, promptId });
+    },
+    countSince: async () => 0,
+  };
+  await coinPostCheckPass({ judge, repo, mode: 'live', policy: DEFAULT_POLICY, log: quiet, now: () => NOW });
+  assert.equal(wordsAsked, true);
+  assert.equal(sentPicture, null);
+  assert.deepEqual(recorded, [{ address: 'coin0', promptId: 'coin-post-words@test' }]);
+  /* Off in the policy, or a judge without the wording: words-only posts are not asked. */
+  const off = { ...DEFAULT_POLICY, oneCoin: { ...DEFAULT_POLICY.oneCoin, postCheck: { ...DEFAULT_POLICY.oneCoin.postCheck, wordsOnly: false } } };
+  await coinPostCheckPass({ judge, repo, mode: 'live', policy: off, log: quiet, now: () => NOW });
+  assert.equal(wordsAsked, false);
+  const { wordsPromptId: _w, ...older } = judge;
+  await coinPostCheckPass({ judge: older, repo, mode: 'live', policy: DEFAULT_POLICY, log: quiet, now: () => NOW });
+  assert.equal(wordsAsked, false);
+});

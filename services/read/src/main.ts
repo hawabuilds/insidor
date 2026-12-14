@@ -48,7 +48,7 @@ import { createBadgeLive } from './badge-live.ts';
 import { createRunningCoins } from './running-coins.ts';
 import { createCalls } from './calls.ts';
 import { createOvernight } from './overnight.ts';
-import { createScamCheck } from './scam-check.ts';
+import { createMintRules, createScamCheck, transferRulesOf } from './scam-check.ts';
 import { createLaunchOdds } from './launch-odds.ts';
 import { createMarketWarm } from './market-warm.ts';
 import { heldTradesFrom } from './own-market.ts';
@@ -62,6 +62,12 @@ import { createReadServer } from './server.ts';
 import { createBoardStream } from './stream.ts';
 import { createLiveCoins } from './live-coins.ts';
 import { createTheses } from './theses.ts';
+import { createCoinGecko, ourCreator } from './coin-gecko.ts';
+import { createGeckoStream, type StreamSocket } from './gecko-stream.ts';
+import { createDaySpend } from './day-spend.ts';
+import { createGeckoBudget } from './gecko-budget.ts';
+import { createOlderHistory, paidDays } from './older-history.ts';
+import { archiveGet, archivePut, readArchiveConfig } from '@insidor/storage-supabase/r2-archive.ts';
 import { createDeposits } from './deposits.ts';
 
 const log = createLogger();
@@ -241,8 +247,66 @@ async function main(): Promise<void> {
   const olderCoins = cfg.olderCandlesFree && cfg.marketData.plan !== 'free'
     ? geckoterminal({ plan: 'free', baseUrl: 'https://api.geckoterminal.com/api/v2', fetch: globalThis.fetch, timeoutMs: MARKET_TIMEOUT_MS, now: Date.now, poolOf })
     : undefined;
+  /* ★ What today has spent on CoinGecko, kept across restarts in the private archive bucket (day-spend.ts), so a deploy
+     never hands out a fresh day. Written every 30 s while it changes. No bucket configured: counted in memory. */
+  const spendArchive = readArchiveConfig(process.env);
+  const geckoSpend = createDaySpend({
+    store: spendArchive === null ? null : {
+      get: async (path) => {
+        const bytes = await archiveGet(spendArchive, globalThis.fetch, path, 5_000);
+        return bytes === null ? null : new TextDecoder().decode(bytes);
+      },
+      put: (path, body) => archivePut(spendArchive, globalThis.fetch, path, body, 'application/json', 10_000),
+    },
+    now: Date.now,
+    log: deps.log,
+    saveEveryMs: 30_000,
+    prefix: 'gecko-spend',
+  });
+  /* ★ CoinGecko's live price for the open coin pages our recording does not trade live (gecko-stream.ts), on the coin
+     page's key: ten coins at most, each dropped a minute after its page stops reading, a tick served two minutes, and
+     15,000 messages a UTC day (1,500 credits; with the REST reads' 12,000 below, 13,500 a day, 418,500 in a 31-day
+     month, under the Analyst plan's 500k). Both day counts survive a restart (geckoSpend above). No key: nothing is
+     streamed and pages move as before. */
+  const liveStream = createGeckoStream({
+    apiKey: cfg.coinGeckoPageKey,
+    now: Date.now,
+    log: deps.log,
+    connect: (url, headers) => new WebSocket(url, { headers }) as unknown as StreamSocket,
+    max: 10,
+    idleMs: 60_000,
+    freshMs: 120_000,
+    perDay: 15_000,
+    day: geckoSpend.counter('stream'),
+  });
+  /* ★ The service's one budget for the coin page's CoinGecko key (gecko-budget.ts): 12 calls a minute and 12,000 a day,
+     the day kept across restarts. Spent by the coin page's check, traders and creator (coin-gecko.ts, below) and by a
+     one-day chart's days older than the keyless read's six months (older-history.ts), never by two budgets of 12. */
+  const geckoBudget = createGeckoBudget({ perMinute: 12, perDay: 12_000, now: Date.now, day: geckoSpend.counter('rest') });
+  /* A one-day chart from the coin's first day (older-history.ts): keyless pages first, on the client token pages read
+     older coins from, as background reads; the paid key only where keyless has nothing older. Kept for good in the
+     archive bucket. A person waits 2.5 s at most; the next poll has the rest. */
+  const olderClient = olderCoins ?? marketData;
+  const olderHistory = createOlderHistory({
+    keyless: (mint, pool, beforeMs) => olderClient.daysBefore(mint, pool, beforeMs, { background: true }).then((rows) => [...rows]),
+    paid: cfg.coinGeckoPageKey === null ? null : paidDays(cfg.coinGeckoPageKey, globalThis.fetch, deps.log),
+    budget: geckoBudget,
+    store: spendArchive === null ? null : {
+      get: async (path) => {
+        const bytes = await archiveGet(spendArchive, globalThis.fetch, path, 5_000);
+        return bytes === null ? null : new TextDecoder().decode(bytes);
+      },
+      put: (path, body) => archivePut(spendArchive, globalThis.fetch, path, body, 'application/json', 10_000),
+    },
+    now: Date.now,
+    log: deps.log,
+    waitMs: 2_500,
+    earlierPool: (mint) => (mint.endsWith('pump') ? curveAddress(mint) : null),
+  });
   const market = {
     market: marketData,
+    olderHistory,
+    liveStream,
     ...(olderCoins === undefined ? {} : { olderCoins }),
     readAhead: true,
     /* Our own candles and chainwatch's latest trades first (own-market.ts); the source above otherwise. */
@@ -386,6 +450,30 @@ async function main(): Promise<void> {
   });
   /* fomo theses for the chart's trader bubbles (theses.ts). fomoapi.io Bearer key (FOMOAPI_KEY),
      $250+ positions only; newest page every 15 min, four pages of history every 2 h. Null key: theses section absent, nothing asked. */
+  /* The mint account's transfer rules, read once per coin per 6 h: the coin page's honeypot row and the briefing's
+     scam check (scam-check.ts) share this one cached reader. */
+  const mintRules = createMintRules(chain === null ? null : (address: string) => chain.tokenAccountState(address));
+  /* CoinGecko's check, top traders and creator record for the coin page (coin-gecko.ts), on its own key and
+     budget: 12 calls a minute and 12,000 a day at most (a one-month Analyst plan, 500k credits, also spent by the
+     price stream above; 12,000 leaves room for it in the worst case), each coin kept
+     5 minutes, its creator an hour, a coin CoinGecko has not indexed yet a minute. */
+  const coinGecko = createCoinGecko({
+    apiKey: cfg.coinGeckoPageKey,
+    fetch: globalThis.fetch,
+    now: Date.now,
+    log: deps.log,
+    creatorOf: (mint) => ourCreator((sql, params) => deps.db.query(sql, params), mint),
+    /* For the honeypot row (contracts coin-safety.ts honeypotRow): our launch record, and the token's transfer
+       rules from the chain through the scam check's own cached reader (one account read per coin per 6 h). */
+    launchRecorded: async (mint) => (await deps.db.query('select 1 from public.coin_launch_bundle($1)', [mint]).catch(() => [])).length > 0,
+    transferRules: async (mint) => transferRulesOf(await mintRules(mint)),
+    keepMs: 300_000,
+    creatorKeepMs: 3_600_000,
+    youngKeepMs: 60_000,
+    perMinute: 12,
+    perDay: 12_000,
+    budget: geckoBudget,
+  });
   const theses = createTheses({ apiKey: cfg.fomoApiKey, fetch: globalThis.fetch, now: Date.now, log: deps.log, recentKeepMs: 900_000, historyKeepMs: 7_200_000, perMinute: 20 });
   /* Deposits from other chains that land as SOL, through Aurora Intents (deposits.ts). Null key: Solana only. */
   const deposits = createDeposits({ apiKey: cfg.auroraIntentsKey, fetch: globalThis.fetch, now: Date.now, log: deps.log, perMinute: 120 });
@@ -431,7 +519,7 @@ async function main(): Promise<void> {
   const engine = cfg.searchEngine === null ? null : meiliEngine(cfg.searchEngine.url, cfg.searchEngine.key);
   if (engine !== null) startSearchSync({ db: deps.db, engine, log: deps.log, now: Date.now });
   const instantSearch = createInstantSearch({ db: deps.db, engine, log: deps.log, policy: DEFAULT_POLICY.search, now: Date.now, caps: coinCaps, market: async (term) => { const r = JSON.parse((await search.coinsOf(term)).body) as { coins?: { items?: Record<string, unknown>[] } }; return r.coins?.items ?? []; }, images: chain === null ? null : (mints) => chain.imageUris(mints) });
-  const routeDeps = { ...deps, market, search, instantSearch, wallet, tradeCard, about, holders: holderList, postSheet, sorts: createSorts(), desktopColumns: createDesktopColumns(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, deposits, calls, badgePics, badgeCaps, coinCaps };
+  const routeDeps = { ...deps, market, search, instantSearch, wallet, tradeCard, about, holders: holderList, postSheet, sorts: createSorts(), desktopColumns: createDesktopColumns(), narrativeLists: createNarrativeLists(), runningCoins: createRunningCoins(Date.now, DEFAULT_POLICY, deps.log), launchOdds: createLaunchOdds(), theses, coinGecko, deposits, calls, badgePics, badgeCaps, coinCaps };
   /* The replies phones ask for most, kept ready (prepared.ts): rebuilt through the same `handle` a
      request runs, so a kept reply and a live one say the same thing. The notifier above tells it
      when a board frame lands. */
@@ -442,6 +530,7 @@ async function main(): Promise<void> {
   /* The briefing's scam check (scam-check.ts): the mint account read, and the Info tab's holder read with the phone's own settings. */
   const scamCheck = createScamCheck({
     mintAccount: chain === null ? null : (address: string) => chain.tokenAccountState(address),
+    mintRules,
     holders: { ...holderList, db: deps.db, log: deps.log },
   });
   const overnight = createOvernight({ db: deps.db, key: cfg.overnightKey, calls, runningCoins: routeDeps.runningCoins, scamCheck });
@@ -473,6 +562,8 @@ async function main(): Promise<void> {
     stream.close();
     liveCoins.close();
     marketWarm.stop();
+    liveStream.stop();
+    await geckoSpend.stop();
     prepared.close();
     await notifier.close();
     server.close();

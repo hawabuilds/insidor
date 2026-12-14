@@ -47,6 +47,7 @@ import { searchPartOf, type Search } from './search.ts';
 import type { InstantSearch } from './instant-search.ts';
 import type { TradeCard } from './trade-card.ts';
 import type { ThesesReply } from './theses.ts';
+import type { GeckoReply } from './coin-gecko.ts';
 import { isDepositChain, type Deposits } from './deposits.ts';
 import type { WalletRoute } from './wallet.ts';
 import { readWarCoin } from './war-coin.ts';
@@ -107,6 +108,8 @@ export interface Deps {
   readonly launchOdds?: ReturnType<typeof createLaunchOdds>;
   /** A coin's fomo theses by its Solana address (theses.ts). Absent: the route answers "not_configured". */
   readonly theses?: (address: string, minUsd?: number) => Promise<ThesesReply>;
+  /** CoinGecko's check, top traders and creator record for a coin (coin-gecko.ts). Absent: every part "not_configured". */
+  readonly coinGecko?: (mint: string) => Promise<GeckoReply>;
   /** Deposits from other chains into a wallet as SOL (deposits.ts). Absent: both routes answer "not_configured". */
   readonly deposits?: Deposits;
   /** Insidor's own calls, the Feed tab's Calls list (calls.ts), kept in memory. Absent: /calls/:window is a 404. */
@@ -596,11 +599,14 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
     if (segments.length === 1 && head === 'health') return HEALTH;
 
     if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'market' && deps.market !== undefined) {
-      const tf = new URLSearchParams(rawUrl.split('?')[1] ?? '').get('tf');
+      const query = new URLSearchParams(rawUrl.split('?')[1] ?? '');
+      const tf = query.get('tf');
+      /* `live=1`: the open coin page's own poll, the only read that may stream CoinGecko's price (market.ts). */
+      const live = query.get('live') === '1';
       const search = deps.search;
       const recent = search === undefined ? {} : { recent: (address: string) => search.recent(address) !== null };
       const market = deps.market;
-      return (await orOpened(param, deps, () => coinMarket(param, tf, { ...market, ...recent, db: deps.db, log: deps.log }))) ?? NOT_FOUND;
+      return (await orOpened(param, deps, () => coinMarket(param, tf, { ...market, ...recent, db: deps.db, log: deps.log }, { live }))) ?? NOT_FOUND;
     }
 
     if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'about' && deps.about !== undefined) {
@@ -629,6 +635,14 @@ export async function handle(method: string, rawUrl: string, deps: Deps, client 
       const minUsdRaw = new URLSearchParams(rawUrl.split('?')[1] ?? '').get('min_usd');
       const minUsd = minUsdRaw !== null && /^\d+$/.test(minUsdRaw) ? parseInt(minUsdRaw, 10) : undefined;
       return json(200, deps.theses === undefined ? { theses: null, why: 'not_configured' } : await deps.theses(address, minUsd));
+    }
+
+    /* What CoinGecko says about this coin: its check, who made money, the creator's record (coin-gecko.ts). */
+    if (segments.length === 3 && head === 'coin' && param !== undefined && segments[2] === 'coingecko') {
+      const address = param.startsWith('solana:') ? param.slice('solana:'.length) : param;
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) return NOT_FOUND;
+      const off = { kind: 'missing', why: 'not_configured' } as const;
+      return json(200, deps.coinGecko === undefined ? { credit: 'Data by Coingecko API', check: off, traders: off, creator: off } : await deps.coinGecko(address));
     }
 
     /* A wallet's fixed deposit address on another chain, and what has arrived through it (deposits.ts). */

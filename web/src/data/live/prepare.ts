@@ -18,6 +18,7 @@
  */
 import { FULL_READ, fetchTimeframe } from './series'
 import { preloadAll, preloadCoinLogo, preloadFace, preloadMedia, preloadUrl } from '@/lib/pictures'
+import { ensureGecko } from './gecko'
 import { accountById, ensureCoin, ensureNarrative, ensurePost, getMarket, marketLanded, narrativeById, postById, tokenById } from './store'
 
 /* The longest a page waits for its pictures once its words are in: a picture host slower than this does not hold the page. */
@@ -28,7 +29,7 @@ const settled = (p: Promise<unknown>) => p.then(
   () => undefined,
 )
 
-/** The coin page: its about, holders and own read, the chart as it first opens (All, stepped up while the read comes back full), and its source post. */
+/** The coin page: its about, holders and own read, CoinGecko's check and top traders (its Safety list and Top traders tab), the chart as it first opens (All, stepped up while the read comes back full), and its source post. */
 export async function prepareCoin(id: string): Promise<void> {
   const coin = settled(ensureCoin(id))
   const chart = (async () => {
@@ -47,7 +48,10 @@ export async function prepareCoin(id: string): Promise<void> {
   const logo = tokenById.get(id)?.logo ? preloadCoinLogo(tokenById.get(id)) : coin.then(() => preloadCoinLogo(tokenById.get(id)))
   /* The trades list under the chart is the one-minute read's (coinService.getRecentTrades): read beside the chart. */
   const trades = settled(marketLanded(id, '1m'))
-  await Promise.all([coin, chart, trades])
+  /* CoinGecko's part of the Safety list and the Top traders tab: read beside the rest so the list draws with every row
+     in place. A slow CoinGecko does not hold the page past usePrepared's limit; its rows then say they are reading. */
+  const gecko = ensureGecko(id)
+  await Promise.all([coin, chart, trades, gecko])
   const postId = tokenById.get(id)?.postId
   if (postId) await settled(ensurePost(postId))
   await preloadAll([logo, ...postPictures(postId)], PICTURES_MS)

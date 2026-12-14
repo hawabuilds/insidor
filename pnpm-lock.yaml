@@ -537,9 +537,15 @@ importers:
       '@insidor/market-dexscreener':
         specifier: workspace:*
         version: link:../../adapters/market/dexscreener
+      '@insidor/platform-x':
+        specifier: workspace:*
+        version: link:../../adapters/platform/x
       '@insidor/push-webpush':
         specifier: workspace:*
         version: link:../../adapters/push/webpush
+      '@insidor/store':
+        specifier: workspace:*
+        version: link:../../store
       '@insidor/venue-solana-pumpfun':
         specifier: workspace:*
         version: link:../../adapters/venue/solana-pumpfun

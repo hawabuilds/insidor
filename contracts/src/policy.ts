@@ -2630,9 +2630,17 @@ export interface FeedPolicy {
    * 20-49 coins first shown a day; page opens were not recorded before 0193.
    *
    * Off: nothing is read; the page hides a count read in a post's first minutes either way.
+   *
+   *   news   (policy.v325; the owner, 2026-12-14: "fix the Poppy views being stored as 0") the posts the older coin's
+   *          news push waits on (`notify.launch.newsPush`: a coin over a day old picked for a fresh coinable post) are
+   *          read again every `minGapMs` while under its views bar, first in the pass. $Poppy's post was read once,
+   *          52 s after it was posted, at 0, and never again. About 37 such picks a day; at most ~450 reads ($0.07),
+   *          fewer as each passes the bar or is answered "no". `dailyUsd` rose $0.30 to $0.40 so coin pages keep
+   *          their room (they spent $0.15-0.24 a day, 7-13 Dec). Off: as before v325.
    */
   readonly linkedReread: {
     readonly on: boolean;
+    readonly news: { readonly on: boolean; readonly minGapMs: number };
     readonly everyMs: number;
     readonly perPass: number;
     readonly wantedWithinMs: number;
@@ -3311,8 +3319,14 @@ export interface OneCoinPolicy {
    * on "no" the runner's pick and the projector's "See N coins" drop it. Asked once a pair, newest post
    * first, at most `perPass` every `everyMs` and `perDay` a UTC day — about $0.0002 each, so the day's
    * cap is about $0.40. Candidates found within `withinMs` only: an older tie is no longer on a feed.
+   *
+   *   wordsOnly   (policy.v324; the owner, 2026-12-14) a post with no picture is asked too, on the coin's picture and both
+   *               sides' words, under its own prompt id. $Solve's 1.2M-view text post (29 Nov, $33.6K to $323K) was never
+   *               asked, so nothing could say its coin was about it. Its "yes" is what the older-coin news push reads
+   *               (`notify.launch.newsPush`); its "no" takes no coin off a card (store repo coin-post-check.ts). False:
+   *               words-only posts are left unasked, as before.
    */
-  readonly postCheck: { readonly on: boolean; readonly perDay: number; readonly perPass: number; readonly everyMs: number; readonly withinMs: number };
+  readonly postCheck: { readonly on: boolean; readonly perDay: number; readonly perPass: number; readonly everyMs: number; readonly withinMs: number; readonly wordsOnly: boolean };
   /**
    * A copy that never took off is off "See N coins" (policy.v220; the owner, 2026-10-31: "the image
    * doesnt match the post at all"; services/project dead-copies.ts). A listed coin whose picture differs
@@ -4685,6 +4699,22 @@ export interface NotifyPolicy {
      * nothing of the model reaches a push.
      */
     readonly modelPush: { readonly on: boolean; readonly minMemeable: number; readonly fypForMs: number };
+    /**
+     * ★ THE OLDER COIN'S NEWS PUSH (policy.v324; the owner, 2026-12-14, after $BROK: "yes and do both"). A post the judge
+     * called coinable, under `postMaxAgeMs` old and with `minReach` views or more, whose pick is a coin launched over
+     * `olderThanMs` before the pick and the coin-and-post question answered "yes" for, is pushed to everyone as news
+     * about that coin: "@X posted about $BROK" (services/notify news-push.ts). Every other coin push says no to a coin
+     * a day old by design. $BROK, 13 Dec: a 47K-view news post was picked to the 35-hour-old coin at 19:51 and answered
+     * yes at 19:54 ($49K); nothing was pushed, it ran to ~$920K. The owner's coins for a subject (GTA, Punch: the owner's
+     * word, every post of the subject) are never pushed by it — GTA posts were 11 of 23 replayed pushes, all flat.
+     *
+     * Replay 29 Nov-13 Dec at 10K views: about 1.5 a day with GTA, ~0.8 without; FIONA 2.5x and $BROK ~14x, one loser
+     * ($DRAKE). Every screen, the launchpad gate, the cap floor and the chainwatch-down hold are the comeback push's own;
+     * the deliverer's once-a-day-per-coin rule still stands. A pick is looked at while it is at most `withinMs` old — two
+     * hours, because the answer comes minutes after the pick and a post caught young reaches its views later; after that
+     * it is spent unpushed, so a pick held while notify was down is never told late. Off: nothing pushed.
+     */
+    readonly newsPush: { readonly on: boolean; readonly minReach: number; readonly olderThanMs: number; readonly postMaxAgeMs: number; readonly withinMs: number };
     readonly perDay: number;
     readonly dayMs: number;
     readonly maxLaunchAgeMs: number;
@@ -4799,6 +4829,19 @@ export interface NotifyPolicy {
        * no minute was ever without one, so five minutes of none is an outage, never a quiet market.
        */
       readonly outageHold: { readonly on: boolean; readonly staleMs: number };
+      /**
+       * policy.v326 (2026-12-14, the owner approved it): refused when the onchain token info service says the coin's
+       * issuer can still FREEZE holders' wallets AND that service has not verified the coin. Read as a short lookup
+       * beside the screens' own reads (services/notify freeze-check.ts), never a wait: past `timeoutMs` the push goes
+       * as before. ★ BOTH HALVES, AND FREEZE ONLY. The issuer's other live authority (it can still create more of the
+       * coin) refused 5 of 747 runner-list coins: four tokenized stocks the service has verified (BULL, DELL, SNDK,
+       * USO, which also carry a live freeze) and $PEPE (that authority live, freeze off). Freeze live and unverified
+       * refuses none of the 747. ★ AN ABSENCE IS NOT JUDGED: no answer, a timeout, a coin the service has not indexed
+       * yet, no key, the `perMinute` budget spent or an error all send the push as before. An answer is kept `keepMs`
+       * per coin; an absence only `absentKeepMs`, so a young coin is asked again once the service has caught up.
+       * Off: never asked, never refused.
+       */
+      readonly freeze: { readonly on: boolean; readonly timeoutMs: number; readonly perMinute: number; readonly keepMs: number; readonly absentKeepMs: number };
     };
     readonly postsWithinMs: number;
     /**
@@ -4900,6 +4943,186 @@ export interface NotifyPolicy {
   readonly judgeCost: JudgeCostPolicy;
   readonly autoBuy: AutoBuyPolicy;
   readonly pot: PotPolicy;
+  readonly pumpCallout: PumpCalloutPolicy;
+}
+
+/**
+ * The swarm's winner D04, run in shadow (policy.v328, Policy.notify.pumpCallout.shadowD04; the callout study's
+ * WINNER.md, idea verify/winner.mjs). Same fresh-push rule and cap band as e19 (`minCapUsd`..`maxCapUsd`).
+ *
+ * LEAD doors (may open a push day):
+ *   strong post at the push   `socMinReach`, post `socMinPostAgeMinutes` old, `socReachPerCapUsd` per dollar of cap,
+ *                             at most `socMaxSameSymbol24h` same-ticker coins, the 2h high under `socMaxPriorHigh` x cap
+ *   hot maker coin            maker-side last-hour volume at least `makerVolumeToCap` x cap
+ *   held staircase            from `stairAfterMinutes` to `stairWithinMinutes`: the last two closes at least
+ *                             `stairMultiple` x the push's, never `stairMaxPullback` under the high since
+ *   reach surge (early picks) from `surgeAfterMinutes` to `surgeWithinMinutes`, every `surgeEveryMinutes`: the post's
+ *                             newest reading (at most `surgeReadMaxAgeMinutes` old) gained `surgeReachPerCap` x the
+ *                             cap now over the reading `surgeBaseMinutes` before it; the close within
+ *                             [`surgeLow`, `surgeHigh`] x the push's, never under `surgeFloor` x since
+ *   sleeper (early picks)     at `sleepMinutes`, every close since the push within [`sleepLow`, `sleepHigh`]; then the
+ *                             first minute trading `sleepMinVolumeUsd` and closing at least `sleepWake` x the push's,
+ *                             its post's reach not fallen since the push; within `sleepWithinMinutes`
+ * COMPANION doors (only join a day that already has a call whose mood is under `companionMood`):
+ *   comeback at the push; a no-rival early pick (at most `norivalMaxRivals` rivals and `norivalMaxSameSymbol24h`
+ *   same-ticker coins) after `norivalDelaySeconds`; a PvP switch after `pvpDelaySeconds` — each only if the close then
+ *   is at least `delayedFloor` x the push's.
+ * DAY LOCK: at most `perDay` calls a push day; no new lead once the day's mood (the mean of each call's best held close
+ *   since it, over its close at the call) reaches `leadMood`.
+ */
+export interface ShadowD04Policy {
+  readonly on: boolean;
+  readonly minCapUsd: number;
+  readonly maxCapUsd: number;
+  readonly socMinReach: number;
+  readonly socMinPostAgeMinutes: number;
+  readonly socReachPerCapUsd: number;
+  readonly socMaxSameSymbol24h: number;
+  readonly socMaxPriorHigh: number;
+  readonly makerVolumeToCap: number;
+  readonly stairAfterMinutes: number;
+  readonly stairWithinMinutes: number;
+  readonly stairMultiple: number;
+  readonly stairMaxPullback: number;
+  readonly surgeAfterMinutes: number;
+  readonly surgeWithinMinutes: number;
+  readonly surgeEveryMinutes: number;
+  readonly surgeReadMaxAgeMinutes: number;
+  readonly surgeBaseMinutes: number;
+  readonly surgeReachPerCap: number;
+  readonly surgeLow: number;
+  readonly surgeHigh: number;
+  readonly surgeFloor: number;
+  readonly sleepMinutes: number;
+  readonly sleepWithinMinutes: number;
+  readonly sleepLow: number;
+  readonly sleepHigh: number;
+  readonly sleepMinVolumeUsd: number;
+  readonly sleepWake: number;
+  readonly norivalMaxRivals: number;
+  readonly norivalMaxSameSymbol24h: number;
+  readonly norivalDelaySeconds: number;
+  readonly pvpDelaySeconds: number;
+  readonly delayedFloor: number;
+  readonly perDay: number;
+  readonly leadMood: number;
+  readonly companionMood: number;
+}
+
+/**
+ * ★ THE PUBLIC CALLOUT (the owner, 2026-12-14, policy.v327; services/notify pump-callout.ts, store 0234). A coin
+ * push that reached phones is also posted, as text, on the launchpad's own callout board from our one account —
+ * at most a few a day, chosen by `trigger`.
+ *
+ *   on               false: nothing is claimed, written, bought or posted.
+ *   trigger          WHEN a pushed coin is called out (the owner, 2026-12-14, after rejecting vol100k because it
+ *                    picks coins that barely move): 'at_push' judges the push's own moment by `atPush`;
+ *                    'confirmation' watches each pushed coin on our own minute chart and calls it out the moment it
+ *                    proves itself by `confirmation`; 'both' takes whichever comes first; 'e19' (v328)
+ *                    is the three doors of `e19` below. One callout per coin either way.
+ *   atPush           the push-moment rule ("vol100k", the callout replay's VERDICT.md: 86% of its picks were in the
+ *                    day's top five against 55% for random picks; it finds only 29% of the top five):
+ *                    minVolume1hUsd  the market source's last-hour traded dollars at the push, at least this;
+ *                    minCapUsd       and that reading's cap at least this;
+ *                    readingMaxAgeMinutes  the reading counts only if this recent; none is no callout, never zero.
+ *   confirmation     the proving rule, on our own one-minute closes after the push:
+ *                    capMultiple     the close must reach this multiple of the last close at or before the push;
+ *                    holdMinutes     on this many minute closes in a row, so one misread print never fires it;
+ *                    withinMinutes   within this long of the push, else the coin is dropped from the watch;
+ *                    minCapUsd       and the push's cap times that multiple must be at least this.
+ *                    Thresholds are placeholders until the confirmation replay reports; no close is no proof.
+ *   maxPerDay        the first this many qualifying pushes of each UTC day; the rest are skipped. The board scores
+ *                    a caller's whole day together, so a bad fourth call costs the three good ones.
+ *   minGapMinutes    the least time between two callouts, so the account never posts in machine bursts.
+ *   jitterSeconds    a random wait in [min, max] before each callout, so its timing is not machine-regular.
+ *   buySol           the position bought first: the board takes a callout only from a holder of about a dollar
+ *                    of the coin. Never sold (a closed position takes the callout off the coin's page).
+ *   slippageBps      that buy's slippage bound.
+ *   minWalletSol     below this the account's wallet buys nothing and the owner is told.
+ *   holdWaitSeconds  how long to wait for the board to see the position before giving the callout up.
+ *   maxLateMinutes   at the push moment, a push older than this is not called out (a crash between the phone
+ *                    push and the sender is caught by a sweep this far back); confirmation has its own window.
+ *   maxChars         the whole text, link line included, is at most this.
+ *   pauseMinutes     a rate-limit answer pauses every callout this long.
+ *   loopMs           how often the sender works its queue.
+ *
+ *   attention        (policy.v328, the owner, 2026-12-14) the REAL reach of the post behind a pushed coin, read once
+ *                    when the sender takes the push: a pushed post often quotes, answers or reposts the post that went
+ *                    viral ($TWO, 9 Dec: the pushed post had 6.5K views, @imadvay's original it quoted had millions,
+ *                    last read at 158K on 5 Dec). The pushed post and its originals (what it quotes, answers or
+ *                    reposts, the posts its links name, a one-subject story's first post) are read again in ONE
+ *                    lookup, and `attentionViews` is the largest. A failed or slow lookup falls back to the newest
+ *                    stored reading, marked stale; no reading at all is unknown, never zero.
+ *                    on               false: no lookup; the stored readings alone, each marked stale.
+ *                    lookupTimeoutMs  the lookup's whole budget; the push itself never waits on it.
+ *                    maxPosts         posts in that one lookup, the pushed post included (each id is billed).
+ *   e19              the trigger 'e19' (the callout study's xs7 swarm, idea e19 "social, not after the top",
+ *                    the swarm's leader on 14 Dec: 15 of 21 day top-threes, 7 of 7 runners, no dud, by
+ *                    leave-one-day-out). Three doors, each only for a FRESH push (the coin never pushed before, its
+ *                    post never pushed on an earlier day) whose cap at the push is in [minCapUsd, maxCapUsd]:
+ *                    social    at the push: the post behind it is measurable (`attentionViews` at least `minReach`
+ *                              on a post at least `minPostAgeMinutes` old), its views are at least `minReachPerCapUsd`
+ *                              per dollar of cap, at most `maxSameSymbol24h` coins took the ticker in the last day,
+ *                              and the coin's highest cap in the `priorHighMinutes` before the push is under
+ *                              `maxPriorHighOverPushCap` times the push's cap (it has not already had its run) —
+ *                              unless the post's views are at least `viralExemptRatio` per dollar of cap: a viral
+ *                              original outweighs an early run ($TWO: 281.9M views on the original it quoted, a 1.66x
+ *                              high before its push), and every such exemption is logged for review;
+ *                    comeback  at the push: an older coin pushed because its poster posted again;
+ *                    stair     on our own minute closes, from `afterMinutes` after the push to `withinMinutes`: the
+ *                              close at least `minMultiple` times the close at the push, and never more than
+ *                              `maxPullback` under the highest close since the push. Only the lanes that find early
+ *                              (early pick, maker coin, model push, comeback).
+ *                    maker     at the push: a maker coin whose maker-side last-hour volume, carried in the push,
+ *                              is at least `makerHotVolumeToCap` times its cap ($TWO 7jHG 66x, $HATE 1.5x, nothing else
+ *                              in the week to 14 Dec);
+ *                    freshDays how far back "pushed before" is looked for.
+ *   shadowD04        the swarm's verified winner D04 (WINNER.md), run LIVE BESIDE the trigger and never posting or
+ *                    buying: every call it would make is logged and kept (people.pump_callout_shadow, 0235) with its
+ *                    time and cap, to set against e19 after seven days. See ShadowD04Policy.
+ *   atPushJitterSeconds  the random wait before a callout decided AT the push (social, comeback, maker, at_push):
+ *                    at most a few seconds — $PRINTER fell from 25.5x to 19x in the first 15 s after its push.
+ *                    `jitterSeconds` stays for the later triggers.
+ *   atPushRewriteMs  an at-push callout waits at most this for the model's line, then posts the plain template.
+ */
+export interface PumpCalloutPolicy {
+  readonly on: boolean;
+  readonly trigger: 'at_push' | 'confirmation' | 'both' | 'e19';
+  readonly attention: { readonly on: boolean; readonly lookupTimeoutMs: number; readonly maxPosts: number };
+  readonly e19: {
+    readonly minCapUsd: number;
+    readonly maxCapUsd: number;
+    readonly freshDays: number;
+    readonly social: {
+      readonly on: boolean;
+      readonly minReach: number;
+      readonly minPostAgeMinutes: number;
+      readonly minReachPerCapUsd: number;
+      readonly maxSameSymbol24h: number;
+      readonly priorHighMinutes: number;
+      readonly maxPriorHighOverPushCap: number;
+      readonly viralExemptRatio: number;
+    };
+    readonly comeback: { readonly on: boolean };
+    readonly makerHotVolumeToCap: number;
+    readonly stair: { readonly on: boolean; readonly afterMinutes: number; readonly withinMinutes: number; readonly minMultiple: number; readonly maxPullback: number };
+  };
+  readonly atPush: { readonly minVolume1hUsd: number; readonly minCapUsd: number; readonly readingMaxAgeMinutes: number };
+  readonly confirmation: { readonly capMultiple: number; readonly holdMinutes: number; readonly withinMinutes: number; readonly minCapUsd: number };
+  readonly shadowD04: ShadowD04Policy;
+  readonly maxPerDay: number;
+  readonly minGapMinutes: number;
+  readonly jitterSeconds: { readonly min: number; readonly max: number };
+  readonly atPushJitterSeconds: { readonly min: number; readonly max: number };
+  readonly atPushRewriteMs: number;
+  readonly buySol: number;
+  readonly slippageBps: number;
+  readonly minWalletSol: number;
+  readonly holdWaitSeconds: number;
+  readonly maxLateMinutes: number;
+  readonly maxChars: number;
+  readonly pauseMinutes: number;
+  readonly loopMs: number;
 }
 
 /**
@@ -7838,8 +8061,32 @@ const POLICY_V1: Policy = {
      coinable whose coin already trades is matched to it and its first pick judged in the fifteen-second link-fast loop,
      not on the next full pass. $BROK's news post (judged 19:44:19) was picked at 19:51:58 and shown at ~19:58 at $84K;
      its cap at 19:45 was ~$43K. Same rule and screens; first picks only; narrative posts stay the full pass's. To undo:
-     `fastExisting.on: false`. */
-  version: 'policy.v323',
+     `fastExisting.on: false`.
+     v324 (2026-12-14, the owner, $BROK and $Solve: "yes and do both") adds `oneCoin.postCheck.wordsOnly` (a post of words
+     only is put to the coin-and-post question too, under its own prompt id; its "no" takes no coin off a card) and
+     `notify.launch.newsPush` (a coin over a day old picked for a fresh coinable 10K-view post, answered "yes", is pushed
+     to everyone as news; the owner's subject coins never). Replay 29 Nov-13 Dec: ~0.8 pushes a day, $BROK and FIONA the
+     wins, $DRAKE the loser. To undo: `newsPush.on: false`, `wordsOnly: false`.
+     v325 (2026-12-14, the owner: "fix the Poppy views being stored as 0") adds `feed.linkedReread.news`: a post the news
+     push waits on is read again every ten minutes while under its views bar, and the push reads the newer of the stored
+     count and TRACK's latest reading. `linkedReread.dailyUsd` $0.30 -> $0.40. To undo: `news.on: false`, `dailyUsd: 0.3`.
+     v326 (2026-12-14, the owner approved it) adds `notify.launch.screens.freeze`: a coin push is refused when the onchain
+     token info says its issuer can still freeze wallets and the coin is unverified there; any absence sends the push as
+     before. Replay: 0 of 747 runner-list coins refused. To undo: `freeze.on: false`.
+     v327 (2026-12-14, the owner: "start today", posting fully automatic) adds `notify.pumpCallout`: up to 3 coin pushes a
+     UTC day that reached phones are posted as text callouts on the launchpad's board, after a 0.02 SOL buy that is never
+     sold. `trigger` picks when: at the push by the "vol100k" rule, on confirmation (our minute close at 2x the push's
+     within an hour, placeholder until the replay), or both. Dry run until the account key is set. To undo: `on: false`.
+     v328 (2026-12-14, the owner approved it) adds `notify.pumpCallout.attention` and `.e19`, and makes 'e19' the
+     trigger: the sender reads the pushed post and the posts it quotes, answers, reposts or links (and a one-subject
+     story's first post) again in one lookup when it takes a push, and judges on the largest of their views ($TWO's
+     pushed post had 6.5K, the original it quoted millions). The reading is stored as a normal one (0235). e19 is the
+     xs7 swarm's leader: a fresh $5K-100K push called at the push when its post has 40 views per dollar of cap and
+     the coin has not already run (at 200 views a dollar a prior run is no bar: $TWO), or when it is a comeback, or a maker coin trading 2x its cap in the maker's last hour, or later when our closes climb a held 1.5x.
+     The swarm's verified winner D04 runs beside it in shadow (`shadowD04`: logged and kept, never posted). At-push
+     callouts wait at most 3 s (`atPushJitterSeconds`) and 4 s for the model's line; the loop runs every 2 s. About one
+     X lookup per push (~15 a day, under a cent). To undo: `trigger: 'confirmation'`, `attention.on: false`. */
+  version: 'policy.v328',
 
   admit: {
     maxAgeMin: 240,
@@ -9178,7 +9425,8 @@ const POLICY_V1: Policy = {
       wantedWithinMs: 86_400_000, // a coin opened or first shown in the last day
       maxPostAgeMs: 604_800_000, // a week: past it a post's views have mostly settled
       minGapMs: 3_600_000, // a post read again at most hourly
-      dailyUsd: 0.3, // 2,000 reads
+      dailyUsd: 0.4, // 2,666 reads (v325: $0.30 before the news push's posts)
+      news: { on: true, minGapMs: 600_000 }, // policy.v325 (see the type): every ten minutes while under the bar
     },
   },
 
@@ -9597,6 +9845,81 @@ const POLICY_V1: Policy = {
       perDay: 20,
       priceFreshMs: 180_000,
     },
+    /* The public callout (policy.v327, the owner, 2026-12-14: "start today", fully automatic, text only). The owner
+       rejected the push-moment rule ("vol100k" picks coins that barely move), so a coin is called out when it proves
+       itself after the push; the confirmation numbers stand in until that replay reports. 0.02 SOL (about $3) gives
+       the board's one-dollar holding a margin on a young coin; the owner may raise it to $50-100. */
+    pumpCallout: {
+      on: true,
+      trigger: 'e19',
+      /* ~2 s a lookup normally (p90 ~8 s on a slow night): a slow one falls back to the stored reading, marked stale. */
+      attention: { on: true, lookupTimeoutMs: 3_000, maxPosts: 4 },
+      /* The swarm's grid point (xs7 e19, k 40, S 20, P 1.5, sm 20, sa 1.5, sr 0.25), path doors watched for a day. */
+      e19: {
+        minCapUsd: 5_000,
+        maxCapUsd: 100_000,
+        freshDays: 7,
+        social: { on: true, minReach: 20_000, minPostAgeMinutes: 60, minReachPerCapUsd: 40, maxSameSymbol24h: 20, priorHighMinutes: 120, maxPriorHighOverPushCap: 1.5, viralExemptRatio: 200 },
+        comeback: { on: true },
+        makerHotVolumeToCap: 2,
+        stair: { on: true, afterMinutes: 20, withinMinutes: 1_440, minMultiple: 1.5, maxPullback: 0.25 },
+      },
+      atPush: { minVolume1hUsd: 100_000, minCapUsd: 30_000, readingMaxAgeMinutes: 120 },
+      confirmation: { capMultiple: 2, holdMinutes: 2, withinMinutes: 60, minCapUsd: 30_000 },
+      /* WINNER.md section 4, with the held-2x fix; shadow only (log and keep, never post or buy). */
+      shadowD04: {
+        on: true,
+        minCapUsd: 5_000,
+        maxCapUsd: 100_000,
+        socMinReach: 20_000,
+        socMinPostAgeMinutes: 60,
+        socReachPerCapUsd: 40,
+        socMaxSameSymbol24h: 20,
+        socMaxPriorHigh: 1.5,
+        makerVolumeToCap: 2,
+        stairAfterMinutes: 20,
+        stairWithinMinutes: 1_440,
+        stairMultiple: 2,
+        stairMaxPullback: 0.25,
+        surgeAfterMinutes: 10,
+        surgeWithinMinutes: 720,
+        surgeEveryMinutes: 5,
+        surgeReadMaxAgeMinutes: 30,
+        surgeBaseMinutes: 55,
+        surgeReachPerCap: 3,
+        surgeLow: 0.8,
+        surgeHigh: 1.5,
+        surgeFloor: 0.7,
+        sleepMinutes: 45,
+        sleepWithinMinutes: 1_440,
+        sleepLow: 0.8,
+        sleepHigh: 1.5,
+        sleepMinVolumeUsd: 100,
+        sleepWake: 1,
+        norivalMaxRivals: 0,
+        norivalMaxSameSymbol24h: 5,
+        norivalDelaySeconds: 60,
+        pvpDelaySeconds: 300,
+        delayedFloor: 0.5,
+        perDay: 5,
+        leadMood: 4,
+        companionMood: 3,
+      },
+      maxPerDay: 3,
+      minGapMinutes: 20,
+      jitterSeconds: { min: 4, max: 25 },
+      /* The swarm's delay test: a 15 s wait cost $PRINTER a quarter of its run. */
+      atPushJitterSeconds: { min: 0, max: 3 },
+      atPushRewriteMs: 4_000,
+      buySol: 0.02,
+      slippageBps: 1_500,
+      minWalletSol: 0.03,
+      holdWaitSeconds: 120,
+      maxLateMinutes: 10,
+      maxChars: 140,
+      pauseMinutes: 30,
+      loopMs: 2_000,
+    },
     watchMetadataPerPass: 40,
     watchMinNameChars: 4,
     /* Twenty narratives a pass, a pass every twenty seconds: 18 Oct had 13 first coins in three days. */
@@ -9638,6 +9961,7 @@ const POLICY_V1: Policy = {
       /* policy.v311: the own model's push (the type's ★). 0.85 is where the replay's judge-no posts still found the
          runners above; six hours on For You is the comeback's own (runnerLink.comeback.fypForMs). */
       modelPush: { on: true, minMemeable: 0.85, fypForMs: 21_600_000 },
+      newsPush: { on: true, minReach: 10_000, olderThanMs: 86_400_000, postMaxAgeMs: 86_400_000, withinMs: 7_200_000 }, // policy.v324 (see the type)
       /* policy.v311: 15 to 30 a day, as the own model's push adds about 11-16 a day and the owner wants them all. */
       perDay: 30,
       dayMs: 86_400_000,
@@ -9657,6 +9981,7 @@ const POLICY_V1: Policy = {
         dump: { recentMinutes: 3, minBuyers: 150, newShareBelow: 0.1, peakMinutes: 15, belowPeakShare: 0.4 }, // policy.v273 (see the type)
         painted: { minutes: 10, settleMs: 30_000, minBuysEachMinute: 30, avgTradeUsdBelow: 8, capUsdBelow: 150_000 }, // policy.v291, after $NORESTOCK and $Tesla: a machine painting the chart (see the type)
         outageHold: { on: true, staleMs: 300_000 }, // policy.v282: no candle in five minutes = chainwatch down, pushes wait (see the type)
+        freeze: { on: true, timeoutMs: 1_500, perMinute: 30, keepMs: 300_000, absentKeepMs: 60_000 }, // policy.v326: freeze live and unverified (see the type)
       },
       postsWithinMs: 172_800_000, // two days, oneCoin.linkMaxAgeMs
       youngHold: { on: true, youngerThanMs: 1_200_000, waitMs: 300_000, giveUpMs: 1_800_000, keepShare: 0.5, highShare: 0.6 }, // policy.v277 (see the type)
@@ -9903,7 +10228,7 @@ const POLICY_V1: Policy = {
     },
     /* 2,000 a day: the replay's 64 pairs cost $0.014, so the cap is about $0.45 a day at the most. Six a
        pass every 20 s is 1,080 an hour, far over the feed's new name-only ties; the cap is the brake. */
-    postCheck: { on: true, perDay: 2_000, perPass: 6, everyMs: 20_000, withinMs: 86_400_000 },
+    postCheck: { on: true, perDay: 2_000, perPass: 6, everyMs: 20_000, withinMs: 86_400_000, wordsOnly: true },
     /* An hour, and $5K: the 31 Oct replay's line that cut no owner-confirmed coin and no coin past $100K. */
     deadCopies: { on: true, minAgeMs: 3_600_000, underCapUsd: 5_000 },
   },

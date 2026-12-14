@@ -45,6 +45,7 @@ import { ownSide, pairedWith, TIMEFRAMES } from '@insidor/market-geckoterminal';
 import type { Db } from './queries.ts';
 import type { Logger } from './log.ts';
 import { ownMarket, type HeldTrades } from './own-market.ts';
+import type { GeckoStream } from './gecko-stream.ts';
 
 /** A launchpad curve's quote side: the curve trades the coin for SOL. */
 const SOL_QUOTE: NonNullable<Pool['quote']> = { address: 'So11111111111111111111111111111111111111112', symbol: 'SOL', name: 'Wrapped SOL', imageUrl: null };
@@ -87,7 +88,20 @@ export interface MarketDeps {
    * for the token on the other side).
    */
   readonly picture?: ((mint: string) => Promise<string | null>) | null;
+  /**
+   * CoinGecko's live price stream (gecko-stream.ts) for a coin whose trades this read did not take from
+   * our recording: asked to stream it while the page keeps reading, and its latest tick sent as `live`.
+   * Absent or null: no `live` is ever sent, and the page moves on its reads as before.
+   */
+  readonly liveStream?: Pick<GeckoStream, 'want' | 'latest'> | null;
+  /**
+   * A one-day chart's days before the market source's six-month range (older-history.ts), in front of the read
+   * when the read filled that range. Absent or null: the one-day view is the source's six months, as before.
+   */
+  readonly olderHistory?: ((mint: string, pool: string, candles: readonly CoinCandle[]) => Promise<readonly CoinCandle[]>) | null;
 }
+
+type CoinCandle = NonNullable<CoinMarket['candles']>[number];
 
 /** How long a read waits for the other token's picture before answering without it; the next poll has it. */
 const PICTURE_WAIT_MS = 400;
@@ -211,7 +225,19 @@ export function joinStaleSource<C extends { readonly t: number }>(source: readon
   return [...source.filter((c) => c.t < ownFirst.t), ...own];
 }
 
-async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): Promise<CoinMarket & { readonly chartFromMs?: number | null }> {
+/**
+ * Whose data drew the chart and the tape: ours (chainwatch's recording), the market source's, or both joined.
+ * The page credits the market source under a chart only when it drew some of it (the Long Tail hackathon,
+ * 2026-12-14: CoinGecko's data must be credited wherever it shows, and only there).
+ */
+export type DrawnBy = 'ours' | 'market' | 'both';
+type Drawn = { readonly candlesBy?: DrawnBy | null; readonly tradesBy?: DrawnBy | null };
+const byOf = <T>(v: T | null, by: DrawnBy): DrawnBy | null => (v === null ? null : by);
+/** The trades our recording holds, else the source's: who answered. */
+const tradesOf = <T>(own: T | null, source: T | null | undefined): { trades: T | null; tradesBy: DrawnBy | null } =>
+  own !== null ? { trades: own, tradesBy: 'ours' } : { trades: source ?? null, tradesBy: byOf(source ?? null, 'market') };
+
+async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): Promise<CoinMarket & { readonly chartFromMs?: number | null } & Drawn> {
   const heldTrades = deps.heldTrades ?? null;
   let own: Awaited<ReturnType<typeof ownMarket>> = null;
   if (heldTrades !== null) {
@@ -234,7 +260,7 @@ async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): P
       if (heldTrades === null) throw e;
       const mine = await ownMarket(mint, timeframe, { db: deps.db, heldTrades, pool: async () => null, now: Date.now }, { anyQuote: true }).catch(() => null);
       if (mine === null) throw e;
-      return { pool: mine.pool, candles: mine.candles, trades: mine.trades, chartFromMs: mine.fromMs };
+      return { pool: mine.pool, candles: mine.candles, trades: mine.trades, chartFromMs: mine.fromMs, candlesBy: byOf(mine.candles, 'ours'), tradesBy: byOf(mine.trades, 'ours') };
     }
     /* ★ A SOURCE THAT STOPPED CHARTING THE COIN, on this path too (2026-11-24): a coin quoted in a token
        (TRENCHER in TTWO) has no own chart here, so the source's one candle from its launch curve stood
@@ -244,19 +270,19 @@ async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): P
     if (heldTrades !== null && source.candles !== null && source.candles.length > 0 && staleCandles(source.candles, timeframe, Date.now())) {
       const mine = await ownMarket(mint, timeframe, { db: deps.db, heldTrades, pool: async () => source.pool, now: Date.now }, { anyQuote: true }).catch(() => null);
       const joined = mine === null ? null : joinStaleSource(source.candles, mine.candles);
-      if (mine !== null && joined !== null) return { pool: mine.pool ?? source.pool, candles: joined, trades: mine.trades ?? source.trades };
+      if (mine !== null && joined !== null) return { pool: mine.pool ?? source.pool, candles: joined, candlesBy: 'both', ...tradesOf(mine.trades, source.trades) };
     }
     /* ★ THE MARKET SOURCE HAS NOTHING FOR THE COIN (a pool quoted in a token it does not price: DOOM in
        AMC, 2026-11-14). "No trades yet" would be false for a coin trading hundreds of times a day: our
        own recording answers instead, labelled where it starts (own-market.ts `anyQuote`). */
     if (heldTrades !== null && (source.candles === null || source.candles.length === 0) && (source.trades === null || source.trades.length === 0)) {
       const mine = await ownMarket(mint, timeframe, { db: deps.db, heldTrades, pool: async () => source.pool, now: Date.now }, { anyQuote: true }).catch(() => null);
-      if (mine !== null) return { pool: source.pool ?? mine.pool, candles: mine.candles, trades: mine.trades ?? source.trades, chartFromMs: mine.fromMs };
+      if (mine !== null) return { pool: source.pool ?? mine.pool, candles: mine.candles, candlesBy: byOf(mine.candles, 'ours'), ...tradesOf(mine.trades, source.trades), chartFromMs: mine.fromMs };
       /* A listed pool (not a launchpad curve, where nothing traded yet can be true) that the source has
          nothing for and we hold nothing for is unread, never "no trades yet": a pool exists because it traded. */
       if (source.pool !== null && source.pool.dex !== 'pump-fun') return { pool: source.pool, candles: null, trades: null };
     }
-    return source;
+    return { ...source, candlesBy: byOf(source.candles, 'market'), tradesBy: byOf(source.trades, 'market') };
   }
   /* ★ RECORDED MID-LIFE (an older coin): the market source's whole history if it answers within
      PARTIAL_WAIT_MS, else our own chart, labelled with where it starts (`fromMs`), and our latest trades.
@@ -271,14 +297,14 @@ async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): P
     const source = await Promise.race([older.coin(mint, timeframe).catch(() => null), timeout]);
     if (source !== null && source.candles !== null && source.candles.length > 0) {
       const joined = joinStaleSource(source.candles, own.candles);
-      if (joined === null) return source;
-      return { pool: own.pool ?? source.pool, candles: joined, trades: own.trades ?? source.trades };
+      if (joined === null) return { ...source, candlesBy: 'market', tradesBy: byOf(source.trades, 'market') };
+      return { pool: own.pool ?? source.pool, candles: joined, candlesBy: 'both', ...tradesOf(own.trades, source.trades) };
     }
-    return { pool: source?.pool ?? own.pool, candles: own.candles, trades: own.trades ?? source?.trades ?? null, chartFromMs: own.fromMs };
+    return { pool: source?.pool ?? own.pool, candles: own.candles, candlesBy: byOf(own.candles, 'ours'), ...tradesOf(own.trades, source?.trades), chartFromMs: own.fromMs };
   }
-  if (own.trades !== null) return { pool: own.pool, candles: own.candles, trades: own.trades };
+  if (own.trades !== null) return { pool: own.pool, candles: own.candles, trades: own.trades, candlesBy: byOf(own.candles, 'ours'), tradesBy: 'ours' };
   const source = await older.coin(mint, timeframe).catch(() => null);
-  return { pool: source?.pool ?? own.pool, candles: own.candles, trades: source?.trades ?? null };
+  return { pool: source?.pool ?? own.pool, candles: own.candles, candlesBy: byOf(own.candles, 'ours'), trades: source?.trades ?? null, tradesBy: byOf(source?.trades ?? null, 'market') };
 }
 
 /** A read slower than this is logged: the page's first draw waits on it. */
@@ -310,7 +336,11 @@ async function withPicture(pair: ReturnType<typeof pairOf>, deps: MarketDeps): P
   return imageUrl === null ? pair : { ...pair, token: { ...token, imageUrl } };
 }
 
-export async function coinMarket(assetKey: string, rawTf: string | null, deps: MarketDeps): Promise<MarketReply | null> {
+/**
+ * `options.live`: the read is an open coin page's own poll (`&live=1`), the only kind that may start CoinGecko's
+ * stream for the coin. A hover's read ahead leaves it off, and gets the price only if the coin already streams.
+ */
+export async function coinMarket(assetKey: string, rawTf: string | null, deps: MarketDeps, options?: { readonly live?: boolean }): Promise<MarketReply | null> {
   const started = Date.now();
   const timeframe = (TIMEFRAMES as readonly string[]).includes(rawTf ?? '') ? (rawTf as Timeframe) : rawTf === null ? '1m' : null;
   if (timeframe === null) return json(400, { error: 'bad request' });
@@ -345,6 +375,15 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
       }
     }
     if (failed !== null && market.pool === null) throw failed;
+    /* ★ THE ONE-DAY VIEW FROM THE COIN'S FIRST DAY (the owner, 2026-12-14: $Punch, minted 5 Feb, drew nothing
+       before 15 Jun). The source gives six months a request; a read that filled them has the older days put in
+       front (older-history.ts). Never our own recording's chart: it starts where we joined, and says so. */
+    const olderHistory = deps.olderHistory ?? null;
+    const shown = market.candles;
+    if (timeframe === '1D' && olderHistory !== null && market.pool !== null && shown !== null && shown.length > 0 && market.candlesBy !== 'ours') {
+      const longer = await olderHistory(mint, market.pool.address, shown).catch(() => shown);
+      if (longer.length > shown.length) market = { ...market, candles: longer };
+    }
     const onCurve = market.pool?.dex === 'pump-fun';
     let progress: number | null = null;
     let progressWhy = onCurve ? (deps.curveProgress === null ? 'not_reported' : 'unreadable') : 'not_reported';
@@ -357,6 +396,15 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
       }
     }
     noteRead(deps, assetKey, timeframe, Date.now() - started, { candles: market.candles !== null, trades: market.trades !== null });
+    /* ★ A COIN OUR RECORDING DOES NOT TRADE LIVE (its trades here are not ours): CoinGecko streams its price while
+       this page reads it (gecko-stream.ts), and only when the read is the open page's own poll (`live`): a hover's
+       read ahead must not take one of the stream's few places. Ours stand wherever we hold the trades: the live line moves those.
+       Never SOL itself: every open page reads its market for the SOL price, so it would hold a place and spend the
+       day's budget on a price the pages already have. */
+    const stream = deps.liveStream ?? null;
+    const streamed = stream !== null && market.tradesBy !== 'ours' && mint !== SOL_QUOTE.address;
+    if (streamed && options?.live === true) stream.want(mint);
+    const tick = streamed ? stream.latest(mint) : null;
     return json(200, {
       kind: 'read',
       timeframe,
@@ -378,6 +426,11 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
       curveProgress: onCurve ? measured(progress, progressWhy) : null,
       pair: market.pool === null ? null : await withPicture(pairOf(market.pool, mint), deps),
       coin: coinOf(market.pool, mint),
+      /* Whose data drew the chart and the tape (`DrawnBy`): the web page credits the market source under a chart it drew. */
+      drawnBy: { candles: market.candles === null ? null : (market.candlesBy ?? null), trades: market.trades === null ? null : (market.tradesBy ?? null) },
+      /* CoinGecko's latest streamed price for a coin we do not trade live, at CoinGecko's own time; null when none
+         is streaming. The web page lays it on the last candle and the cap, and credits CoinGecko for it. */
+      live: tick === null ? null : { priceUsd: tick.priceUsd, capUsd: measured(tick.capUsd, 'not_reported'), at: tick.at, by: 'market' },
       /* The chart's pool by address: what the phone asks the market source itself for when this read came back short (mobile market-direct.ts). */
       poolAddress: market.pool?.address ?? null,
     });

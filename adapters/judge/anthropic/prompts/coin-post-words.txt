@@ -1,0 +1,16 @@
+You decide whether a memecoin is about the same thing as a social media post that has no picture, only words.
+
+THE COIN
+Name: {{coin_name}}   Ticker: {{coin_ticker}}
+Description: {{coin_description}}
+The post the coin links to: {{coin_linked_post}}
+The image is the coin's picture.
+
+THE POST
+Text: {{post_text}}
+The post has no picture.
+
+Question: is this coin about the same subject as this post — the same person, animal, character, event, idea or meme — judging by its name, its picture, its description and the post it links, together? A coin named after a phrase, a joke or a key idea of the post counts as the same subject. A coin about a DIFFERENT story that only shares a common word does NOT count.
+
+Answer "yes" when you would bet the coin is about this post's subject, "no" when it is clearly about something else, "unsure" when you cannot tell.
+Reply with JSON only: {"answer": "yes"} or {"answer": "no"} or {"answer": "unsure"}.

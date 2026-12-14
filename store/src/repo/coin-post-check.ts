@@ -10,6 +10,9 @@
  * it by evidence the judge would only second-guess. And only for a post on a feed or in a narrative —
  * a tie on a post nobody sees costs money and shows nothing.
  *
+ * ★ A POST OF WORDS ONLY IS DUE TOO (policy.v324, `due`'s `wordsOnly`), with its picture null; its answers carry the
+ * words-only prompt id and their "no" is left out of `refused` (`WORDS_PROMPT`).
+ *
  * What breaks if changed carelessly: `refused` reads `answer = 'no'` and nothing else. A null answer
  * (nothing learned) or "unsure" must keep the coin: an outage is not a claim.
  */
@@ -31,7 +34,8 @@ export interface CoinPostDue {
   /** The words of the post the coin's own link points at, when we hold it. */
   readonly linkedText: string | null;
   readonly postText: string | null;
-  readonly postPicture: string;
+  /** Null: a post of words only (policy.v324), asked by the words-only wording. */
+  readonly postPicture: string | null;
 }
 
 interface DueRow {
@@ -43,7 +47,8 @@ interface DueRow {
   coin_picture: string;
   linked_text: string | null;
   post_text: string | null;
-  post_picture: string;
+  post_picture: string | null;
+  post_has_media: boolean;
 }
 
 /**
@@ -59,7 +64,8 @@ const SIDES = `select s.item_id, s.address, a.name as coin_name, a.symbol as coi
               coalesce(
                 (select e->>'uri' from jsonb_array_elements(i.media) e where e->>'kind' = 'image' and coalesce(e->>'uri', '') <> '' limit 1),
                 (select e->>'uri' from jsonb_array_elements(i.media) e where e->>'kind' = 'video' and e->>'uri' !~* '\\.(mp4|m3u8|mov|webm)([?#]|$)' limit 1)
-              ) as post_picture
+              ) as post_picture,
+              jsonb_array_length(i.media) > 0 as post_has_media
          from shown s
          join public.item i on i.item_id = s.item_id
          join public.asset a on a.address = s.address
@@ -89,9 +95,14 @@ const OWN_NAME = `(
            in (regexp_replace(lower(coalesce(na.name, '')), '[^a-z0-9]', '', 'g'), regexp_replace(lower(coalesce(na.symbol, '')), '[^a-z0-9]', '', 'g'))
        and coalesce(nm.social_link, '') !~ '/status/[0-9]+'))`;
 
-const duesOf = (rows: readonly DueRow[]): CoinPostDue[] =>
+/**
+ * The rows as pairs to ask. `wordsOnly`: a post with no picture at all comes too, its picture null (policy.v324);
+ * a post whose picture is there but not an https address is still left out — it has a picture we cannot show the
+ * judge, and the words-only wording would tell it there is none.
+ */
+const duesOf = (rows: readonly DueRow[], wordsOnly = false): CoinPostDue[] =>
   rows
-    .filter((r) => r.post_picture !== null && r.post_picture.startsWith('https://'))
+    .filter((r) => (r.post_picture === null ? wordsOnly && !r.post_has_media : r.post_picture.startsWith('https://')))
     .map((r) => ({
       itemId: r.item_id,
       address: r.address,
@@ -101,7 +112,7 @@ const duesOf = (rows: readonly DueRow[]): CoinPostDue[] =>
       coinPicture: r.coin_picture,
       linkedText: r.linked_text,
       postText: r.post_text,
-      postPicture: r.post_picture,
+      postPicture: r.post_picture === null ? null : r.post_picture,
     }));
 
 /**
@@ -112,6 +123,13 @@ const duesOf = (rows: readonly DueRow[]): CoinPostDue[] =>
  * every six hours; only pairs in that set go to the database, which still decides OWN_NAME. Module-level
  * because callers build a repo per call.
  */
+/**
+ * ★ A WORDS-ONLY "NO" TAKES NO COIN OFF A CARD (policy.v324). Answers about a post with no picture carry this
+ * prompt id's prefix (the judge adapter's `wordsPromptId`); `refused` and the held "no"s leave them out, so the
+ * words-only question changes only the older-coin news push (services/notify news-push.ts), which needs a "yes".
+ */
+export const WORDS_PROMPT = 'coin-post-words@';
+
 const NO_PAIRS = { keys: new Set<string>(), readTo: null as number | null, wholeAt: 0 };
 const NO_OVERLAP_MS = 3_600_000;
 const NO_WHOLE_EVERY_MS = 6 * 3_600_000;
@@ -125,7 +143,7 @@ export class PgCoinPostCheckRepo {
     const from = whole ? null : (NO_PAIRS.readTo as number) - NO_OVERLAP_MS;
     const rows = await this.#db.query<{ item_id: string; address: string; at: string | Date }>(
       `select item_id, address, checked_at as at from internal.coin_post_check
-        where answer = 'no' and ($1::timestamptz is null or checked_at >= $1::timestamptz)`,
+        where answer = 'no' and prompt_id not like '${WORDS_PROMPT}%' and ($1::timestamptz is null or checked_at >= $1::timestamptz)`,
       [from === null ? null : toTimestamp(from as Millis)],
     );
     if (whole) {
@@ -154,7 +172,7 @@ export class PgCoinPostCheckRepo {
    * "no" hands over to the next coin, which is due on a later pass. A coin whose own link names this
    * very post is left out: it already says it is this post's.
    */
-  async due(sinceMs: Millis, limit: number): Promise<readonly CoinPostDue[]> {
+  async due(sinceMs: Millis, limit: number, wordsOnly = false): Promise<readonly CoinPostDue[]> {
     const rows = await this.#db.query<DueRow>(
       `with posts as (
          select f.item_id from public.feed_post f where f.withdrawn_at is null and f.last_shown_at >= $1
@@ -186,7 +204,7 @@ export class PgCoinPostCheckRepo {
         limit $2`,
       [toTimestamp(sinceMs), limit],
     );
-    return duesOf(rows);
+    return duesOf(rows, wordsOnly);
   }
 
   /** The sides of these pairs whether or not they were asked: the golden cases (tools/golden.ts). */
@@ -233,7 +251,7 @@ export class PgCoinPostCheckRepo {
     const rows = await this.#db.query<{ item_id: string; address: string }>(
       `select k.item_id, k.address from internal.coin_post_check k
          join unnest($1::text[], $2::text[]) as p(item_id, address) on p.item_id = k.item_id and p.address = k.address
-        where k.answer = 'no' and not ${OWN_NAME}`,
+        where k.answer = 'no' and k.prompt_id not like '${WORDS_PROMPT}%' and not ${OWN_NAME}`,
       [asked.map((p) => p.itemId), asked.map((p) => p.address)],
     );
     return new Set(rows.map((r) => `${r.item_id}|${r.address}`));

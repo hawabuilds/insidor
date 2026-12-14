@@ -175,3 +175,9 @@ test("★ a call's minutes: one request on the pool the caller holds, ending whe
   await looked.market.minutes(GRADUATED_MINT, 1_762_000_000_000);
   assert.equal(looked.asked.length, 2, 'without a pool: its pool, then its minutes');
 });
+
+test("★ a pool's days before a time: one request on that pool, the day holding it, the vendor's thousand (older-history.ts)", async () => {
+  const { market, asked } = source();
+  await market.daysBefore(GRADUATED_MINT, 'PoolKnown', 1_781_481_599_000);
+  assert.deepEqual(asked, [`https://gecko.invalid/api/v2/networks/solana/pools/PoolKnown/ohlcv/day?aggregate=1&limit=1000&before_timestamp=1781481599&token=${GRADUATED_MINT}&currency=usd`]);
+});

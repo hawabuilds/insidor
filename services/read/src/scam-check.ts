@@ -182,9 +182,42 @@ export function verdictOf(mint: MintRules | null, holders: unknown, hints: ScamH
   };
 }
 
+/**
+ * The mint account's rules, read once per coin and kept MINT_KEEP_MS (an authority once revoked cannot come back).
+ * Shared by this check and the coin page's honeypot row (coin-gecko.ts `transferRules`), so one cache and one
+ * decoding serve both. Null: no chain configured, or the read failed (never "no rules").
+ */
+export function createMintRules(mintAccount: ((address: string) => Promise<unknown>) | null, now: () => number = Date.now) {
+  const mints = new Map<string, { at: number; rules: MintRules }>();
+  return async function mintRules(address: string): Promise<MintRules | null> {
+    if (mintAccount === null) return null;
+    const hit = mints.get(address);
+    if (hit !== undefined && now() - hit.at < MINT_KEEP_MS) return hit.rules;
+    try {
+      const rules = toTransferRules(await mintAccount(address));
+      if (rules.complete) {
+        if (mints.size >= KEEP_COINS) mints.clear();
+        mints.set(address, { at: now(), rules });
+      }
+      return rules;
+    } catch {
+      return null;
+    }
+  };
+}
+export type MintRulesRead = ReturnType<typeof createMintRules>;
+
+/** A transfer fee or hook ('some'), neither ('none'), or not read (null): the coin page's `transferRules`. */
+export function transferRulesOf(rules: MintRules | null): 'none' | 'some' | null {
+  if (rules === null || !rules.complete) return null;
+  return rules.hasTransferFee || rules.hasTransferHook ? 'some' : 'none';
+}
+
 export interface ScamCheckDeps {
   /** The mint account read (the adapter's `tokenAccountState`); null: no chain configured. */
   readonly mintAccount: ((address: string) => Promise<unknown>) | null;
+  /** A shared mint-rules reader (createMintRules); absent: one is made from `mintAccount`. */
+  readonly mintRules?: MintRulesRead;
   /** The Info tab's holder deps exactly as the phone's route gets them. Absent: holders unread. */
   readonly holders?: HoldersDeps;
   readonly now?: () => number;
@@ -194,23 +227,7 @@ export interface ScamCheckDeps {
 export function createScamCheck(deps: ScamCheckDeps) {
   const now = deps.now ?? Date.now;
   const kept = new Map<string, { at: number; verdict: ScamVerdict }>();
-  const mints = new Map<string, { at: number; rules: MintRules }>();
-
-  async function mintRules(address: string): Promise<MintRules | null> {
-    if (deps.mintAccount === null) return null;
-    const hit = mints.get(address);
-    if (hit !== undefined && now() - hit.at < MINT_KEEP_MS) return hit.rules;
-    try {
-      const rules = toTransferRules(await deps.mintAccount(address));
-      if (rules.complete) {
-        if (mints.size >= KEEP_COINS) mints.clear();
-        mints.set(address, { at: now(), rules });
-      }
-      return rules;
-    } catch {
-      return null;
-    }
-  }
+  const mintRules = deps.mintRules ?? createMintRules(deps.mintAccount, now);
 
   async function holdersOf(address: string): Promise<unknown> {
     if (deps.holders === undefined) return null;

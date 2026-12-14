@@ -43,7 +43,7 @@ import { hasOpenLayer } from '@/components/ui/Overlay'
 import { Pills } from '@/components/ui/Pills'
 import { LiveDot } from '@/components/ui/Primitives'
 import { CALLS, POSTS, TOKENS, ensureNarrative, ensurePost, live, narrativeById, postById, postPictures, wantCapsNow } from '@/data/live'
-import { ago, compact, usd } from '@/lib/format'
+import { cap, ago, compact, usd } from '@/lib/format'
 import { preloadAll, preloadCoinLogo } from '@/lib/pictures'
 import { prefetchKey } from '@/lib/prefetch'
 import { coinService } from '@/services/coinService'
@@ -270,7 +270,7 @@ function CoinRow({
         </span>
         <span className="flex shrink-0 flex-col items-end gap-1 group-hover:invisible">
           <span className="text-14 leading-4 text-fg tabular-nums" title={token.mcap === null ? 'Market cap not read yet' : 'Market cap now'}>
-            {token.mcap === null ? '—' : usd(token.mcap)}
+            {cap(token.mcap)}
           </span>
           {running ? (
             <Change value={token.change24h} className="text-12 leading-4" />

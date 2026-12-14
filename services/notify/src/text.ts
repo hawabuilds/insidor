@@ -391,6 +391,15 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
         const subject = s(f['subject'], '');
         return { title: `${who === '' ? 'Its account' : who} posted about ${subject === '' ? ticker(f) : `${subject}: ${ticker(f)}`}`, body: v === null || v <= 0 ? said : `${said} $${compact(v)} cap.` };
       }
+      /* ★ A fresh, widely seen post about an older coin (news-push.ts): "@Cointelegraph posted about $BROK" /
+         '"JUST IN: …". $49K cap, 47K views.' Facts only: who posted, the coin, its cap and the post's views. */
+      if (f['newsPost'] === true) {
+        const v = n(f['mcUsd']);
+        const views = n(f['views']);
+        const market = [v === null || v <= 0 ? null : `$${compact(v)} cap`, views === null || views <= 0 ? null : `${compact(views)} views`].filter((x): x is string => x !== null);
+        const said = words !== null ? `"${words}".` : 'A new post.';
+        return { title: `${who === '' ? 'A new post' : who} posted about ${ticker(f)}`, body: market.length === 0 ? said : `${said} ${market.join(', ')}.` };
+      }
       if (f['comeback'] === true) {
         const v = n(f['mcUsd']);
         const before = n(f['baselineUsd']);
@@ -579,6 +588,10 @@ export function alertText(kind: AlertKind, f: Facts): { readonly title: string; 
       if (f['what'] === 'stream') {
         if (back) return { title: 'The live coin stream is back', body: long === null ? 'New coins are read from the live stream again.' : `New coins are read from the live stream again after ${long}.` };
         return { title: `The live coin stream has stopped for ${long ?? 'a while'}`, body: `No new coin has been read from the live stream${at === null ? '' : ` since ${at}`}. Coins that point to posts are found late, from the slower list.` };
+      }
+      if (f['what'] === 'callout') {
+        /* The public callout sender (pump-callout.ts): paused or stopped, said to the owner only. */
+        return { title: 'Callouts paused', body: s(f['reason'], 'The callout sender paused itself.') };
       }
       if (f['what'] === 'database') {
         if (back) return { title: 'The database answers again', body: long === null ? 'The alert service read the database again.' : `The alert service read the database again after ${long}.` };

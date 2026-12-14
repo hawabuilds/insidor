@@ -127,14 +127,18 @@ async function run(): Promise<void> {
     }
     if (best !== null && best.s >= 0.62 && best.uri !== v.uri) across.push([v.uri, best.uri]);
   }
-  /* Left out: any pair already answered under any prompt (the live question's or an earlier night's). */
-  const ordered = (a: string, b: string): [string, string] => (a < b ? [a, b] : [b, a]);
-  const wanted = [...inside, ...across].map(([a, b]) => ordered(a, b));
+  /* Left out: any pair already answered under any prompt (the live question's or an earlier night's).
+     The database orders each pair (least/greatest under its own collation, as the stored rows are);
+     JavaScript's `<` disagrees with it on mixed-case ids, so the answered set is matched in both orders. */
+  const wanted = [...inside, ...across];
   const done = new Set((await q<{ k: string }>(
-    `select uri_a || '|' || uri_b as k from internal.image_pair_check where (uri_a, uri_b) in (select * from unnest($1::text[], $2::text[]))`,
+    `select uri_a || '|' || uri_b as k from internal.image_pair_check
+      where (uri_a, uri_b) in (select least(x, y), greatest(x, y) from unnest($1::text[], $2::text[]) as t(x, y))`,
     [wanted.map((p) => p[0]), wanted.map((p) => p[1])])).map((r) => r.k));
-  const freshInside = inside.map(([a, b]) => ordered(a, b)).filter(([a, b]) => !done.has(`${a}|${b}`));
-  const freshAcross = across.map(([a, b]) => ordered(a, b)).filter(([a, b]) => !done.has(`${a}|${b}`));
+  const unanswered = ([a, b]: [string, string]) => !done.has(`${a}|${b}`) && !done.has(`${b}|${a}`);
+  const ordered = (a: string, b: string): [string, string] => (a < b ? [a, b] : [b, a]);
+  const freshInside = inside.map(([a, b]) => ordered(a, b)).filter(unanswered);
+  const freshAcross = across.map(([a, b]) => ordered(a, b)).filter(unanswered);
   const half = Math.floor(LIMIT / 2);
   const lesson = [...freshInside.slice(0, half), ...freshAcross.slice(0, LIMIT - Math.min(half, freshInside.length))].slice(0, LIMIT);
   console.log(`character-teach: ${freshInside.length} inside and ${freshAcross.length} across pairs unanswered; asking ${lesson.length}`);

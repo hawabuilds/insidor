@@ -378,3 +378,10 @@ test('★ the owner\'s key wake names every key post and picks none ($GROKIA 12 
   assert.equal(t.title, "$Grokia woke after @jessepollak's post (+1 more): $11.3K → $27K on 82 buys in a minute");
   assert.match(t.body, /@elonmusk repost, 0\.7 min before: "six models got in a room/);
 });
+
+test('★ v324 news push: who posted, the coin, its cap and the post\'s views — facts only', () => {
+  const { title, body } = alertText('coin_launched', { newsPost: true, symbol: 'BROK', author: '@news', excerpt: 'JUST IN: Brok', mcUsd: 49_000, views: 47_000 });
+  assert.equal(title, '@news posted about $BROK');
+  assert.match(body, /^"JUST IN: Brok"\. \$49K cap, 47K views\.$/);
+  assert.equal(alertText('coin_launched', { newsPost: true, symbol: 'BROK' }).body, 'A new post.', 'a missing fact is left out, never a 0');
+});

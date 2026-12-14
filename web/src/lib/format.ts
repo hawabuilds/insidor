@@ -34,6 +34,17 @@ export function usd(n: number | null | undefined, digits = 1): string {
   return '$' + compact(n, digits)
 }
 
+/**
+ * A coin's market cap. Only a positive amount is a cap: no value, an aged one (data/live/store.ts
+ * `expireCaps` sets null) or a zero all show the dash. A traded coin cannot be worth $0, so a 0 here
+ * is a reading that failed, and "$0" would state it as a fact (the product rule: an absence is a
+ * dash, never 0). Money that really can be zero (a balance, a fee) keeps `usd`.
+ */
+export function cap(n: number | null | undefined, digits = 1): string {
+  if (n == null || !Number.isFinite(n) || n <= 0) return DASH
+  return usd(n, digits)
+}
+
 export function price(p: number | null | undefined): string {
   if (p == null || !Number.isFinite(p)) return DASH
   if (p >= 1) return '$' + p.toFixed(2)

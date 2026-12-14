@@ -49,6 +49,10 @@
  *           22:15, $57K): ~280 buys a minute at $2.08, $1.4K five minutes later. At their pushes since 10 Nov it
  *           refuses 52 (the 47 before 27 Nov read on trade minutes, their candles being gone), every one under $5K
  *           within three hours.
+ *   freeze  the coin's issuer can still freeze holders' wallets and CoinGecko has not verified it (policy.v326):
+ *           the one screen read off our own tables, by a short lookup run beside the reads below (freeze-check.ts,
+ *           which carries the replay and why the mint authority alone is never enough). Its timeout, its budget and
+ *           its absences all leave the fact null here, so the push goes as before.
  *
  * ★ A SCREEN, NEVER A WAIT. Read once, as the push is about to be queued; a good coin goes out exactly when it did.
  * A refused coin is spent, as the coin gate's refusals are (launch.ts): data showed none of the three ever turns
@@ -105,6 +109,7 @@
 import { DEFAULT_POLICY, type NotifyPolicy } from '@insidor/contracts/policy.ts';
 
 import type { Db } from './deliver.ts';
+import { freezeHolds, type FreezeAnswer, type FreezeLookup } from './freeze-check.ts';
 
 export type Screens = NotifyPolicy['launch']['screens'];
 
@@ -157,11 +162,13 @@ export interface ScreenFacts {
   readonly buys1h: number | null;
   /** Its candles over the minutes `painted` reads, in time order; empty when not charted or not read. */
   readonly candles: readonly CandleMinute[];
+  /** CoinGecko's word on the coin's freeze authority and verification (freeze-check.ts); undefined: no word, not judged. */
+  readonly freeze?: FreezeAnswer;
 }
 
 export const NO_FACTS: ScreenFacts = { othersShare: null, devBuySol: null, devSold: null, minutes: [], tradeCapUsd: null, lastTradeCapUsd: null, readingCapUsd: null, poolUsd: null, buys1h: null, candles: [] };
 
-export type ScreenRefusal = 'team_bundle' | 'bot_buying' | 'painted' | 'stale_price' | 'dead_coin' | 'fake_price' | 'whole_curve' | 'heavy_creator' | 'dump';
+export type ScreenRefusal = 'team_bundle' | 'bot_buying' | 'painted' | 'stale_price' | 'dead_coin' | 'fake_price' | 'whole_curve' | 'heavy_creator' | 'dump' | 'freeze_live';
 
 export function teamBundle(f: ScreenFacts, b: Screens['bundle']): boolean {
   if (f.othersShare === null || f.devBuySol === null || f.devSold !== true) return false;
@@ -255,6 +262,7 @@ export function painted(candles: readonly CandleMinute[], nowMs: number, p: Scre
 export function screenPush(f: ScreenFacts, cardCapUsd: number | null, nowMs: number, s: Screens): { readonly refused: ScreenRefusal | null; readonly capUsd: number | null } {
   const capUsd = f.tradeCapUsd ?? cardCapUsd;
   if (!s.on) return { refused: null, capUsd: cardCapUsd };
+  if (s.freeze.on && freezeHolds(f.freeze)) return { refused: 'freeze_live', capUsd };
   if (dumping(f.minutes, nowMs, s.dump)) return { refused: 'dump', capUsd };
   if (wholeCurve(f, s.wholeCurve)) return { refused: 'whole_curve', capUsd };
   if (heavyCreator(f, s.heavyCreator)) return { refused: 'heavy_creator', capUsd };
@@ -295,6 +303,17 @@ export async function newestCandleMs(db: Db, log?: (msg: string, f: Record<strin
   }
 }
 
+/**
+ * The freeze lookup, set once at boot by main.ts (only it holds the key). Unset, as in every test that does not
+ * set it and in a service without COINGECKO_PUSH_KEY, the freeze screen judges nothing. One per process rather than
+ * a port on every caller, so that every coin push that reads these facts (launch, every pick, the PvP switch and
+ * race, comebacks, news, the early pick) is screened by it, with no caller able to forget it.
+ */
+let freezeLookup: FreezeLookup | null = null;
+export function useFreezeLookup(lookup: FreezeLookup | null): void {
+  freezeLookup = lookup;
+}
+
 /** At most this many coins a read: a push pass names a handful. */
 const MAX_COINS = 200;
 
@@ -315,6 +334,14 @@ export async function screenFacts(db: Db, addresses: readonly string[], nowMs: n
       return [];
     }
   };
+  /* Beside the reads, never after them: its own timeout bounds it, and a failure is no answer (not judged). */
+  const lookup = freezeLookup;
+  const freezes: Promise<ReadonlyMap<string, FreezeAnswer>> = lookup === null || !s.freeze.on
+    ? Promise.resolve(new Map())
+    : lookup(coins).catch((e: unknown) => {
+      log?.('push screens: the freeze lookup failed; that screen judges nothing this pass', { err: e instanceof Error ? e.message.slice(0, 200) : String(e) });
+      return new Map();
+    });
   const [launches, minutes, candles, newest, readings, flows, charted] = await Promise.all([
     read<{ address: string; bundle_tokens: unknown; dev_buy_sol: unknown; dev_sold: boolean | null }>('launch', 'select address, bundle_tokens, dev_buy_sol, dev_sold from public.push_launch_facts($1::text[])', [coins]),
     read<{ address: string; minute: unknown; buys: unknown; buyers: unknown; new_buyers: unknown; buy_sol: unknown }>('minutes', 'select address, minute, buys, buyers, new_buyers, buy_sol from public.push_trade_minutes($1::text[], $2::timestamptz)', [coins, new Date(nowMs - s.bot.lifeMs).toISOString()]),
@@ -379,5 +406,6 @@ export async function screenFacts(db: Db, addresses: readonly string[], nowMs: n
     chart.set(m.address, list);
   }
   for (const [a, list] of chart) out.set(a, { ...get(a), candles: list.sort((x, y) => x.t - y.t) });
+  for (const [a, answer] of await freezes) if (answer.kind === 'read') out.set(a, { ...get(a), freeze: answer });
   return out;
 }

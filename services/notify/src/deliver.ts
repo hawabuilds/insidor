@@ -50,6 +50,11 @@ export interface DeliverDeps {
   readonly earlyScreen?: EarlyScreen;
   /** The push service's last answer per device (main.ts); empty in tests. */
   readonly answers?: Answers;
+  /**
+   * Told of each alert that reached a phone (the public callout sender, pump-callout.ts). It must only append to
+   * memory: it is called inside this serial loop, so it is never awaited and anything it throws is swallowed.
+   */
+  readonly onDelivered?: (kind: AlertKind, subject: string, facts: Facts) => void;
 }
 
 /** The kinds about a coin: their small picture is the coin's logo when we have one. */
@@ -153,6 +158,13 @@ export async function deliverQueued(deps: DeliverDeps, limit = 200): Promise<rea
       const { sent } = await sendToDevices(deps.db, deps.push, deps.answers ?? new Map(), devices, { title: text.title, body: text.body, url: q.href, ...picturesOf(q.kind, facts), tag: `${q.kind}:${q.subject}` }, deps.policy.pushTtlS);
       /* Every device refused it (the push service's answer is on each device row): said as that, not as "no device". */
       if (sent === 0) delivery = 'refused';
+      else if (deps.onDelivered !== undefined) {
+        try {
+          deps.onDelivered(q.kind, q.subject, facts);
+        } catch {
+          /* The phone push never pays for the callout sender. */
+        }
+      }
     }
     await deps.db.query(
       'insert into people.alert (user_id, kind, subject, rung, title, body, href, facts, delivery) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)',

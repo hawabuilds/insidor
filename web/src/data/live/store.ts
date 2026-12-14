@@ -1249,10 +1249,23 @@ export type Market = {
   /** Why there is nothing to draw, when there is nothing. */
   why: string | null
   at: number
+  /** Whose data drew the candles and the trades (services/read market.ts `drawnBy`): 'market' or 'both' means the
+      market source (CoinGecko's GeckoTerminal) drew some of it and is credited under the chart. Null when the read
+      did not say (a read service from before it did): then no credit is claimed either way. */
+  drawnBy: { candles: DrawnBy | null; trades: DrawnBy | null }
+  /** CoinGecko's streamed price moved the last candle (services/read gecko-stream.ts): the chart's credit says "Live price". */
+  streaming: boolean
 }
+export type DrawnBy = 'ours' | 'market' | 'both'
+/** The read's `live` as a tick: a positive price at a time, else none. A cap CoinGecko did not send stays null, never 0. */
+const liveTickOf = (x: W): StreamedPrice | null =>
+  x && typeof x.priceUsd === 'number' && x.priceUsd > 0 && Number.isFinite(x.priceUsd) && typeof x.at === 'number' ? { p: x.priceUsd, c: num(x.capUsd), at: x.at } : null
+const drawnByOf = (x: W): DrawnBy | null => (x === 'ours' || x === 'market' || x === 'both' ? x : null)
 /** One trade as the read gave it, or as the live line laid it on. */
 type HeldTrade = { tx: string | null; side: 'buy' | 'sell'; usd: number | null; tokens: number | null; priceUsd: number | null; capUsd: number | null; at: number | null; maker: string }
-type MarketRead = { candles: Market['candles']; trades: HeldTrade[]; why: string | null; at: number; short: boolean }
+/** CoinGecko's latest streamed price for a coin our recording does not trade live (services/read gecko-stream.ts); p in USD, at in ms, CoinGecko's own time. */
+type StreamedPrice = { p: number; c: number | null; at: number }
+type MarketRead = { candles: Market['candles']; trades: HeldTrade[]; why: string | null; at: number; short: boolean; drawnBy: Market['drawnBy']; tick: StreamedPrice | null }
 const marketReads = new Map<string, MarketRead>()
 const marketBuilt = new Map<string, { read: MarketRead; live: number; built: Omit<Market, 'trades'> & { held: HeldTrade[] } }>()
 
@@ -1263,6 +1276,19 @@ const marketBuilt = new Map<string, { read: MarketRead; live: number; built: Omi
 const MARKET_READ_MS = 4_000
 const MARKET_RETRY_MS = 1_500
 const PERIOD_MS: Record<MarketTf, number> = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '1D': 86_400_000 }
+/*
+ * ★ A CHART CUT SHORT IS ASKED FOR ONCE MORE BEFORE IT IS DRAWN (the owner, 2026-12-14: on $Punch the "Data by
+ * Coingecko API" line came seconds after the chart). An older coin's read waits 1.5 s on the market source for the
+ * whole history (services/read market.ts PARTIAL_WAIT_MS); a source slower than that (a cold cache, the free API's
+ * pace) gets our own recording instead, from where it starts (`chartFrom`), and the source's answer only on the
+ * next read, 4 s on. The chart drew our part, then redrew the whole life with the credit under it. The source's
+ * read carries on behind that first answer, so a second read at once picks it up (or waits on it up to 1.5 s
+ * more): only the first read of a view does this, and the page (data/live/prepare.ts) waits on both, so chart
+ * and credit draw together. A coin the source never charts costs one extra read per view and keeps ours.
+ * What breaks if changed carelessly: re-ask on every poll and such a coin doubles its reads for good; draw the
+ * first answer before the second lands and the late credit is back.
+ */
+const cutShort = (w: W): boolean => w?.kind === 'read' && w?.chartFrom != null && w?.drawnBy?.candles === 'ours'
 /** Trades kept from a read: the read sends up to 200, and the 1s view is built from them. */
 const READ_TRADES = 200
 
@@ -1288,8 +1314,24 @@ function withLive(id: string, tf: MarketTf, r: MarketRead): Omit<Market, 'trades
     .map((x) => ({ tx: x.x, side: x.s === 's' ? ('sell' as const) : ('buy' as const), usd: (x.p as number) * x.k, tokens: x.k, priceUsd: x.p, capUsd: x.c, at: x.t, maker: x.w }))
     .reverse()
   const held = [...laid, ...r.trades]
+  /* ★ COINGECKO'S STREAMED PRICE MOVES THE LAST CANDLE of a coin no live trade reaches (services/read market.ts `live`):
+     its close, and its high or low if it went past them, at CoinGecko's own time. Only on or after the newest candle,
+     never rewriting one already drawn; it is a price, not a trade, so the tape and the volume are left alone. A chart
+     we drew that it moved is credited as drawn by both. */
+  let drawnBy = r.drawnBy
+  let streaming = false
+  const tick = r.tick
+  const lastBar = candles[candles.length - 1]
+  if (tick !== null && lastBar !== undefined && tick.at >= lastBar.t && tick.at > Math.max(newestRead, ...fresh.map((x) => x.t))) {
+    const bucket = Math.floor(tick.at / period) * period
+    if (bucket === lastBar.t) candles[candles.length - 1] = { ...lastBar, h: Math.max(lastBar.h, tick.p), l: Math.min(lastBar.l, tick.p), c: tick.p }
+    /* A candle the price opened has no volume we know: left without one (never 0), so the view draws none (series.ts). */
+    else candles.push({ t: bucket, o: lastBar.c, h: Math.max(lastBar.c, tick.p), l: Math.min(lastBar.c, tick.p), c: tick.p })
+    if (drawnBy.candles === 'ours') drawnBy = { ...drawnBy, candles: 'both' }
+    streaming = true
+  }
   const fills: Fill[] = held.flatMap((x) => (x.at !== null && x.priceUsd !== null && x.priceUsd > 0 ? [{ t: x.at, p: x.priceUsd, ...(x.usd !== null && x.usd >= 0 ? { u: x.usd } : {}) }] : [])).sort((a, b) => a.t - b.t)
-  return { candles, held, fills, readCandles: r.candles.length, why: r.why, at: r.at }
+  return { candles, held, fills, readCandles: r.candles.length, why: r.why, at: r.at, drawnBy, streaming }
 }
 
 /* The market reads on their way, by `${id}|${tf}`: what `marketLanded` waits for. */
@@ -1301,12 +1343,18 @@ export function marketLanded(id: string, tf: MarketTf): Promise<void> {
   return marketInFlight.get(`${id}|${tf}`) ?? Promise.resolve()
 }
 
-/** The coin's candles and last trades for a timeframe, as last read with the live trades since laid over; asks again every few seconds. */
-export function getMarket(id: string, tf: MarketTf): Market | undefined {
+/**
+ * The coin's candles and last trades for a timeframe, as last read with the live trades since laid over; asks again every few seconds.
+ * ★ `streamPrice`: only the open coin page's chart passes it (series.ts), and only its reads carry `&live=1`, the one thing that makes the
+ * read service stream CoinGecko's price for the coin (services/read gecko-stream.ts). A hover's read ahead (prefetch.ts, prepare.ts)
+ * and the trades list never do, so hovering down a list never takes one of its few places or spends its credits.
+ */
+export function getMarket(id: string, tf: MarketTf, streamPrice = false): Market | undefined {
   const key = `${id}|${tf}`
   const had = marketReads.get(key)
   if (!marketInFlight.has(key) && due(`market:${key}`, had === undefined || had.short ? MARKET_RETRY_MS : MARKET_READ_MS)) {
-    const going = read(`/coin/solana:${encodeURIComponent(id)}/market?tf=${tf}`).then(
+    const path = `/coin/solana:${encodeURIComponent(id)}/market?tf=${tf}${streamPrice ? '&live=1' : ''}`
+    const going = read(path).then((w) => (had === undefined && cutShort(w) ? read(path).then((again) => (again?.kind === 'read' && !cutShort(again) ? again : w), () => w) : w)).then(
       (w) => {
         const t = tokenById.get(id)
         const candles = (Array.isArray(w?.candles) ? w.candles : [])
@@ -1323,13 +1371,24 @@ export function getMarket(id: string, tf: MarketTf): Market | undefined {
           maker: String(x.maker ?? ''),
         }))
         const ok = w?.kind === 'read'
-        marketReads.set(key, { candles, trades, why: ok ? null : String(w?.why ?? w?.kind ?? 'not read yet'), at: Date.now(), short: !ok || !Array.isArray(w?.candles) || !Array.isArray(w?.trades) })
+        marketReads.set(key, {
+          candles,
+          trades,
+          why: ok ? null : String(w?.why ?? w?.kind ?? 'not read yet'),
+          at: Date.now(),
+          short: !ok || !Array.isArray(w?.candles) || !Array.isArray(w?.trades),
+          drawnBy: { candles: drawnByOf(w?.drawnBy?.candles), trades: drawnByOf(w?.drawnBy?.trades) },
+          tick: liveTickOf(w?.live),
+        })
         if (t) {
           /* The newest trade's price is the coin's price now (its cap with it), else the last candle's close. */
           const newest = trades.find((x) => x.priceUsd !== null && x.priceUsd > 0 && x.at !== null)
           const last = candles.length ? candles[candles.length - 1] : null
           if (newest) setTradeCap(t, newest.priceUsd as number, null, newest.at as number)
           else if (last && last.c > 0) setTradeCap(t, last.c, null, last.t)
+          /* CoinGecko's streamed price, when it is newer than both (setTradeCap keeps the newest by time). */
+          const tick = liveTickOf(w?.live)
+          if (tick) setTradeCap(t, tick.p, tick.c, tick.at)
           if (typeof w?.pair?.venue?.name === 'string') t.venue = w.pair.venue.name
           const liq = num(w?.pair?.liquidityUsd)
           if (liq !== null) t.liquidity = liq
@@ -1338,7 +1397,7 @@ export function getMarket(id: string, tf: MarketTf): Market | undefined {
       () => {
         const prev = marketReads.get(key)
         if (prev) prev.short = true
-        else marketReads.set(key, { candles: [], trades: [], why: 'could not be read', at: Date.now(), short: true })
+        else marketReads.set(key, { candles: [], trades: [], why: 'could not be read', at: Date.now(), short: true, drawnBy: { candles: null, trades: null }, tick: null })
       },
     )
     marketInFlight.set(key, going)

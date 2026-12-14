@@ -13,7 +13,7 @@ import { LiveDot, LiveNum, SmoothCollapse } from '@/components/ui/Primitives'
 import { Spinner } from '@/components/ui/Spinner'
 import { BuyButton } from '@/features/posts/PostCard'
 import { useInfiniteSlice } from '@/hooks/useInfiniteSlice'
-import { ago, compact, sol, usd } from '@/lib/format'
+import { cap, ago, compact, sol, usd } from '@/lib/format'
 import { narrativeService, type NarrativeStats } from '@/services/narrativeService'
 import { postService } from '@/services/postService'
 import type { Post, Token } from '@/types/domain'
@@ -172,7 +172,7 @@ function InlineCoinRow({ token, kind }: { token: Token; kind: 'matched' | 'story
             <CoinStatus kind={kind} minimal />
           </span>
           <span className="ios-caption-1 flex items-center gap-2 text-fg-3 tabular-nums">
-            <LiveNum>{`${usd(mcap)} MC`}</LiveNum>
+            <LiveNum>{`${cap(mcap)} MC`}</LiveNum>
             <Change value={token.change24h} />
           </span>
         </span>
@@ -196,7 +196,7 @@ function PrimaryCoinMeta({ token }: { token: Token }) {
       <span className="flex min-w-0 flex-col gap-0.5">
         <span className="ios-subhead truncate font-medium text-fg">${token.ticker}</span>
         <span className="ios-caption-1 flex items-center gap-1.5 whitespace-nowrap text-fg-3 tabular-nums">
-          <LiveNum>{usd(mcap)}</LiveNum>
+          <LiveNum>{cap(mcap)}</LiveNum>
           <Change value={token.change24h} />
         </span>
       </span>

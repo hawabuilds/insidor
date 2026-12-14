@@ -12,7 +12,7 @@ import { postLink } from './postLink'
 import { Button } from '@/components/ui/Button'
 import { AssetIcon, PlatformIcon } from '@/components/ui/Icon'
 import { LiveNum, SmoothCollapse, Tooltip } from '@/components/ui/Primitives'
-import { age, ago, compact, sol, usd } from '@/lib/format'
+import { cap, age, ago, compact, sol, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { postService } from '@/services/postService'
 import type { Account, Post, Token } from '@/types/domain'
@@ -265,8 +265,9 @@ export function MatchedCoinRow({ token, matchedMin }: { token: Token; matchedMin
         <span className="flex min-w-0 flex-col gap-0.5 lg:gap-1">
           <span className="ios-subhead truncate font-normal text-fg transition-colors group-hover:text-grey-0 lg:text-12 lg:leading-4 lg:tracking-normal">${token.ticker}</span>
           <span className="ios-footnote truncate whitespace-nowrap text-fg-4 lg:text-12 lg:leading-4 lg:text-fg-5 lg:tracking-normal">
-            <LiveNum>{`${usd(mcap)} MC`}</LiveNum>
-            {matchedMin !== undefined && ` · Matched ${ago(matchedMin)} ago`}
+            <LiveNum>{`${cap(mcap)} MC`}</LiveNum>
+            {/* `ago` says "now" under a minute, which takes no "ago" after it. */}
+            {matchedMin !== undefined && (matchedMin < 1 ? ' · Matched now' : ` · Matched ${ago(matchedMin)} ago`)}
           </span>
         </span>
       </button>
@@ -288,7 +289,7 @@ export function SimilarCoinRow({ token }: { token: Token }) {
       </button>
       <div className="flex shrink-0 items-center gap-4">
         <div className="flex min-w-[74px] flex-col items-end gap-0.5 whitespace-nowrap">
-          <span className="ios-footnote font-normal text-fg lg:text-12 lg:leading-4 lg:tracking-normal">{usd(token.mcap)} MC</span>
+          <span className="ios-footnote font-normal text-fg lg:text-12 lg:leading-4 lg:tracking-normal">{cap(token.mcap)} MC</span>
           <Change value={token.change24h} />
         </div>
         <BuyButton token={token} />

@@ -7,6 +7,9 @@
  *
  * ★ THE VAPID PRIVATE KEY IS READ HERE AND HANDED TO THE PUSH ADAPTER, NOTHING ELSE. It is never
  * logged; the boot line says only whether push is configured.
+ *
+ * ★ THE FREEZE SCREEN'S KEY IS COINGECKO_PUSH_KEY, NEVER COINGECKO_API_KEY (freeze-check.ts). That one moves
+ * the shared market adapter's every read onto the paid quota wherever it is set. Unset: the screen is off.
  */
 
 export interface NotifyConfig {
@@ -23,6 +26,8 @@ export interface NotifyConfig {
   readonly readUrl: string;
   /** The pot (pot.ts): the trade service and the secret it takes, the provider's app secret, our signer and its policy. Any null: no pot trades. */
   readonly pot: { readonly tradeUrl: string | null; readonly secret: string | null; readonly appSecret: string | null; readonly signerId: string | null; readonly policyId: string | null };
+  /** CoinGecko's pro key for the freeze screen (freeze-check.ts); null: that screen is off. Never logged. */
+  readonly freezeKey: string | null;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -67,5 +72,6 @@ export function loadNotifyConfig(env: Env): NotifyConfig {
       signerId: trimmed(env, 'POT_SIGNER_ID'),
       policyId: trimmed(env, 'POT_POLICY_ID'),
     },
+    freezeKey: trimmed(env, 'COINGECKO_PUSH_KEY'),
   };
 }

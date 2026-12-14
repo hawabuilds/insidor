@@ -19,6 +19,10 @@
  * ★ NO LANE IS CREDITED. A post read here is stored with no finder lane, so it is never queued for
  * the judge or shown because of this read; only its count changes.
  *
+ * ★ THE NEWS PUSH'S POSTS TOO (policy.v325, `news`): a post picked for a coin over a day old is read again every
+ * `news.minGapMs` while the older coin's news push waits on its views (services/notify news-push.ts) — $Poppy's post
+ * was read once at 0, 52 s after it was posted, and never again. First in the pass, on the same day's cap.
+ *
  * ★ A POST THE SOURCE DOES NOT RETURN WAITS A DAY (`wantedWithinMs`). A deleted or protected post
  * comes back as nothing, its stored count never moves, so the query names it again every pass; on
  * the first day live, 6 such posts were asked every five minutes, $0.26 a day of the $0.30. The
@@ -39,6 +43,8 @@ import type { LaneLedger } from './lane-ledger.ts';
 
 export interface LinkedRereadDeps extends Pick<CoinLinkDeps, 'items' | 'store' | 'meter' | 'mode'> {
   readonly due: (wantedSince: number, postedAfter: number, readBefore: number, limit: number) => Promise<readonly LinkedRereadDue[]>;
+  /** The posts the older coin's news push waits on for views (store linked-reread.ts NEWS_DUE_SQL); absent: none. */
+  readonly newsDue?: (pickedSince: number, olderThanMs: number, postedAfter: number, readBefore: number, minReach: number, limit: number) => Promise<readonly LinkedRereadDue[]>;
   readonly platforms: Pick<PlatformRegistry, 'get' | 'has'>;
   readonly ledger: LaneLedger;
   readonly policy: Policy;
@@ -68,7 +74,14 @@ export async function linkedRereadPass(deps: LinkedRereadDeps, unreturned: Linke
   const now = deps.now();
   for (const [id, at] of unreturned) if (now - at >= r.wantedWithinMs) unreturned.delete(id);
   /* Asked for past the ones waiting, so they do not take the pass's room. */
-  const named = await deps.due(now - r.wantedWithinMs, now - r.maxPostAgeMs, now - r.minGapMs, r.perPass + unreturned.size);
+  /* The news push's posts first: few, and a push waits on each (policy.v325). */
+  const N = deps.policy.notify.launch.newsPush;
+  const news = r.news.on && N.on && deps.newsDue !== undefined
+    ? await deps.newsDue(now - N.withinMs, N.olderThanMs, now - N.postMaxAgeMs, now - r.news.minGapMs, N.minReach, r.perPass + unreturned.size)
+    : [];
+  const linked = await deps.due(now - r.wantedWithinMs, now - r.maxPostAgeMs, now - r.minGapMs, r.perPass + unreturned.size);
+  const seenIds = new Set<string>();
+  const named = [...news, ...linked].filter((d) => !seenIds.has(d.itemId) && seenIds.add(d.itemId) !== undefined);
   const due = named.filter((d) => !unreturned.has(d.itemId)).slice(0, r.perPass);
   if (due.length === 0) return NONE;
 

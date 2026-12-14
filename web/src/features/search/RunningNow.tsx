@@ -12,7 +12,7 @@ import { useStore } from '@/app/providers/StoreProvider'
 import { useNav } from '@/app/router'
 import { Change, CoinImage } from '@/components/shared/Avatar'
 import { live } from '@/data/live'
-import { usd } from '@/lib/format'
+import { cap, usd } from '@/lib/format'
 import { coinService } from '@/services/coinService'
 import { prefetchKey } from '@/lib/prefetch'
 
@@ -45,7 +45,7 @@ export function RunningNow() {
                 </span>
               </span>
               <span className="flex shrink-0 flex-col items-end gap-1">
-                <span className="text-14 leading-4 text-fg tabular-nums">{t.mcap === null ? '—' : usd(t.mcap)}</span>
+                <span className="text-14 leading-4 text-fg tabular-nums">{cap(t.mcap)}</span>
                 <Change value={t.change24h} className="text-12 leading-4" />
               </span>
             </button>

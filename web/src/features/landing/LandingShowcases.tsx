@@ -19,7 +19,7 @@ import { BlurImage } from '@/components/ui/BlurImage'
 import { Squircle } from '@/components/ui/Squircle'
 import { SolGlyph } from '@/features/trading/TradePanel'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { ago, compact, pct, usd } from '@/lib/format'
+import { cap, ago, compact, pct, usd } from '@/lib/format'
 import { narrativeService } from '@/services/narrativeService'
 import { SHOWCASE_HOLDINGS } from './landingData'
 
@@ -812,7 +812,7 @@ export function NarrativesShowcase() {
                               <BadgeCheck className="size-3.5 shrink-0 text-[#b98aff]" strokeWidth={1.8} />
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#777]">
-                              <span>{usd(coin.mcap)} MC</span>
+                              <span>{cap(coin.mcap)} MC</span>
                               <span className={coin.change24h === null ? 'text-[#777]' : coin.change24h >= 0 ? 'text-[#2dff54]' : 'text-[#ff2d41]'}>
                                 {pct(coin.change24h, 0)}
                               </span>

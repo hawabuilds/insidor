@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 import type { Budget } from '@insidor/contracts/ports/meter.ts';
 import { NAME_INSTRUCTIONS, NAME_PROMPT_SHA, NAME_SYSTEM } from '@insidor/judge-anthropic/name-guess.ts';
-import { COIN_POST_PROMPT, SAME_CHARACTER_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
+import { COIN_POST_PROMPT, COIN_POST_WORDS_PROMPT, SAME_CHARACTER_PROMPT, SAME_SUBJECT_PROMPT } from '@insidor/judge-anthropic/prompts.ts';
 import { TRANSLATE_INSTRUCTIONS, TRANSLATE_PROMPT_SHA } from '@insidor/judge-anthropic/translate.ts';
 import { inMemoryMeter } from '@insidor/meter';
 import { VendorUnavailable } from '@insidor/vendor-kit';
@@ -222,6 +222,23 @@ test('★ the coin-and-post question carries both sides\' words in the template,
   /* An unreadable coin picture: null, and no call. */
   assert.equal((await q.check(sides('https://pics.invalid/dead.jpg'), BUDGET)).value, null);
   assert.equal(host.calls.length, 1);
+});
+
+test('★ a post of words only (v324, $Solve) is asked with the coin\'s picture alone, by the words-only wording and its own id', async () => {
+  const host = fakeHost([() => json(200, reply({ answer: 'yes' }))]);
+  const { base } = deps(host.fetch);
+  const q = openCoinPostCheck(base);
+  assert.equal(q.wordsPromptId, `coin-post-words@${COIN_POST_WORDS_PROMPT.sha}`);
+  assert.notEqual(COIN_POST_WORDS_PROMPT.sha, COIN_POST_PROMPT.sha);
+  const s = sides('https://pics.invalid/coin.jpg', { name: 'Left to Solve', text: 'Swarms of AI agents have solved over 1,000 unsolved math problems' });
+  const r = await q.check({ ...s, post: { ...s.post, picture: null } }, BUDGET);
+  assert.equal(r.value, 'yes');
+  const parts = userParts(host.calls[0]!);
+  assert.deepEqual(parts.map((p) => p.type), ['text', 'image_url']);
+  assert.match(parts[0]?.text ?? '', /The post has no picture/);
+  assert.match(parts[0]?.text ?? '', /Text: Swarms of AI agents/);
+  /* A post with a picture still gets the two-picture wording. */
+  assert.doesNotMatch(coinPostText(s), /The post has no picture/);
 });
 
 test('what we do not hold is "(none)", never left blank, and a coin\'s own words never fill another field', () => {

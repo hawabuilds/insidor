@@ -115,6 +115,13 @@ export interface ReadConfig {
    */
   readonly fomoApiKey: string | null;
   /**
+   * CoinGecko key for the coin page's CoinGecko check, top traders and creator record
+   * (`COINGECKO_COIN_PAGE_KEY`; coin-gecko.ts). Its own variable, never `COINGECKO_API_KEY`: that one
+   * moves every market read onto the paid host. Null: those parts answer "not_configured".
+   * Never logged, never returned in a reply.
+   */
+  readonly coinGeckoPageKey: string | null;
+  /**
    * Aurora Intents key (`AURORA_INTENTS_KEY`). Set: the Receive sheet offers deposits from other
    * chains that land as SOL (deposits.ts). Null: those chains answer "not_configured" and only the
    * Solana address is shown. It rides in Aurora's URL path, so it is never logged.
@@ -251,6 +258,7 @@ export function loadReadConfig(env: Env): ReadConfig {
     parseUrl: heliusKey === null ? null : `https://api.helius.xyz/v0/transactions?api-key=${heliusKey}`,
     searchEngine: ((url, key) => (url !== null && /^https?:\/\//.test(url) && key !== null ? { url, key } : null))(trimmed(env, 'SEARCH_URL'), trimmed(env, 'SEARCH_KEY')),
     fomoApiKey: trimmed(env, 'FOMOAPI_KEY'),
+    coinGeckoPageKey: trimmed(env, 'COINGECKO_COIN_PAGE_KEY'),
     auroraIntentsKey: trimmed(env, 'AURORA_INTENTS_KEY'),
     overnightKey,
     pictureBase: ((u) => (u !== null && /^https:\/\/[^/]+/.test(u) ? u.replace(/\/+$/, '') : null))(trimmed(env, 'PICTURE_BASE')),

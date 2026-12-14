@@ -78,7 +78,7 @@ export class PgKeyPeopleRepo {
     if (addresses.length === 0) return new Map();
     const rows = await this.#db.query<{ address: string; answer: 'yes' | 'no' | 'unsure' | null }>(
       `select distinct on (address) address, answer from internal.coin_post_check
-        where item_id = $1 and address = any($2::text[]) order by address, checked_at desc`,
+        where item_id = $1 and address = any($2::text[]) and prompt_id not like 'coin-post-words@%' order by address, checked_at desc`,
       [itemId, [...addresses]],
     );
     return new Map(rows.map((r) => [r.address, r.answer] as const));
