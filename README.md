@@ -17,12 +17,15 @@ and the creator's record.
 | **License** | [MIT](LICENSE) |
 
 <p>
-  <img src="docs/hackathon/coin-page.png" width="780" alt="The $Punch coin page: the chart says Data by Coingecko API under it" />
+  <img src="docs/hackathon/home.jpg" width="780" alt="The insidor.app home page on desktop, in three columns" />
+</p>
+<p>
+  <img src="docs/hackathon/coin-page.png" width="780" alt="The $TWO coin page on the 1h chart, with Data by Coingecko API under it" />
 </p>
 <p>
   <img src="docs/hackathon/coin-check.png" width="260" alt="The Safety list with CoinGecko's rows and the GT Score chip" />
   <img src="docs/hackathon/top-traders.png" width="260" alt="The Top traders tab: who made money, who still holds and who sold out" />
-  <img src="docs/hackathon/not-indexed.png" width="260" alt="A coin a few minutes old: CoinGecko has not indexed it yet, and the page says so" />
+  <img src="docs/hackathon/source-market.png" width="260" alt="The post that started $TWO, and its market numbers from CoinGecko" />
 </p>
 
 ## What Insidor does
@@ -42,31 +45,32 @@ and the creator's record.
 Live since 13 Oct 2026: 145 sign-ups, 24 members active each week, and 3,296 coins matched to
 1,255 viral posts (14–15 Dec).
 
-## The Long Tail entry (from 14 Dec)
+## Built during the hackathon (1–15 Dec)
 
-The entry is a CoinGecko check on every coin, and CoinGecko as the first source for every price,
-market cap and chart:
+The hackathon started on 1 Dec. Everything below was built after that. There is one commit per day from 1 Dec
+(`git log --since=2026-12-01`), so every line below can be checked against its date.
 
-1. **`GET /coin/:id/coingecko`** (`services/read/src/coin-gecko.ts`, with tests): the coin's safety
-   check, its top traders and its creator's record, each with a typed reason when missing
-   (`not_indexed`, `not_recorded`, `busy`, `unavailable`, `not_configured`).
-2. **The coin page** (`web/src/features/tokens/`): a Safety list with CoinGecko's rows (can mint,
-   can freeze, top-ten share without pool wallets, creator holding, honeypot, verified; a launchpad coin's honeypot "No" is our reading and is
-   not credited to CoinGecko), a GT Score
-   chip, a Top traders tab, and "not indexed yet" on a coin CoinGecko has not reached.
-3. **CoinGecko first for prices, caps and charts** (`services/read/src/gecko-primary.ts`), our own
-   data as the backup, and a live CoinGecko price stream for an open coin page our own trade feed
-   does not cover (`services/read/src/gecko-stream.ts`). "Data by Coingecko API" shows only while
-   CoinGecko drew what is on screen.
-4. **The alert screen** (`services/notify/src/freeze-check.ts`, `push-screens.ts`): an alert is held
-   when the freeze authority is live and CoinGecko has not verified the coin. An outage or a coin
-   not indexed yet never blocks an alert; the missing check is recorded as missing.
-5. **`pnpm risk <mint>`** (`tools/risk.ts`): the same check in a terminal, through the same code.
+- **The desktop web app at insidor.app (8–9 Dec).** The whole app on live data: sign-in, wallet,
+  buy, sell, send, deposit, profiles, alerts, watchlist, web push. The home page has three columns.
+- **CoinGecko as the main market source (14–15 Dec).** Every price, chart, market cap and wallet
+  value asks CoinGecko first. Our own data is the backup. A live CoinGecko price stream feeds an
+  open coin page our trade feed does not cover.
+- **The coin page (11–14 Dec).** A pin on the chart for each alert, the post that started the coin,
+  live coin and post lists beside the chart, and a Top traders tab.
+- **The safety check (14 Dec).** CoinGecko's mint, freeze, top-ten, creator, honeypot and verified
+  rows with a GT Score chip, the creator's record, and `pnpm risk <mint>` in a terminal. The same
+  check holds an alert when the coin can still be frozen.
+- **Alerts (2–14 Dec).** New alerts and new screens that hold back bad coins.
+- **Search as you type (12–13 Dec)**, from our own search engine.
 
-Insidor's own work since 1 Dec, not part of the entry: the new web app at insidor.app (8–9 Dec),
-the new coin page with alert pins on the chart (11–13 Dec), search as you type (12–13 Dec),
-earlier and cleaner alerts (2–14 Dec), TikTok in the feed (6 Dec) and share cards (9–10 Dec).
-[HACKATHON.md](HACKATHON.md#whats-new-since-1-dec) lists each.
+[HACKATHON.md](HACKATHON.md#built-during-the-hackathon-115-dec) dates each line and names the code.
+
+## Before the hackathon
+
+Insidor has been live since 13 Oct 2026. Before 1 Dec it already had the engine: it read posts from
+X, grouped them into narratives, followed every pump.fun launch, matched each viral post to its most
+optimal coin and sent alerts. It ran in a phone app. Its charts already used CoinGecko's onchain
+data through the GeckoTerminal API.
 
 ## The CoinGecko integration
 
