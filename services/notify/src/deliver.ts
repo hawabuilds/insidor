@@ -33,6 +33,8 @@ export interface Db {
 /** The early pick's push screen's word on one coin (early-screen.ts): send it saying this cap, or drop it, and why. */
 export type EarlyVerdict = { readonly kind: 'send'; readonly capUsd: number | null } | { readonly kind: 'drop'; readonly why: string };
 export type EarlyScreen = (address: string, cardCapUsd: number | null) => Promise<EarlyVerdict>;
+/** The last look before a coin push reaches a phone (send-crash.ts): true = drop the rest of this push. */
+export type SendCrash = (address: string, saidCapUsd: number | null) => Promise<boolean>;
 
 /** Whether a queued alert is the early pick's push to everyone (services/runner work/early-pick.ts `tellEarly`). */
 export function isEarlyPush(kind: string, facts: Readonly<Record<string, unknown>>): boolean {
@@ -48,6 +50,8 @@ export interface DeliverDeps {
   readonly now: () => number;
   /** The early pick's push screen (early-screen.ts); absent: early picks are delivered unscreened, as before (tests). */
   readonly earlyScreen?: EarlyScreen;
+  /** The last look before a coin push reaches a phone (send-crash.ts); absent: sent as before (tests). */
+  readonly sendCrash?: SendCrash;
   /** The push service's last answer per device (main.ts); empty in tests. */
   readonly answers?: Answers;
   /**
@@ -124,6 +128,13 @@ export async function deliverQueued(deps: DeliverDeps, limit = 200): Promise<rea
       }
       facts = { ...facts, mcUsd: verdict.capUsd };
     }
+    /* A coin push whose coin crashed while it was being sent stops here for everyone not yet reached (send-crash.ts). */
+    if (deps.sendCrash !== undefined && CRASH_CHECKED_KINDS.includes(q.kind) && typeof facts['address'] === 'string' && typeof facts['mcUsd'] === 'number') {
+      if (await deps.sendCrash(facts['address'], facts['mcUsd'])) {
+        out.push({ queueId: q.queueId, outcome: 'screened:crashed' });
+        continue;
+      }
+    }
     const prefs = await prefsOf(deps.db, q.userId, deps.policy);
     if (prefs.muted || !wants(prefs, q.kind)) {
       out.push({ queueId: q.queueId, outcome: prefs.muted ? 'muted' : 'off' });
@@ -174,6 +185,9 @@ export async function deliverQueued(deps: DeliverDeps, limit = 200): Promise<rea
   }
   return out;
 }
+
+/** The coin pushes that say a cap, looked at once more before each phone (send-crash.ts). */
+const CRASH_CHECKED_KINDS: readonly AlertKind[] = ['coin_launched', 'coin_picked', 'fyp_coin', 'fyp_proven', 'watched_first_coin', 'starred_first_coin'];
 
 /** The pushes about one launched coin (launch.ts, saved-post.ts, and every pick): whichever reaches a person first, the others are listed. */
 const SAME_COIN_KINDS: readonly AlertKind[] = ['coin_launched', 'watched_first_coin', 'coin_picked'];

@@ -4820,6 +4820,33 @@ export interface NotifyPolicy {
        */
       readonly painted: { readonly minutes: number; readonly settleMs: number; readonly minBuysEachMinute: number; readonly avgTradeUsdBelow: number; readonly capUsdBelow: number };
       /**
+       * policy.v329 (2026-12-15, the owner: "check them all and implement fix that reduces them all"): the same machine
+       * caught after three minutes instead of ten, on a small coin only. $SKYDIVE 4kGz2E was pushed to everyone at 00:37
+       * on 15 Dec as a PvP switch saying $26.5K: from 00:34 every minute had ~260 buys and ~210 sells at $2-4 a trade, it
+       * was $1K within the hour, and `painted` needed ten such minutes where there were four. Over three settled minutes
+       * with `minBuysEachMinute`+ buys each, under `avgTradeUsdBelow` a trade, at a cap from `capUsdFrom` to under
+       * `capUsdBelow`: it matches no minute before the peak of the 806 runners charted 8-14 Dec (298 of them launched in
+       * that time). The nearest real runner sits at $85K ($150K, `painted`'s own limit, holds five), hence $60K; the two
+       * runner minutes it touches under $8K are below the push floor, and a refused coin is spent, hence `capUsdFrom`.
+       * Pushes 8-15 Dec it refuses: $SKYDIVE (PvP), $Pokémon (15 Dec 08:53) and $QUANTUMGUY (10 Dec), all ~$1-2K after.
+       */
+      readonly paintedShort: { readonly minutes: number; readonly settleMs: number; readonly minBuysEachMinute: number; readonly avgTradeUsdBelow: number; readonly capUsdFrom: number; readonly capUsdBelow: number };
+      /**
+       * policy.v329 (2026-12-15, the owner called $SANTA MODE and $SKYDIVE 9EuxruZ scams): a small coin nobody is trading,
+       * launched by a creator who opened with `devBuySolFrom` SOL or more. $SANTA MODE was pushed to everyone at 20:26 on
+       * 14 Dec saying $17.8K on 0-2 trades a minute for ten minutes (creator 11.6 SOL); $SKYDIVE's early pick at 23:51
+       * had 1 trade in its last four minutes (creator 18 SOL, sold) and dumped at 00:10. Over the last `minutes` settled
+       * minutes, under `tradesBelow` buys and sells in all (a minute with no candle has none: the coin is charted, our
+       * chart is live, it did not trade), at a cap from `capUsdFrom` to under `capUsdBelow` (our trades' price, fresh or
+       * last). The screens run before the push floor and a refused coin is spent, so nothing under the floor is judged.
+       * ★ ALL THREE PARTS. Quiet alone refuses real runners (8 of the 298 launched 8-14 Dec sit quiet under $40K before
+       * they run, e.g. 7survuRu at $17K), and every one of them had a creator buy of 6 SOL or less. With the creator
+       * part, checked at every minute (gaps too) before the peak of the 144 such runners whose creator bought 10+ SOL:
+       * none. Pushes 8-15 Dec it refuses: $SANTA MODE, $SKYDIVE, $MCLEAN, $GPT6.3 x2 and $DevilGates (to $212K two hours
+       * after its push, $1.2K at three: not a runner by the owner's test). No launch record or no chart: not judged.
+       */
+      readonly quietLaunch: { readonly minutes: number; readonly settleMs: number; readonly tradesBelow: number; readonly capUsdFrom: number; readonly capUsdBelow: number; readonly devBuySolFrom: number };
+      /**
        * policy.v282 (2026-12-02, the owner: "do 1"): every screen above reads what chainwatch records, and a fact not
        * recorded is not judged, so while chainwatch is down every push goes out unscreened. It was down 29 hours from
        * 11:00 UTC on 1 Dec (out of memory, restarts used up), and six Warren Buffett copy coins were pushed to everyone,
@@ -4873,6 +4900,19 @@ export interface NotifyPolicy {
      * runner dropped (none of 31 pushed, none of 63 market-wide at any minute of their first 20).
      */
     readonly youngHold: { readonly on: boolean; readonly youngerThanMs: number; readonly waitMs: number; readonly giveUpMs: number; readonly keepShare: number; readonly highShare: number };
+    /**
+     * policy.v329 (2026-12-15, the owner called $Leu a scam: "it rugged literally two minutes after"): the deliverer
+     * sends one push to everyone one person at a time, about 50 seconds end to end, and the screens judged the coin
+     * once, before the first. $Leu's early pick was judged at 23:02:45 on 14 Dec at $14.2K while its holders were
+     * selling: the minute closed at $1.5K on 633 sells to 130 buys, and phones were still being sent "$14.2K" at
+     * 23:03:37. Now, before each coin push reaches a phone, our newest candles (this minute and the last, read at most
+     * every `keepMs` per coin) are read: if the price is under `belowShare` of the cap the push says, with `minSells`+
+     * sells and `sellsPerBuy` times as many sells as buys, and the push says under `capUsdBelow`, the rest are dropped,
+     * unlisted. Replay: no real runner of the 806 charted 8-14 Dec falls this way within two minutes under $1M (the two
+     * that do start from misread prints of $1-2M that never traded); the pushes it would have cut short: $Leu, $MISO
+     * (13 Dec), $SHIBAGETTI (10 Dec) and $MELONCAT (9 Dec), each at ~$1.6K within the minute. No candle: sent as before.
+     */
+    readonly sendCrash: { readonly on: boolean; readonly belowShare: number; readonly minSells: number; readonly sellsPerBuy: number; readonly capUsdBelow: number; readonly keepMs: number };
     readonly ownerAlarmsPush: boolean;
   };
   /**
@@ -8085,8 +8125,13 @@ const POLICY_V1: Policy = {
      the coin has not already run (at 200 views a dollar a prior run is no bar: $TWO), or when it is a comeback, or a maker coin trading 2x its cap in the maker's last hour, or later when our closes climb a held 1.5x.
      The swarm's verified winner D04 runs beside it in shadow (`shadowD04`: logged and kept, never posted). At-push
      callouts wait at most 3 s (`atPushJitterSeconds`) and 4 s for the model's line; the loop runs every 2 s. About one
-     X lookup per push (~15 a day, under a cent). To undo: `trigger: 'confirmation'`, `attention.on: false`. */
-  version: 'policy.v328',
+     X lookup per push (~15 a day, under a cent). To undo: `trigger: 'confirmation'`, `attention.on: false`.
+     v329 (2026-12-15, the owner sent four scams pushed overnight: $Leu, $SKYDIVE twice, $SANTA MODE) adds
+     `notify.launch.screens.paintedShort` (the painted screen over three minutes under $60K), `.quietLaunch` (a small coin
+     nobody trades, from a 10+ SOL creator) and `notify.launch.sendCrash` (the rest of a push is dropped once our candles
+     show the coin halved on heavy selling while it was being sent). Replay 8-14 Dec: 0 of 806 charted runners refused.
+     To undo: `sendCrash.on: false`, `paintedShort.capUsdBelow: 0`, `quietLaunch.tradesBelow: 0`. */
+  version: 'policy.v329',
 
   admit: {
     maxAgeMin: 240,
@@ -9980,11 +10025,14 @@ const POLICY_V1: Policy = {
         heavyCreator: { devBuySolFrom: 40, devBuySolBelow: 85 }, // policy.v274, after $Epstein and $WOLF21 (see the type)
         dump: { recentMinutes: 3, minBuyers: 150, newShareBelow: 0.1, peakMinutes: 15, belowPeakShare: 0.4 }, // policy.v273 (see the type)
         painted: { minutes: 10, settleMs: 30_000, minBuysEachMinute: 30, avgTradeUsdBelow: 8, capUsdBelow: 150_000 }, // policy.v291, after $NORESTOCK and $Tesla: a machine painting the chart (see the type)
+        paintedShort: { minutes: 3, settleMs: 30_000, minBuysEachMinute: 30, avgTradeUsdBelow: 8, capUsdFrom: 8_000, capUsdBelow: 60_000 }, // policy.v329, after $SKYDIVE's PvP push (see the type)
+        quietLaunch: { minutes: 3, settleMs: 30_000, tradesBelow: 20, capUsdFrom: 8_000, capUsdBelow: 40_000, devBuySolFrom: 10 }, // policy.v329, after $SANTA MODE and $SKYDIVE's early pick (see the type)
         outageHold: { on: true, staleMs: 300_000 }, // policy.v282: no candle in five minutes = chainwatch down, pushes wait (see the type)
         freeze: { on: true, timeoutMs: 1_500, perMinute: 30, keepMs: 300_000, absentKeepMs: 60_000 }, // policy.v326: freeze live and unverified (see the type)
       },
       postsWithinMs: 172_800_000, // two days, oneCoin.linkMaxAgeMs
       youngHold: { on: true, youngerThanMs: 1_200_000, waitMs: 300_000, giveUpMs: 1_800_000, keepShare: 0.5, highShare: 0.6 }, // policy.v277 (see the type)
+      sendCrash: { on: true, belowShare: 0.5, minSells: 50, sellsPerBuy: 3, capUsdBelow: 1_000_000, keepMs: 5_000 }, // policy.v329, after $Leu (see the type)
       pickBeforeCard: false, // policy.v276: off — it pushed $SpaceX and $BIB, rugged in minutes, that the card's delay had kept out (see the type)
       storyTiming: true, // policy.v293, after $Jesus: rule 2 reads the story's first For You time (see the type)
       ownerAlarmsPush: true,

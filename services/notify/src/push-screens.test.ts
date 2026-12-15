@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
-import { botBuying, chainDown, dumping, newestCandleMs, fakePrice, heavyCreator, painted, wholeCurve, NO_FACTS, screenFacts, screenPush, teamBundle, type CandleMinute, type ScreenFacts, type TradeMinute } from './push-screens.ts';
+import { botBuying, chainDown, dumping, newestCandleMs, fakePrice, heavyCreator, painted, quietLaunch, wholeCurve, NO_FACTS, screenFacts, screenPush, teamBundle, type CandleMinute, type ScreenFacts, type TradeMinute } from './push-screens.ts';
 
 const S = DEFAULT_POLICY.notify.launch.screens;
 const MIN = 60_000;
@@ -313,8 +313,9 @@ test('★ the chart minutes read: closes become caps, a row missing a count is l
   assert.equal(f.get('BUccp')?.candles[0]?.t, NR_END - 10 * MIN);
   assert.ok(Math.abs((f.get('BUccp')?.candles[9]?.capUsd ?? 0) - 45_418) < 1);
   assert.equal(screenPush(f.get('BUccp') ?? NO_FACTS, 45_417, NR_PUSH, S).refused, 'painted');
-  /* A row with no buy count is a minute we cannot read, never a minute with no buys: the coin is not judged. */
-  const gap = await screenFacts(db(rows.map((r, i) => (i === 4 ? { ...r, buys: null } : r))), ['BUccp'], NR_PUSH, S);
+  /* A row with no buy count is a minute we cannot read, never a minute with no buys: the coin is not judged. The
+     newest minute, so that neither painted screen (ten minutes, or the last three since policy.v329) has a whole run. */
+  const gap = await screenFacts(db(rows.map((r, i) => (i === 9 ? { ...r, buys: null } : r))), ['BUccp'], NR_PUSH, S);
   assert.equal(gap.get('BUccp')?.candles.length, 9);
   assert.equal(screenPush(gap.get('BUccp') ?? NO_FACTS, 45_417, NR_PUSH, S).refused, null);
   /* The read failing (0206 not applied yet, a timeout): logged, nothing judged, the push goes as before. */
@@ -323,4 +324,59 @@ test('★ the chart minutes read: closes become caps, a row missing a count is l
   assert.equal(failed.get('BUccp'), undefined);
   assert.equal(screenPush(failed.get('BUccp') ?? NO_FACTS, 45_417, NR_PUSH, S).refused, null);
   assert.equal(logged.length, 1);
+});
+
+/* ── policy.v329: the overnight pushes of 14-15 Dec the owner called scams ── */
+
+/** Candles at these minutes (UTC, 15 Dec unless `day`), [buys, sells, dollars traded, cap in dollars]. */
+const at = (rows: readonly (readonly [string, number, number, number, number])[], day = 15): CandleMinute[] =>
+  rows.map(([hm, buys, sells, volumeUsd, capUsd]) => {
+    const [h, m] = hm.split(':').map(Number);
+    return { t: Date.UTC(2026, 11, day, h ?? 0, m ?? 0), buys, sells, volumeUsd, capUsd };
+  });
+
+test('★ $SKYDIVE\'s PvP push (00:37, 15 Dec): four painted minutes, refused by the short painted screen, not the ten-minute one', () => {
+  const sky = at([['00:30', 4, 5, 91, 19_146], ['00:32', 1, 0, 6, 19_220], ['00:33', 2, 1, 41, 19_116], ['00:34', 207, 154, 1_672, 26_611], ['00:35', 246, 212, 973, 24_952], ['00:36', 262, 211, 1_072, 26_527], ['00:37', 266, 216, 1_566, 25_066]]);
+  const push = Date.UTC(2026, 11, 15, 0, 37, 37);
+  assert.equal(painted(sky, push, S.painted), false, 'ten minutes were never painted');
+  assert.equal(painted(sky, push, S.paintedShort), true);
+  assert.equal(screenPush({ ...NO_FACTS, candles: sky }, 26_472, push, S).refused, 'painted_short');
+});
+
+test('★ the short painted screen keeps to small coins: the nearest runner of 8-14 Dec was painted at $85K, and under the floor nothing is judged', () => {
+  const rows = (cap: number) => at([['00:34', 207, 154, 1_672, cap], ['00:35', 246, 212, 973, cap], ['00:36', 262, 211, 1_072, cap]]);
+  const push = Date.UTC(2026, 11, 15, 0, 37, 37);
+  assert.equal(S.paintedShort.capUsdBelow, 60_000);
+  assert.equal(painted(rows(59_999), push, S.paintedShort), true);
+  assert.equal(painted(rows(60_000), push, S.paintedShort), false);
+  assert.equal(painted(rows(85_000), push, S.paintedShort), false);
+  assert.equal(painted(rows(7_999), push, S.paintedShort), false, 'under the push floor: a refusal would spend a coin that could still run');
+});
+
+test('★ $SANTA MODE (20:26, 14 Dec) and $SKYDIVE\'s early pick (23:51): nobody trading, a 10+ SOL creator: refused', () => {
+  /* 0-2 trades a minute for ten minutes, none since 20:22; creator 11.6 SOL, held. */
+  const santa = at([['20:16', 1, 0, 6, 17_732], ['20:17', 1, 1, 2, 17_724], ['20:18', 1, 1, 1, 17_721], ['20:20', 1, 0, 6, 17_763], ['20:22', 2, 1, 35, 17_779]], 14);
+  const santaPush = Date.UTC(2026, 11, 14, 20, 26, 41);
+  const santaFacts: ScreenFacts = { ...NO_FACTS, devBuySol: 11.6, devSold: false, lastTradeCapUsd: 17_779, candles: santa };
+  assert.equal(quietLaunch(santaFacts, santaPush, S.quietLaunch), true);
+  assert.equal(screenPush(santaFacts, 17_776, santaPush, S).refused, 'quiet_launch');
+  /* 18 trades in its last three settled minutes; creator 18 SOL, sold; it dumped at 00:10. */
+  const sky = at([['23:45', 14, 1, 1_028, 4_025], ['23:46', 5, 7, 3_356, 15_167], ['23:47', 8, 9, 500, 12_974], ['23:49', 0, 1, 26, 12_843]], 14);
+  const skyFacts: ScreenFacts = { ...NO_FACTS, devBuySol: 18, devSold: true, tradeCapUsd: 12_843, candles: sky };
+  assert.equal(quietLaunch(skyFacts, Date.UTC(2026, 11, 14, 23, 51, 14), S.quietLaunch), true);
+});
+
+test('★ quiet alone is a runner resting: a small creator, a bigger coin, or no price from our chart is never refused', () => {
+  const santa = at([['20:22', 2, 1, 35, 17_779]], 14);
+  const push = Date.UTC(2026, 11, 14, 20, 26, 41);
+  const f: ScreenFacts = { ...NO_FACTS, devBuySol: 11.6, devSold: false, lastTradeCapUsd: 17_779, candles: santa };
+  /* 7survuRu (9 Dec), a real runner to $266K, sat quiet at $17K: its creator bought 6 SOL. */
+  assert.equal(quietLaunch({ ...f, devBuySol: 6 }, push, S.quietLaunch), false);
+  assert.equal(quietLaunch({ ...f, devBuySol: null }, push, S.quietLaunch), false, 'no launch record: not judged');
+  assert.equal(quietLaunch({ ...f, lastTradeCapUsd: null }, push, S.quietLaunch), false, 'not charted, or the chart is down: not judged');
+  assert.equal(quietLaunch({ ...f, lastTradeCapUsd: 40_000 }, push, S.quietLaunch), false);
+  assert.equal(quietLaunch({ ...f, lastTradeCapUsd: 7_999 }, push, S.quietLaunch), false, 'under the push floor');
+  /* Busy: 20 trades in the three minutes is enough. */
+  const busy = at([['20:23', 7, 0, 70, 17_800], ['20:24', 7, 0, 70, 17_800], ['20:25', 6, 0, 60, 17_800]], 14);
+  assert.equal(quietLaunch({ ...f, candles: busy }, push, S.quietLaunch), false);
 });

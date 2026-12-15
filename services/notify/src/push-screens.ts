@@ -49,6 +49,11 @@
  *           22:15, $57K): ~280 buys a minute at $2.08, $1.4K five minutes later. At their pushes since 10 Nov it
  *           refuses 52 (the 47 before 27 Nov read on trade minutes, their candles being gone), every one under $5K
  *           within three hours.
+ *   short   `painted` over three minutes instead of ten, on a coin from $8K to under $60K (policy.v329): $SKYDIVE's
+ *           PvP push at 00:37 on 15 Dec had four painted minutes, not ten. Under $60K no runner of 8-14 Dec matches.
+ *   quiet   a small coin nobody trades, from a creator who opened with 10+ SOL (policy.v329): $SANTA MODE, pushed on
+ *           0-2 trades a minute, and $SKYDIVE's early pick on 1 trade in four minutes. Quiet alone is a runner resting
+ *           (every quiet runner of 8-14 Dec had a creator buy of 6 SOL or less); the creator part is what makes it safe.
  *   freeze  the coin's issuer can still freeze holders' wallets and CoinGecko has not verified it (policy.v326):
  *           the one screen read off our own tables, by a short lookup run beside the reads below (freeze-check.ts,
  *           which carries the replay and why the mint authority alone is never enough). Its timeout, its budget and
@@ -168,7 +173,7 @@ export interface ScreenFacts {
 
 export const NO_FACTS: ScreenFacts = { othersShare: null, devBuySol: null, devSold: null, minutes: [], tradeCapUsd: null, lastTradeCapUsd: null, readingCapUsd: null, poolUsd: null, buys1h: null, candles: [] };
 
-export type ScreenRefusal = 'team_bundle' | 'bot_buying' | 'painted' | 'stale_price' | 'dead_coin' | 'fake_price' | 'whole_curve' | 'heavy_creator' | 'dump' | 'freeze_live';
+export type ScreenRefusal = 'team_bundle' | 'bot_buying' | 'painted' | 'painted_short' | 'quiet_launch' | 'stale_price' | 'dead_coin' | 'fake_price' | 'whole_curve' | 'heavy_creator' | 'dump' | 'freeze_live';
 
 export function teamBundle(f: ScreenFacts, b: Screens['bundle']): boolean {
   if (f.othersShare === null || f.devBuySol === null || f.devSold !== true) return false;
@@ -239,7 +244,7 @@ export function botBuying(minutes: readonly TradeMinute[], nowMs: number, b: Scr
  * ends it: the machine does not pause, and a minute we did not chart is not judged. The cap is the last of those
  * minutes', the one the replay judged, never a later price (the header's ★).
  */
-export function painted(candles: readonly CandleMinute[], nowMs: number, p: Screens['painted']): boolean {
+export function painted(candles: readonly CandleMinute[], nowMs: number, p: Screens['painted'] | Screens['paintedShort']): boolean {
   const settled = nowMs - p.settleMs;
   const open = settled - (settled % MINUTE_MS);
   const at = new Map<number, CandleMinute>();
@@ -252,7 +257,24 @@ export function painted(candles: readonly CandleMinute[], nowMs: number, p: Scre
     trades += m.buys + m.sells;
     capUsd = m.capUsd;
   }
-  return capUsd !== null && trades > 0 && usd / trades < p.avgTradeUsdBelow && capUsd < p.capUsdBelow;
+  const from = 'capUsdFrom' in p ? p.capUsdFrom : 0;
+  return capUsd !== null && trades > 0 && usd / trades < p.avgTradeUsdBelow && capUsd >= from && capUsd < p.capUsdBelow;
+}
+
+/**
+ * A small coin nobody is trading, from a creator who opened big (policy.v329). Its last `minutes` minutes settled for
+ * `settleMs` hold under `tradesBelow` buys and sells in all; a minute with no candle counts as none, which is true
+ * only because the caller has its price from our chart (`tradeCapUsd` or, while the chart is live, `lastTradeCapUsd`):
+ * a coin we never charted or a chart that is down is not judged. Each part alone refuses real runners (the type).
+ */
+export function quietLaunch(f: ScreenFacts, nowMs: number, q: Screens['quietLaunch']): boolean {
+  const capUsd = f.tradeCapUsd ?? f.lastTradeCapUsd;
+  if (capUsd === null || capUsd < q.capUsdFrom || capUsd >= q.capUsdBelow || f.devBuySol === null || f.devBuySol < q.devBuySolFrom) return false;
+  const settled = nowMs - q.settleMs;
+  const open = settled - (settled % MINUTE_MS);
+  let trades = 0;
+  for (const m of f.candles) if (m.t >= open - q.minutes * MINUTE_MS && m.t < open) trades += m.buys + m.sells;
+  return trades < q.tradesBelow;
 }
 
 /**
@@ -270,6 +292,8 @@ export function screenPush(f: ScreenFacts, cardCapUsd: number | null, nowMs: num
   if (teamBundle(f, s.bundle)) return { refused: 'team_bundle', capUsd };
   if (botBuying(f.minutes, nowMs, s.bot)) return { refused: 'bot_buying', capUsd };
   if (painted(f.candles, nowMs, s.painted)) return { refused: 'painted', capUsd };
+  if (painted(f.candles, nowMs, s.paintedShort)) return { refused: 'painted_short', capUsd };
+  if (quietLaunch(f, nowMs, s.quietLaunch)) return { refused: 'quiet_launch', capUsd };
   if (f.tradeCapUsd !== null && cardCapUsd !== null && f.tradeCapUsd < s.price.staleBelow * cardCapUsd) return { refused: 'stale_price', capUsd };
   if (f.tradeCapUsd === null && f.lastTradeCapUsd !== null && cardCapUsd !== null && f.lastTradeCapUsd < s.price.staleBelow * cardCapUsd) return { refused: 'dead_coin', capUsd };
   return { refused: null, capUsd };

@@ -47,6 +47,7 @@ import { checkBlowingUp } from './blowing-up.ts';
 import { checkCreatorBuyers, type CreatorState } from './creator-buyers.ts';
 import { deliverGroups, deliverQueued } from './deliver.ts';
 import { earlyScreen } from './early-screen.ts';
+import { sendCrash } from './send-crash.ts';
 import { createFreezeLookup } from './freeze-check.ts';
 import { useFreezeLookup } from './push-screens.ts';
 import { checkStarred } from './starred.ts';
@@ -229,6 +230,8 @@ const deps = {
   owner: DEFAULT_POLICY.owner,
   /* The early pick's push, screened at delivery as the launch push is where it is made (early-screen.ts). */
   earlyScreen: earlyScreen(db, P, Date.now, (msg, f) => log('info', msg, f)),
+  /* Every coin push, looked at once more before each phone (send-crash.ts, policy.v329). */
+  sendCrash: sendCrash(db, P, Date.now, (msg, f) => log('info', msg, f)),
 };
 
 serve(cfg.allowedOrigins, async (req) => {
