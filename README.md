@@ -9,7 +9,7 @@ and the creator's record.
 | | |
 | --- | --- |
 | **Live app** | [insidor.app](https://insidor.app). Judges: open [insidor.app/i/LONGTAIL](https://insidor.app/i/LONGTAIL) and sign in, or enter invite code `LONGTAIL` at sign-up |
-| **Demo video** | **OWNER: YouTube link (3 minutes or less)** |
+| **Demo video** | [youtu.be/uH-NB1FP8uM](https://youtu.be/uH-NB1FP8uM) |
 | **No key, no sign-in** | `curl https://insidor.app/api/read/coin/NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump/coingecko` |
 | **In a terminal** | `pnpm risk <mint>` ([below](#run-it)) |
 | **Hackathon** | Superteam × CoinGecko Long Tail, Consumer. Full write-up: [HACKATHON.md](HACKATHON.md) |
