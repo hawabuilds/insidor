@@ -12,7 +12,7 @@ and the creator's record.
 | **Demo video** | **OWNER: YouTube link (3 minutes or less)** |
 | **No key, no sign-in** | `curl https://insidor.app/api/read/coin/NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump/coingecko` |
 | **In a terminal** | `pnpm risk <mint>` ([below](#run-it)) |
-| **Hackathon** | Superteam × CoinGecko Long Tail, Trading & Financial Markets. Full write-up: [HACKATHON.md](HACKATHON.md) |
+| **Hackathon** | Superteam × CoinGecko Long Tail, Consumer. Full write-up: [HACKATHON.md](HACKATHON.md) |
 | **Team** | Hawa ([@hawabuilds](https://x.com/hawabuilds)), co-founder and CTO; Wasim ([@defi_woke](https://x.com/defi_woke)), co-founder and CEO |
 | **License** | [MIT](LICENSE) |
 

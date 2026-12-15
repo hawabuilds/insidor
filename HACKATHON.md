@@ -4,7 +4,7 @@
 optimal coin launched for each post on Solana, and alerts you as early as it can after launch.
 Navigate attention markets on Solana.
 
-**Track:** Trading & Financial Markets.
+**Track:** Consumer.
 
 **The entry is everything we built from 1 Dec to 15 Dec 2026.** That is the desktop web app at
 insidor.app, CoinGecko as the main source for every price, chart, market cap and wallet value, the
