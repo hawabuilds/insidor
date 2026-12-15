@@ -29,3 +29,8 @@ test('an outage names no coin', async () => {
   assert.equal(r.status, 503);
   assert.equal((await coinCapsReply('x', async () => new Map())).status, 400);
 });
+
+test('★ a cap CoinGecko drew says so (`by: market`); one the backup drew says nothing', async () => {
+  const r = await coinCapsReply(`${A},${B}`, async () => new Map([[A, { usd: 5_000, atMs: 2_000, by: 'market' as const }], [B, { usd: 7_000, atMs: 1_000 }]]));
+  assert.deepEqual(JSON.parse(r.body), { caps: { [A]: { usd: 5_000, atMs: 2_000, by: 'market' }, [B]: { usd: 7_000, atMs: 1_000 } } });
+});

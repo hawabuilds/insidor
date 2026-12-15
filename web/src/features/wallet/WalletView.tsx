@@ -20,6 +20,7 @@ import { shareHolding } from '@/features/flex/sellShare'
 import { useStore } from '@/app/providers/StoreProvider'
 import { useNav } from '@/app/router'
 import { Change, CoinImage } from '@/components/shared/Avatar'
+import { GeckoCredit } from '@/components/shared/GeckoCredit'
 import { Sparkline } from '@/components/shared/LineChart'
 import { PnlFlexDialog, type FlexCardData } from '@/components/shared/PnlFlexDialog'
 import { Button } from '@/components/ui/Button'
@@ -29,7 +30,7 @@ import { Pills } from '@/components/ui/Pills'
 import { EmptyState, LiveNum } from '@/components/ui/Primitives'
 import { Spinner } from '@/components/ui/Spinner'
 import { Squircle } from '@/components/ui/Squircle'
-import { inUsd, live, wantCaps } from '@/data/live'
+import { geckoDrewAny, inUsd, live, wantCaps } from '@/data/live'
 import { outcomeLine, sendSolFromDialog } from '@/features/trading/orders'
 import { SolGlyph } from '@/features/trading/TradePanel'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -133,6 +134,9 @@ export function WalletView() {
     wantCaps('wallet', heldIds === '' ? [] : heldIds.split(','))
     return () => wantCaps('wallet', [])
   }, [heldIds])
+
+  /* CoinGecko priced SOL or a holding, or drew a held coin's cap (services/read holding-prices.ts, store.ts `geckoDrew`): credited under the holdings. */
+  const geckoPriced = live.walletRead?.byMarket === true || geckoDrewAny(positions.map((p) => p.tokenId))
 
   const rows = useMemo(() => {
     return positions
@@ -407,6 +411,7 @@ export function WalletView() {
                     </div>
                   </Squircle>
                 )}
+                {geckoPriced && <GeckoCredit className="mt-3 px-1" />}
               </div>
             )}
 
@@ -859,6 +864,7 @@ export function WalletView() {
             </div>
           </div>
         )}
+        {tab === 'holdings' && geckoPriced && <GeckoCredit className="px-8 pb-6" />}
 
         {AUTO_BUY_OPEN && tab === 'autobuy' && <AutoBuyPanel state={autoBuy} />}
 

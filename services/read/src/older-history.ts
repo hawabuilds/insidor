@@ -17,7 +17,7 @@
  * minute (the adapter's), as background reads that yield to people. The plan pages say the keyless and Basic
  * tiers keep six months of history, though on 14 Dec it served more; when it answers with nothing older, or
  * refuses for good (400/401/403/404, `lastingRefusal`), the same page is asked once of the paid host on the coin page's key (COINGECKO_COIN_PAGE_KEY), each
- * call taken from the service's one CoinGecko budget (gecko-budget.ts: 12 a minute, 12,000 a day, the day kept
+ * call taken from the service's one CoinGecko budget (gecko-budget.ts: 12 a minute, 13,000 a day, the day kept
  * across restarts). A passing failure (held back, 429, timeout) never goes to the paid key (judges' review,
  * 14 Dec): the keyless minute is spent by For You's read-ahead routinely, and each such page would take one of
  * the coin page's 12 a minute. Never `COINGECKO_API_KEY`: that moves every market read of three services to the paid host.

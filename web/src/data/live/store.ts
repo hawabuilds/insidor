@@ -83,6 +83,8 @@ export type WalletRead = {
   totalUsd: number | null
   /** Holdings the service left out as dust or unpriced. */
   notShown: number
+  /** CoinGecko priced SOL or a holding shown (services/read holding-prices.ts `by`): the wallet credits it. */
+  byMarket?: boolean
   /** The last read failed; what is held here is the read before it, if any. */
   failed: boolean
 }
@@ -183,29 +185,48 @@ function capAtTrade(address: string, priceUsd: number, capUsd: number | null = n
   return supply === null ? null : priceUsd * supply
 }
 
-/** The cap and price a trade at `atMs` says, when it is the newest this tab has (the chart page's market read, the live line). */
-function setTradeCap(t: Token, priceUsd: number, capUsd: number | null, atMs: number) {
+/** The cap and price a trade at `atMs` says, when it is the newest this tab has (the chart page's market read, the live line); `byGecko` for CoinGecko's quote or tick. */
+function setTradeCap(t: Token, priceUsd: number, capUsd: number | null, atMs: number, byGecko = false) {
   if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return
   if ((tradePriceAt.get(t.id) ?? 0) > atMs) return
   tradePriceAt.set(t.id, atMs)
   t.price = priceUsd
   const cap = capAtTrade(t.id, priceUsd, capUsd)
+  /* No cap from this price: the cap shown, and whose it is, stay as they were. */
   if (cap === null) return
-  setLiveCap(t, cap, atMs, true)
+  setLiveCap(t, cap, atMs, true, byGecko)
 }
 /* The chain time of the trade each coin's price was last set from. */
 const tradePriceAt = new Map<string, number>()
 
-/** A coin's cap as a live quote read at `atMs` (coin-caps, the coin page, a sheet), or made from a trade (`traded`). */
-function setLiveCap(t: Token, usd: number | null, atMs: number, traded = false) {
+/* ★ WHICH COINS' PRICE AND CAP COINGECKO DREW (the Long Tail hackathon, 2026-12-15: CoinGecko is the main source, and
+   is credited wherever it drew a number, and only there). Set when a CoinGecko quote or tick sets a coin's cap or price,
+   cleared when any other source sets it after. `geckoDrew` asks it for the screens' credit lines. */
+const drawnByGecko = new Set<string>()
+/** Whether CoinGecko drew this coin's cap and price as shown now. */
+export const geckoDrew = (id: string): boolean => drawnByGecko.has(id)
+/** Whether CoinGecko drew any of these coins' caps as shown now: the list's credit line. */
+export const geckoDrewAny = (ids: Iterable<string>): boolean => {
+  for (const id of ids) if (drawnByGecko.has(id)) return true
+  return false
+}
+const markDrawn = (id: string, byGecko: boolean) => {
+  if (byGecko) drawnByGecko.add(id)
+  else drawnByGecko.delete(id)
+}
+
+/** A coin's cap as a live quote read at `atMs` (coin-caps, the coin page, a sheet), or made from a trade (`traded`); `byGecko` when CoinGecko drew it. */
+function setLiveCap(t: Token, usd: number | null, atMs: number, traded = false, byGecko = false) {
   const now = arrival()
   if (traded) tradeCapAt.set(t.id, now)
   else if (tradedRecently(t.id, now)) return
   if (usd === null) {
     t.mcap = null
     capAt.delete(t.id)
+    drawnByGecko.delete(t.id)
     return
   }
+  markDrawn(t.id, byGecko)
   t.mcap = usd
   capAt.set(t.id, Math.min(atMs, now))
   liveCapUntil.set(t.id, now + LIVE_CAP_MS)
@@ -219,6 +240,7 @@ export function expireCaps(now: number = Date.now()) {
     if (at === undefined || now - at > CAP_STALE_MS) {
       t.mcap = null
       capAt.delete(t.id)
+      drawnByGecko.delete(t.id)
     }
   }
 }
@@ -252,7 +274,7 @@ async function loadWantedCaps() {
       if (!t) continue
       const c = caps[id]
       /* Not priced by the source: a dash, never the old number and never 0. */
-      if (c && typeof c.usd === 'number' && Number.isFinite(c.usd) && typeof c.atMs === 'number') setLiveCap(t, c.usd, c.atMs)
+      if (c && typeof c.usd === 'number' && Number.isFinite(c.usd) && typeof c.atMs === 'number') setLiveCap(t, c.usd, c.atMs, false, c.by === 'market')
       else setLiveCap(t, null, now)
     }
   }
@@ -323,11 +345,14 @@ export function upsertCoin(w: W, opts: { readonly live?: boolean } = {}): Token 
   /* The cap: a live quote always lands; a projected one only once no live quote holds; the server's
      own dash clears it; a read that did not send it leaves it as it was (and `expireCaps` ages it). */
   const cap = num(w.marketCapUsd)
-  if (opts.live === true && (cap !== null || dashed(w.marketCapUsd))) setLiveCap(t, cap, arrival())
+  /* CoinGecko's cap ages from when CoinGecko read it (services/read coin-about.ts `marketCapAt`), never from its arrival. */
+  const capReadAt = w.marketCapBy === 'market' ? num(w.marketCapAt) : null
+  if (opts.live === true && (cap !== null || dashed(w.marketCapUsd))) setLiveCap(t, cap, capReadAt === null ? arrival() : Math.min(capReadAt, arrival()), false, w.marketCapBy === 'market')
   else if ((liveCapUntil.get(address) ?? 0) <= arrival()) {
     if (cap !== null) {
       t.mcap = cap
       capAt.set(address, arrival())
+      drawnByGecko.delete(address)
     } else if (dashed(w.marketCapUsd)) {
       t.mcap = null
       capAt.delete(address)
@@ -984,7 +1009,10 @@ async function loadWallet() {
 function takeWallet(address: string, w: W, at: number) {
   if (w?.kind !== 'read') throw new Error('unavailable')
   const positions: WalletRead['positions'] = []
+  /* A holding CoinGecko priced (services/read wallet.ts `pricedBy`), or SOL: the wallet's credit line. Old reads say neither. */
+  let byMarket = w.solPricedBy === 'market'
   for (const h of Array.isArray(w.holdings) ? w.holdings : []) {
+    if (h?.pricedBy === 'market') byMarket = true
     /* Wrapped SOL is SOL; it is not a coin position. */
     if (!h || typeof h.address !== 'string' || h.address === SOL) continue
     const coin = upsertCoin({ address: h.address, ticker: h.ticker, name: h.name, imageUrl: h.imageUrl, priceUsd: h.priceUsd?.v, priceChange24h: h.change?.v })
@@ -1000,7 +1028,7 @@ function takeWallet(address: string, w: W, at: number) {
       gainUsd: known ? num(h.profit.usd) : null,
     })
   }
-  live.walletRead = { address, at, sol: num(w.solBalance?.v), positions, totalUsd: num(w.totalUsd), notShown: num(w.notShown) ?? 0, failed: false }
+  live.walletRead = { address, at, sol: num(w.solBalance?.v), positions, totalUsd: num(w.totalUsd), notShown: num(w.notShown) ?? 0, failed: false, byMarket }
   /* The wallet's own SOL price (read wallet.ts `solPriceUsd`), only while the chart read has given none. */
   if (live.solUsd === null) takeSolUsd(num(w.solPriceUsd))
 }
@@ -1384,11 +1412,16 @@ export function getMarket(id: string, tf: MarketTf, streamPrice = false): Market
           /* The newest trade's price is the coin's price now (its cap with it), else the last candle's close. */
           const newest = trades.find((x) => x.priceUsd !== null && x.priceUsd > 0 && x.at !== null)
           const last = candles.length ? candles[candles.length - 1] : null
-          if (newest) setTradeCap(t, newest.priceUsd as number, null, newest.at as number)
-          else if (last && last.c > 0) setTradeCap(t, last.c, null, last.t)
-          /* CoinGecko's streamed price, when it is newer than both (setTradeCap keeps the newest by time). */
+          if (newest) setTradeCap(t, newest.priceUsd as number, null, newest.at as number, w?.drawnBy?.trades === 'market')
+          else if (last && last.c > 0) setTradeCap(t, last.c, null, last.t, w?.drawnBy?.candles === 'market')
+          /* CoinGecko's quote (services/read market.ts `quote`) and its streamed price, each when newer than what the
+             page holds (setTradeCap keeps the newest by time), credited to CoinGecko while they stand. */
+          /* Not over a coin whose trades are ours: its quote's time is when CoinGecko answered, which can be after a
+             trade of ours it has not caught up with, and would set an older price as the newest. */
+          const quote = w?.drawnBy?.trades === 'ours' ? null : liveTickOf(w?.quote)
+          if (quote) setTradeCap(t, quote.p, quote.c, quote.at, true)
           const tick = liveTickOf(w?.live)
-          if (tick) setTradeCap(t, tick.p, tick.c, tick.at)
+          if (tick) setTradeCap(t, tick.p, tick.c, tick.at, true)
           if (typeof w?.pair?.venue?.name === 'string') t.venue = w.pair.venue.name
           const liq = num(w?.pair?.liquidityUsd)
           if (liq !== null) t.liquidity = liq

@@ -46,7 +46,7 @@ import {
 import { useLiveMcap } from '@/app/providers/StoreProvider'
 import { Avatar } from '@/components/shared/Avatar'
 import { GeckoCredit } from '@/components/shared/GeckoCredit'
-import { CALLS, FULL_READ, coinBars, fetchTimeframe, getCoinDetail, pictureFallback, type ChartView, type CoinBar } from '@/data/live'
+import { CALLS, FULL_READ, coinBars, fetchTimeframe, geckoDrew, getCoinDetail, pictureFallback, type ChartView, type CoinBar } from '@/data/live'
 import { alertPins, alertWhen, isPhoneWidth, placePopup, POPUP_PLAYING_PX, popupWidth, popupWords, sinceMultiple, type CoinAlert } from '@/lib/alerts'
 import { cap, ago, multiple, multipleDown, usd } from '@/lib/format'
 import { postService } from '@/services/postService'
@@ -157,7 +157,8 @@ export function CoinChart({
       peakX={peakX}
       alerts={pins.later}
       nowCap={nowCap}
-      credit={byMarket}
+      /* CoinGecko drew the candles, or the price and cap shown above them (store.ts `geckoDrew`). */
+      credit={byMarket || geckoDrew(token.id)}
       streaming={streaming}
     />
   )
@@ -497,9 +498,9 @@ function Plot({
           />
         ))}
       </div>
-      {/* ★ CREDITED ONLY WHEN THE MARKET SOURCE DREW IT (services/read market.ts `drawnBy`): our own candles first, then
-          CoinGecko's GeckoTerminal for what ours do not hold. It hangs just under the chart, in the space that was
-          already there, so the chart keeps its full height (the owner, 2026-12-14: the first version shrank the chart and
+      {/* ★ CREDITED ONLY WHEN THE MARKET SOURCE DREW IT (services/read market.ts `drawnBy`, store.ts `geckoDrew`):
+          CoinGecko's candles first, ours when it does not answer, and the coin's price and cap whenever CoinGecko's
+          quote set them. It hangs just under the chart, in the space that was already there, so the chart keeps its full height (the owner, 2026-12-14: the first version shrank the chart and
           the space under it read as a new gap). */}
       {credit && <GeckoCredit {...(streaming ? { lead: 'Live price' } : {})} className="absolute top-full left-0 pt-1 pl-1" />}
     </div>

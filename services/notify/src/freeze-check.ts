@@ -18,7 +18,7 @@
  * at `timeoutMs` (1.5 s), so a push is late by at most that, and only when CoinGecko is slower than our own
  * tables. A pass names a handful of coins; the same coin is asked once per `keepMs` (an absence once per
  * `absentKeepMs`, so a young coin is asked again once CoinGecko catches up), and never more than `perMinute`
- * calls go out in any minute: past that, the coin is `busy` and goes unjudged.
+ * calls go out in any minute, nor more than `DAY_CAP` in a UTC day: past either, the coin is `busy` and goes unjudged.
  *
  * ★ ITS OWN KEY (COINGECKO_PUSH_KEY), NEVER `COINGECKO_API_KEY`. That one, set on a service, moves every market
  * read of the shared adapter onto the paid quota. The key goes in the `x-cg-pro-api-key` header of the pro host
@@ -36,6 +36,13 @@ export type FreezePolicy = NotifyPolicy['launch']['screens']['freeze'];
 
 const BASE = 'https://pro-api.coingecko.com/api/v3/onchain/networks/solana/tokens';
 const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+/**
+ * ★ AT MOST THIS MANY CALLS A UTC DAY (2026-12-15). The key is on the same Analyst plan (500k credits a month) as the
+ * read service's, whose own caps (services/read main.ts `geckoBudget`) leave about 1,600 a day for this screen. A few
+ * hundred pushes are screened a day; past the cap a coin is `busy` and its push goes out as it would have.
+ */
+export const DAY_CAP = 1_500;
 /** Coins kept at most; the oldest is dropped past it. A day of pushes is a few hundred. */
 const KEPT_MAX = 2_000;
 
@@ -94,11 +101,15 @@ export function createFreezeLookup(deps: FreezeDeps): FreezeLookup {
   const key = deps.apiKey;
   const kept = new Map<string, { readonly at: number; readonly answer: FreezeAnswer }>();
   const sent: number[] = [];
+  let day = { key: -1, used: 0 };
 
   const room = (now: number): boolean => {
     while (sent.length > 0 && now - (sent[0] ?? 0) >= MINUTE_MS) sent.shift();
-    if (sent.length >= P.perMinute) return false;
+    const today = Math.floor(now / DAY_MS);
+    if (day.key !== today) day = { key: today, used: 0 };
+    if (sent.length >= P.perMinute || day.used >= DAY_CAP) return false;
     sent.push(now);
+    day.used += 1;
     return true;
   };
   const keep = (mint: string, at: number, answer: FreezeAnswer): void => {

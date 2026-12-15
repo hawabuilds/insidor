@@ -24,6 +24,7 @@ import { useStore } from '@/app/providers/StoreProvider'
 import { useNav } from '@/app/router'
 import { Change, CoinImage, NarrativeThumb } from '@/components/shared/Avatar'
 import { CoinStatus } from '@/components/shared/CoinBadges'
+import { GeckoCredit } from '@/components/shared/GeckoCredit'
 import { Sparkline } from '@/components/shared/LineChart'
 import { Button, IconButton } from '@/components/ui/Button'
 import { AssetIcon } from '@/components/ui/Icon'
@@ -31,7 +32,7 @@ import { Pills } from '@/components/ui/Pills'
 import { EmptyState, LiveNum } from '@/components/ui/Primitives'
 import { SwipeRevealRow } from '@/components/ui/SwipeRevealRow'
 import { PostCard } from '@/features/posts/PostCard'
-import { ensureCoin, ensureNarrative, ensurePost, narrativeById, postById, tokenById, wantCaps } from '@/data/live'
+import { ensureCoin, ensureNarrative, ensurePost, geckoDrewAny, narrativeById, postById, tokenById, wantCaps } from '@/data/live'
 import { cap, compact, usd } from '@/lib/format'
 import { useWatch, watchlist } from '@/session/watch'
 import { COULD_NOT_ASK } from '@/session/social'
@@ -231,6 +232,8 @@ export function WatchlistView({ embedded = false }: { embedded?: boolean } = {})
           </div>
         )}
 
+        {/* The saved coins' caps CoinGecko drew (data/live/store.ts `geckoDrew`), credited under them. */}
+        {tab === 'coins' && geckoDrewAny(watch.coins) && <GeckoCredit className="px-4 pt-3" />}
         {!postsUnread && watch[tab].length > 0 && (
           <div className="flex flex-col gap-1.5 px-4 py-4 text-12 leading-4 text-fg-4">
             {reading > 0 && <p>Reading {reading} more saved {tab}.</p>}

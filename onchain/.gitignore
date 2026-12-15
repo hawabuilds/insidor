@@ -1,5 +1,0 @@
-target/
-.anchor/
-test-ledger/
-node_modules/
-.demo-executor.json

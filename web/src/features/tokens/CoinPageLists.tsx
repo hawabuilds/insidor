@@ -38,11 +38,12 @@ import { ArrowUp, ChevronDown, ChevronsLeft, ChevronsRight, Star } from 'lucide-
 import { useStore } from '@/app/providers/StoreProvider'
 import { useNav } from '@/app/router'
 import { Change, CoinImage, NarrativeThumb } from '@/components/shared/Avatar'
+import { GeckoCredit } from '@/components/shared/GeckoCredit'
 import { KeyholeMark } from '@/components/shared/KeyholeMark'
 import { hasOpenLayer } from '@/components/ui/Overlay'
 import { Pills } from '@/components/ui/Pills'
 import { LiveDot } from '@/components/ui/Primitives'
-import { CALLS, POSTS, TOKENS, ensureNarrative, ensurePost, live, narrativeById, postById, postPictures, wantCapsNow } from '@/data/live'
+import { CALLS, POSTS, TOKENS, ensureNarrative, ensurePost, geckoDrewAny, live, narrativeById, postById, postPictures, wantCapsNow } from '@/data/live'
 import { cap, ago, compact, usd } from '@/lib/format'
 import { preloadAll, preloadCoinLogo } from '@/lib/pictures'
 import { prefetchKey } from '@/lib/prefetch'
@@ -719,6 +720,8 @@ export function CoinPageLists({ token }: { token: Token }) {
       ) : (
         <PostsList stream={sub as StreamKind} />
       )}
+      {/* The caps in the open list that CoinGecko drew (data/live/store.ts `geckoDrew`), credited under it. */}
+      {isCoinList(sub) && area !== 'posts' && geckoDrewAny(openIds.slice(0, CAPS_MAX)) && <GeckoCredit className="shrink-0 border-t border-line px-4 py-2" />}
     </aside>
   )
 }

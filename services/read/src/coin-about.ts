@@ -320,7 +320,9 @@ export interface AboutDeps {
   readonly db: Db;
   readonly log: Logger;
   /** The market source's profile for one coin; null when it does not list it. Throws on an outage. */
-  readonly profile: (address: string) => Promise<CoinProfile | null>;
+  readonly profile: (
+    address: string,
+  ) => Promise<(CoinProfile & { readonly marketCapBy?: 'market' | null; readonly marketCapAt?: number; readonly unread?: boolean }) | null>;
   /** How many wallets hold it; null when the source does not say. Throws on an outage. */
   readonly holders: ((address: string) => Promise<number | null>) | null;
   readonly recent?: (address: string) => boolean;
@@ -731,7 +733,8 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
   const toldCap = typeof told?.['mc_usd'] === 'number' && Number.isFinite(told['mc_usd']) && told['mc_usd'] > 0 ? told['mc_usd'] : null;
   const row = rows[0];
   const minted = row?.['minted_at'] instanceof Date ? row['minted_at'].getTime() : typeof row?.['minted_at'] === 'string' ? Date.parse(row['minted_at']) : null;
-  const marketWhy = profile.ok ? 'not_reported' : 'unreadable';
+  /* `unread`: the source failed and only CoinGecko's cap came back (main.ts `about`); its other fields stay unreadable. */
+  const marketWhy = profile.ok && profile.p?.unread !== true ? 'not_reported' : 'unreadable';
   const links = await withLinkFaces(mergeLinks(profile.p?.links ?? [], [text(row?.['social_link']), text(row?.['chat_link']), text(row?.['website'])]), deps.db);
   return {
     status: 200,
@@ -740,6 +743,10 @@ export async function coinAbout(assetKey: string, deps: AboutDeps): Promise<{ re
       volume24hUsd: measured(profile.p?.volume24hUsd, marketWhy),
       liquidityUsd: measured(profile.p?.liquidityUsd, marketWhy),
       marketCapUsd: measured(profile.p?.marketCapUsd, marketWhy),
+      /* 'market' when the cap is CoinGecko's (services/read main.ts `about`): the page credits CoinGecko for it. */
+      marketCapBy: profile.p?.marketCapUsd != null ? (profile.p.marketCapBy ?? null) : null,
+      /* When CoinGecko read that cap (ms), so the page ages it from then, not from when this reply arrived. */
+      marketCapAt: profile.p?.marketCapBy === 'market' ? (profile.p.marketCapAt ?? null) : null,
       holders: measured(holders.n, holders.ok ? 'not_reported' : 'unreadable'),
       creator: text(row?.['creator']),
       launchedAt: minted !== null && Number.isFinite(minted) ? { at: minted } : { at: null, why: 'not_reported' },

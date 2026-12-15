@@ -13,7 +13,7 @@ The same check holds back a coin alert when the coin can still be frozen.
 | | |
 | --- | --- |
 | Live app | [insidor.app](https://insidor.app) — judges: open [insidor.app/i/LONGTAIL](https://insidor.app/i/LONGTAIL) and sign in, or enter invite code `LONGTAIL` at sign-up |
-| Demo video | Coming 15 Dec |
+| Demo video | **OWNER: YouTube link (3 minutes or less)** |
 | No key, no sign-in | `curl https://insidor.app/api/read/coin/NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpump/coingecko` |
 | Try it in a terminal | `pnpm risk <mint>` ([below](#try-it-in-a-terminal)) |
 | Team | Hawa ([@hawabuilds](https://x.com/hawabuilds)), CTO, and Wasim ([@defi_woke](https://x.com/defi_woke)), CEO |
@@ -43,8 +43,8 @@ curl https://insidor.app/api/read/coin/NV2RYH954cTJ3ckFUpvfqaQXU4ARqqDH3562nFSpu
 
 ## The problem it solves
 
-A viral post gets dozens of coins named after it within minutes. Insidor already picks the most
-optimal one. The question left is the one every trader asks next: **is this coin safe to buy, and
+A viral post typically gets about twelve coins named after it on Solana, most of them copies.
+Insidor already picks the most optimal one. The question left is the one every trader asks next: **is this coin safe to buy, and
 who is already in it?**
 
 On Solana that means:
@@ -96,10 +96,11 @@ Code: `services/notify/src/freeze-check.ts` (the lookup) and `services/notify/sr
 Insidor holds a coin alert when CoinGecko says the **freeze authority is live and the coin is not
 verified**. A live freeze authority means the creator can lock any holder's tokens.
 
-- **Tested against 747 past winners first.** A replay against 747 coins that went on to run holds
-  none of them.
-- **Why freeze and not mint.** Holding on a live mint authority instead would have held 5 of those
-  winners: four tokenized stocks, which keep both authorities by design and are verified, and $PEPE.
+- **Checked before it went live.** A replay on past runners held none of them, but most had no
+  CoinGecko freeze reading, so that is partly an absence of data. On the 133 alerts sent 7–14 Dec
+  it would have held none: 107 had freeze renounced and 26 had no reading.
+- **Why freeze and not mint.** Tokenized stocks and bridged tokens keep a live mint authority by
+  design and can be verified, so holding on mint alone would hold legitimate coins.
 - **An outage never blocks an alert.** If CoinGecko does not answer, the alert goes out as it
   would have before. A missing check is recorded as missing, never treated as a fail.
 
@@ -120,6 +121,8 @@ All calls go to CoinGecko's onchain API (`https://pro-api.coingecko.com/api/v3/o
 | `GET /networks/solana/tokens/{mint}/top_holders?holders=20` | To take the pool's own wallets out of the top-ten share. A pool wallet holding 8% is liquidity, not a whale | `rank`, `label` (`LP`), `percentage` |
 | `GET /networks/solana/tokens/{mint}/top_traders?traders=20&sort=realized_pnl_usd_desc` | Who made money, and whether they still hold | `realized_pnl_usd`, `unrealized_pnl_usd`, `total_buy_usd`, `total_sell_usd`, `total_buy_token_amount`, `token_balance` |
 | `GET /wallets/{creator}/pnl?networks=solana&per_page=1` | The creator's record across Solana | `realized_pnl_usd`, `unrealized_pnl_usd`, `tokens` |
+| `GET /networks/solana/tokens/multi/{mints}` (30 a call) | The main source for every coin's price and market cap: the coin page, the coin page's lists, the watchlist, alerts and the wallet. Our own data answers only when CoinGecko does not | `price_usd`, `market_cap_usd`, `fdv_usd` (a pump.fun coin's cap when `market_cap_usd` is empty) |
+| `GET /networks/solana/pools/{pool}/ohlcv/{minute,hour,day}` | The main source for every chart's candles. Our own candles answer only when CoinGecko does not (a coin under a minute old, an error, a spent budget) | `ohlcv_list` |
 | WebSocket `wss://stream.coingecko.com/v1`, channel `OnchainSimpleTokenPrice` | A live price for an open coin page our own trade feed does not cover (older coins, coins paired with a stock token). The chart's last candle and the cap move with it, and the credit reads "Live price · Data by Coingecko API" | `p`, `m`, `t` (CoinGecko's own update time) |
 
 The only arithmetic we do is on CoinGecko's own fields:
@@ -131,8 +134,15 @@ The only arithmetic we do is on CoinGecko's own fields:
 ### Call limits and caching
 
 - **Its own key.** `COINGECKO_COIN_PAGE_KEY` for the coin page and `COINGECKO_PUSH_KEY` for the alert
-  screen. They never share a key with our market data, so one cannot use up the other.
-- **Hard caps.** At most 12 calls a minute and 12,000 a day for the coin page.
+  screen. Neither is the other services' market key, so one cannot use up another.
+- **Hard caps.** At most 12 calls a minute, 650 an hour and 13,000 a day on the coin page's key, shared by the coin page's
+  check, the charts and the prices. Prices leave 4 calls of each minute for the reads a person waits on, and charts leave 3 for the coin page's check.
+- **CoinGecko first, ours as the backup.** Every price, cap and chart asks CoinGecko first and waits on it 600 ms
+  at most, the pool lookup included; past that, or when it errors, has not indexed the coin yet, or the budget is spent, our own data
+  answers that read and CoinGecko's answer is kept for the next. "Data by Coingecko API" shows under a chart,
+  list or wallet only while CoinGecko drew what it shows.
+- **Per coin, never per person.** A coin's price is kept a minute and a chart view one to fifteen minutes, shared
+  by everyone, so calls grow with the coins on screen, not the people looking.
 - **One cache per coin.** A coin's check and traders are kept 5 minutes, the creator's record an
   hour. However many people open the same coin, it costs at most three calls every 5 minutes, plus
   one an hour for the creator. A part CoinGecko has not indexed yet is asked again each minute.
@@ -142,8 +152,9 @@ The only arithmetic we do is on CoinGecko's own fields:
   stream is capped at 15,000 messages a day (1,500 credits). CoinGecko's pings count too: we measured one
   every 10 seconds (6 a minute, 8,640 a day for a socket left open all day), and its docs bill every response
   returned without excepting them.
-- **The worst case fits the plan.** 12,000 REST calls plus 1,500 credits of stream is 13,500 credits a day,
-  418,500 in a 31-day month, under the Analyst plan's 500,000. Both day counts are saved to storage, so a
+- **The worst case fits the plan.** 13,000 REST calls plus 1,500 credits of stream is 14,500 credits a day,
+  449,500 in a 31-day month, under the Analyst plan's 500,000; the 50,500 left covers the alert screen, which is
+  capped at 1,500 calls a day. Both day counts are saved to storage, so a
   restart never hands out a fresh day.
 
 ### Missing data says why

@@ -158,6 +158,8 @@ export interface WalletDeps {
   readonly quotes: { readonly batch?: number; quotes(addresses: readonly string[]): Promise<ReadonlyMap<string, CoinQuote>> };
   /** The on-chain token price source, for what the pair source cannot price (holding-prices.ts). Absent: none. */
   readonly tokenPrices?: { prices(addresses: readonly string[]): Promise<ReadonlyMap<string, number>> } | null;
+  /** CoinGecko first for every price (gecko-primary.ts, holding-prices.ts step 0). Absent or null: the order before it. */
+  readonly primary?: { quotes(addresses: readonly string[]): Promise<ReadonlyMap<string, { readonly priceUsd: number }>> } | null;
   readonly images: ((mints: readonly string[]) => Promise<ReadonlyMap<string, string>>) | null;
   readonly creatorFees: ((creator: string) => Promise<bigint>) | null;
   /** A coin's candles, oldest first, in dollars (the token page's market source); null when they could not be read. Absent: no best catch or hit rate. */
@@ -197,6 +199,7 @@ export function createWallet(deps: WalletDeps) {
   const pricer = createHoldingPrices({
     pairs: { batch: deps.quotes.batch ?? PAIR_BATCH, quotes: (a) => deps.quotes.quotes(a) },
     tokenPrices: deps.tokenPrices ?? null,
+    primary: deps.primary ?? null,
     log: deps.log,
     now: deps.now,
     keepMs: PRICE_KEEP_MS,
@@ -293,6 +296,8 @@ export function createWallet(deps: WalletDeps) {
         decimals: t.decimals,
         priceUsd: measured(p?.priceUsd, why),
         valueUsd: measured(valueUsd, why),
+        /* 'market' when CoinGecko priced it: the screen credits CoinGecko under the holdings (holding-prices.ts). */
+        pricedBy: p?.by ?? null,
         change: measured(change, q === undefined ? 'no_market' : 'not_reported'),
         profit: profitWire(profit, solUsd, historyRead),
         /* Sold before and bought back: the whole result on the coin, every round (coin-totals.ts). Null: same as profit. */
@@ -369,6 +374,7 @@ export function createWallet(deps: WalletDeps) {
       solBalance: { v: sol },
       /* SOL's dollar price this answer used: the screen's fallback when its own SOL chart read is unread (web store.ts `takeSolUsd`). */
       solPriceUsd: measured(solUsd, 'no_market'),
+      solPricedBy: prices.get(NATIVE)?.by ?? null,
       totalUsd: measured(solUsd === null ? null : sol * solUsd + coinsUsd, 'no_market'),
       totalSol: measured(solUsd === null ? null : sol + coinsUsd / solUsd, 'no_market'),
       holdings: shown,

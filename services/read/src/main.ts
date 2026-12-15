@@ -66,6 +66,8 @@ import { createCoinGecko, ourCreator } from './coin-gecko.ts';
 import { createGeckoStream, type StreamSocket } from './gecko-stream.ts';
 import { createDaySpend } from './day-spend.ts';
 import { createGeckoBudget } from './gecko-budget.ts';
+import { createGeckoPrimary, type GeckoQuote } from './gecko-primary.ts';
+import type { CoinCaps } from './coin-caps.ts';
 import { createOlderHistory, paidDays } from './older-history.ts';
 import { archiveGet, archivePut, readArchiveConfig } from '@insidor/storage-supabase/r2-archive.ts';
 import { createDeposits } from './deposits.ts';
@@ -265,7 +267,7 @@ async function main(): Promise<void> {
   });
   /* ★ CoinGecko's live price for the open coin pages our recording does not trade live (gecko-stream.ts), on the coin
      page's key: ten coins at most, each dropped a minute after its page stops reading, a tick served two minutes, and
-     15,000 messages a UTC day (1,500 credits; with the REST reads' 12,000 below, 13,500 a day, 418,500 in a 31-day
+     15,000 messages a UTC day (1,500 credits; with the REST reads' 13,000 below, 14,500 a day, 449,500 in a 31-day
      month, under the Analyst plan's 500k). Both day counts survive a restart (geckoSpend above). No key: nothing is
      streamed and pages move as before. */
   const liveStream = createGeckoStream({
@@ -279,10 +281,34 @@ async function main(): Promise<void> {
     perDay: 15_000,
     day: geckoSpend.counter('stream'),
   });
-  /* ★ The service's one budget for the coin page's CoinGecko key (gecko-budget.ts): 12 calls a minute and 12,000 a day,
-     the day kept across restarts. Spent by the coin page's check, traders and creator (coin-gecko.ts, below) and by a
-     one-day chart's days older than the keyless read's six months (older-history.ts), never by two budgets of 12. */
-  const geckoBudget = createGeckoBudget({ perMinute: 12, perDay: 12_000, now: Date.now, day: geckoSpend.counter('rest') });
+  /* ★ The service's one budget for the coin page's CoinGecko key (gecko-budget.ts): 12 calls a minute and 13,000 a day,
+     the day kept across restarts. Spent by the coin page's check, traders and creator (coin-gecko.ts, below), by a
+     one-day chart's days older than the keyless read's six months (older-history.ts), and by the market's prices, caps
+     and charts (gecko-primary.ts, below), never by two budgets of 12.
+     ★ THE MONTH (Analyst plan, 500,000 credits): 13,000 REST + 1,500 of stream (15,000 messages) = 14,500 a day,
+     449,500 in a 31-day month; the 50,500 left (about 1,600 a day) is notify's freeze screen (its own key on the same
+     plan, one call per screened coin, kept 5 minutes, capped at 1,500 a day there). Raise the day only with that sum
+     redone. 650 an hour (the day over 24 is 542) spreads the day so a busy morning cannot spend it all. */
+  const geckoBudget = createGeckoBudget({ perMinute: 12, perDay: 13_000, perHour: 650, now: Date.now, day: geckoSpend.counter('rest') });
+  /* ★ CoinGecko first for every price, cap and chart (gecko-primary.ts), our own data whenever it does not answer:
+     each coin's quote kept a minute (a coin not indexed yet half a minute), thirty coins a call, a read waiting 600 ms
+     on it at most; quotes leave 4 of the minute's 12 calls for the charts and checks a person is waiting on, and charts
+     leave 3 for the coin page's check, which asks three at once.
+     No key: null, and every screen reads as it did before. */
+  const geckoPrimary = createGeckoPrimary({
+    apiKey: cfg.coinGeckoPageKey,
+    fetch: globalThis.fetch,
+    now: Date.now,
+    log: deps.log,
+    budget: geckoBudget,
+    timeoutMs: 4_000,
+    waitMs: 600,
+    quoteKeepMs: 60_000,
+    absentKeepMs: 30_000,
+    failKeepMs: 15_000,
+    quoteLeave: 4,
+    chartLeave: 3,
+  });
   /* A one-day chart from the coin's first day (older-history.ts): keyless pages first, on the client token pages read
      older coins from, as background reads; the paid key only where keyless has nothing older. Kept for good in the
      archive bucket. A person waits 2.5 s at most; the next poll has the rest. */
@@ -305,6 +331,7 @@ async function main(): Promise<void> {
   });
   const market = {
     market: marketData,
+    primary: geckoPrimary,
     olderHistory,
     liveStream,
     ...(olderCoins === undefined ? {} : { olderCoins }),
@@ -401,6 +428,7 @@ async function main(): Promise<void> {
       now: Date.now,
     }),
     images: chain === null ? null : (mints) => chain.imageUris(mints),
+    primary: geckoPrimary,
     creatorFees: rpcUrl === null ? null : (creator) => unclaimedCreatorFees(rpcUrl, creator),
     /* The profile's best catch and hit rate (catches.ts): the token page's own candles, kept by the adapter. */
     candles: async (mint, timeframe) => (await marketData.coin(mint, timeframe)).candles,
@@ -418,14 +446,31 @@ async function main(): Promise<void> {
     timeoutMs: MARKET_TIMEOUT_MS,
     now: Date.now,
   });
+  /* CoinGecko's quotes for these coins (gecko-primary.ts); none when no key or it does not answer in time. */
+  const geckoQuotes = (addresses: readonly string[]): Promise<ReadonlyMap<string, GeckoQuote>> =>
+    geckoPrimary === null ? Promise.resolve(new Map()) : geckoPrimary.quotes(addresses).catch(() => new Map());
   const about = {
+    /* The market source's profile, with CoinGecko's cap over its own whenever CoinGecko gave one (`marketCapBy`). */
     profile: async (address: string) => {
-      const kept = keptProfiles.get(address);
-      if (kept !== undefined && Date.now() - kept.at < PROFILE_KEEP_MS) return kept.profile;
-      const profile = (await profiles.profiles([address])).get(address) ?? null;
-      if (keptProfiles.size >= PROFILES_KEPT) keptProfiles.delete(keptProfiles.keys().next().value ?? '');
-      keptProfiles.set(address, { at: Date.now(), profile });
-      return profile;
+      const [quote, read] = await Promise.all([
+        geckoQuotes([address]).then((q) => q.get(address) ?? null),
+        (async () => {
+          const kept = keptProfiles.get(address);
+          if (kept !== undefined && Date.now() - kept.at < PROFILE_KEEP_MS) return kept.profile;
+          const profile = (await profiles.profiles([address])).get(address) ?? null;
+          if (keptProfiles.size >= PROFILES_KEPT) keptProfiles.delete(keptProfiles.keys().next().value ?? '');
+          keptProfiles.set(address, { at: Date.now(), profile });
+          return profile;
+        })().then((p) => ({ ok: true as const, p }), (e: unknown) => ({ ok: false as const, e })),
+      ]);
+      /* The source's outage is the page's outage only when CoinGecko gave no cap either. */
+      if (quote?.capUsd == null) {
+        if (!read.ok) throw read.e;
+        return read.p;
+      }
+      /* The source unread: only the cap is known (`unread` keeps the other fields' reason as unreadable). */
+      const base = read.ok ? read.p : null;
+      return { imageUrl: null, links: [], volume24hUsd: null, liquidityUsd: null, ...base, marketCapUsd: quote.capUsd, marketCapBy: 'market' as const, marketCapAt: quote.at, ...(read.ok ? {} : { unread: true }) };
     },
     holders: (address: string) => holders.holders(address),
   };
@@ -453,9 +498,8 @@ async function main(): Promise<void> {
   /* The mint account's transfer rules, read once per coin per 6 h: the coin page's honeypot row and the briefing's
      scam check (scam-check.ts) share this one cached reader. */
   const mintRules = createMintRules(chain === null ? null : (address: string) => chain.tokenAccountState(address));
-  /* CoinGecko's check, top traders and creator record for the coin page (coin-gecko.ts), on its own key and
-     budget: 12 calls a minute and 12,000 a day at most (a one-month Analyst plan, 500k credits, also spent by the
-     price stream above; 12,000 leaves room for it in the worst case), each coin kept
+  /* CoinGecko's check, top traders and creator record for the coin page (coin-gecko.ts), on its own key and the
+     shared budget above (`geckoBudget`: 12 calls a minute and 13,000 a day with the charts and prices), each coin kept
      5 minutes, its creator an hour, a coin CoinGecko has not indexed yet a minute. */
   const coinGecko = createCoinGecko({
     apiKey: cfg.coinGeckoPageKey,
@@ -471,7 +515,7 @@ async function main(): Promise<void> {
     creatorKeepMs: 3_600_000,
     youngKeepMs: 60_000,
     perMinute: 12,
-    perDay: 12_000,
+    perDay: 13_000,
     budget: geckoBudget,
   });
   const theses = createTheses({ apiKey: cfg.fomoApiKey, fetch: globalThis.fetch, now: Date.now, log: deps.log, recentKeepMs: 900_000, historyKeepMs: 7_200_000, perMinute: 20 });
@@ -496,9 +540,18 @@ async function main(): Promise<void> {
   };
   /* Each asked coin's cap now (coin-caps.ts): the same kept profiles as the coin page and the badge, with
      the moment each was read, so the screen can tell a kept minute from a stale hour. */
-  const coinCaps = async (addresses: readonly string[]): Promise<ReadonlyMap<string, { readonly usd: number; readonly atMs: number }>> => {
-    await badgeCaps(addresses);
+  /* ★ CoinGecko's cap first (gecko-primary.ts, credited as `by: 'market'`), the market source's profile for every coin
+     CoinGecko gave none. When CoinGecko answered for some, the backup's outage costs only the others. */
+  const coinCaps: CoinCaps = async (addresses) => {
+    const gecko = await geckoQuotes(addresses);
+    const capped = (a: string) => gecko.get(a)?.capUsd != null;
+    const rest = addresses.filter((a) => !capped(a));
+    if (rest.length > 0) await badgeCaps(rest).catch((e: unknown) => {
+      if (rest.length === addresses.length) throw e;
+    });
     return new Map(addresses.flatMap((a) => {
+      const g = gecko.get(a);
+      if (g !== undefined && g.capUsd !== null) return [[a, { usd: g.capUsd, atMs: g.at, by: 'market' as const }] as const];
       const k = keptProfiles.get(a);
       const cap = k?.profile?.marketCapUsd;
       return k !== undefined && typeof cap === 'number' ? [[a, { usd: cap, atMs: k.at }] as const] : [];

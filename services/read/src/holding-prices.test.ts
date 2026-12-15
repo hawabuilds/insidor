@@ -99,3 +99,18 @@ test('a price is kept briefly; a coin left unread for an outage is asked again a
   await p.prices([SOL, 'SOLPAIR']);
   assert.equal(asked.filter((a) => a.includes('SOLPAIR')).length, 3);
 });
+
+test('★ CoinGecko first: its price wins and is credited; a coin it leaves out is priced as before, uncredited', async () => {
+  const p = pricer({ primary: { quotes: async () => new Map([[SOL, { priceUsd: 181 }]]) } });
+  const got = await p.prices([SOL, 'SOLPAIR']);
+  assert.equal(got.get(SOL)?.priceUsd, 181);
+  assert.equal(got.get(SOL)?.by, 'market');
+  assert.equal(got.get('SOLPAIR')?.priceUsd, 0.9);
+  assert.equal(got.get('SOLPAIR')?.by, null);
+});
+
+test('CoinGecko down: every price as before, none credited to it', async () => {
+  const got = await pricer({ primary: { quotes: async () => { throw new Error('down'); } } }).prices([SOL]);
+  assert.equal(got.get(SOL)?.priceUsd, 180);
+  assert.equal(got.get(SOL)?.by, null);
+});

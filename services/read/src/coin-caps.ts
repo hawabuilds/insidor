@@ -14,6 +14,9 @@
  * ★ A COIN THE SOURCE DOES NOT PRICE IS LEFT OUT, never answered 0: absent is a dash on screen.
  *   An outage answers 503 and names no coin, so the screen keeps its dash rather than a guess.
  *
+ * ★ COINGECKO'S CAP FIRST (main.ts `coinCaps`, gecko-primary.ts), the market source's for a coin CoinGecko gave none;
+ *   a cap CoinGecko drew carries `by: 'market'`, and only those are credited to it on screen.
+ *
  * Apart from routes.ts because it owns its two rules — which ids are a Solana address and how many one
  * ask may name — and routes.ts stays a list of routes. The reading and its one-minute keep are main.ts's
  * (`coinCaps`, the coin page's own kept profiles), so the coin page and these rows never disagree.
@@ -22,7 +25,9 @@
  * address check and any text reaches the source's URL.
  */
 
-export type CoinCaps = (addresses: readonly string[]) => Promise<ReadonlyMap<string, { readonly usd: number; readonly atMs: number }>>;
+/** A cap, when it was read, and `by: 'market'` when CoinGecko drew it (the screen credits CoinGecko for it). */
+export type CoinCap = { readonly usd: number; readonly atMs: number; readonly by?: 'market' };
+export type CoinCaps = (addresses: readonly string[]) => Promise<ReadonlyMap<string, CoinCap>>;
 
 /** Base58, the length of a Solana address. */
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -40,16 +45,16 @@ export function capIds(raw: string | null): readonly string[] | null {
 export async function coinCapsReply(raw: string | null, caps: CoinCaps): Promise<{ readonly status: number; readonly body: string }> {
   const ids = capIds(raw);
   if (ids === null) return { status: 400, body: '{"error":"bad request"}' };
-  let found: ReadonlyMap<string, { readonly usd: number; readonly atMs: number }>;
+  let found: ReadonlyMap<string, CoinCap>;
   try {
     found = await caps(ids);
   } catch {
     return { status: 503, body: '{"error":"market source unavailable"}' };
   }
-  const out: Record<string, { usd: number; atMs: number }> = {};
+  const out: Record<string, { usd: number; atMs: number; by?: 'market' }> = {};
   for (const id of ids) {
     const c = found.get(id);
-    if (c !== undefined && Number.isFinite(c.usd) && c.usd > 0) out[id] = { usd: c.usd, atMs: c.atMs };
+    if (c !== undefined && Number.isFinite(c.usd) && c.usd > 0) out[id] = { usd: c.usd, atMs: c.atMs, ...(c.by === 'market' ? { by: 'market' as const } : {}) };
   }
   return { status: 200, body: JSON.stringify({ caps: out }) };
 }

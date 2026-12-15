@@ -37,3 +37,21 @@ test('two spenders on one budget share one minute', () => {
   for (let i = 0; i < 20; i++) if (b.take(1)) taken++;
   assert.equal(taken, 12);
 });
+
+test('a spender that leaves room stops short of the minute; a person takes the rest', () => {
+  const b = createGeckoBudget({ perMinute: 5, perDay: 100, now: () => 0 });
+  let taken = 0;
+  for (let i = 0; i < 10; i++) if (b.take(1, { leave: 2 })) taken++;
+  assert.equal(taken, 3);
+  assert.equal(b.take(2), true);
+  assert.equal(b.take(1), false);
+});
+
+test('an hour\'s share stops a busy hour from spending the day; the next hour frees it', () => {
+  let now = 0;
+  const b = createGeckoBudget({ perMinute: 100, perDay: 1_000, perHour: 3, now: () => now });
+  assert.equal(b.take(3), true);
+  assert.equal(b.take(1), false);
+  now = 3_600_000;
+  assert.equal(b.take(1), true);
+});

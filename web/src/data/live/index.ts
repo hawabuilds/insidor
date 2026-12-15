@@ -35,6 +35,8 @@ export {
   refresh,
   tokenById,
   wantCaps,
+  geckoDrew,
+  geckoDrewAny,
   wantCapsNow,
   wantDesktopColumns,
   watchWallet,

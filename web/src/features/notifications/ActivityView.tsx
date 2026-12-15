@@ -32,10 +32,11 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { toast } from 'sonner'
 import { useStore } from '@/app/providers/StoreProvider'
 import { useNav } from '@/app/router'
+import { GeckoCredit } from '@/components/shared/GeckoCredit'
 import { Button } from '@/components/ui/Button'
 import { Pills } from '@/components/ui/Pills'
 import { EmptyState } from '@/components/ui/Primitives'
-import { ensureCoin, ensureNarrative, ensurePost, postById, tokenById, wantCaps } from '@/data/live'
+import { ensureCoin, ensureNarrative, ensurePost, geckoDrewAny, postById, tokenById, wantCaps } from '@/data/live'
 import { pic } from '@/data/live/read'
 import { ago } from '@/lib/format'
 import { alerts, useInbox, type Alert } from '@/session/alerts'
@@ -214,6 +215,8 @@ export function ActivityList({
         )
       })}
     </ul>
+    {/* The rows' caps now that CoinGecko drew (data/live/store.ts `geckoDrew`), credited under the list. */}
+    {geckoDrewAny(list.flatMap((n) => (n.coin === null ? [] : [n.coin]))) && <GeckoCredit className={isPopover ? 'px-3 pb-2' : 'px-4 py-3'} />}
     {!isPopover && filter === 'all' && inbox.more !== 'none' && (
       <div className="flex flex-col items-center gap-2 px-4 py-4">
         {inbox.more === 'failed' && <span className="text-12 leading-4 text-fg-3">Older notifications couldn’t be read. {COULD_NOT_ASK}</span>}

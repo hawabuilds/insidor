@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { DEFAULT_POLICY } from '@insidor/contracts/policy.ts';
 
-import { createFreezeLookup, decodeFreeze, freezeFromCheck, freezeHolds, type FreezeAnswer } from './freeze-check.ts';
+import { createFreezeLookup, DAY_CAP, decodeFreeze, freezeFromCheck, freezeHolds, type FreezeAnswer } from './freeze-check.ts';
 import { NO_FACTS, screenFacts, screenPush, useFreezeLookup } from './push-screens.ts';
 
 const S = DEFAULT_POLICY.notify.launch.screens;
@@ -140,4 +140,19 @@ test('pnpm risk reads the coin page check through the same rule: held only on fr
   assert.equal(held('yes', true), false);
   assert.equal(held('no', false), false);
   assert.equal(held(null, false), false);
+});
+
+test('★ at most DAY_CAP calls a UTC day; past it a coin is busy (its push goes out), and the next day asks again', async () => {
+  let asked = 0;
+  const f = (async () => {
+    asked++;
+    return new Response(JSON.stringify(info({ freeze_authority: 'no' })), { status: 200 });
+  }) as typeof fetch;
+  let now = Math.floor(NOW / 86_400_000) * 86_400_000;
+  const lookup = createFreezeLookup({ apiKey: 'k', fetch: f, now: () => now, policy: { ...F, perMinute: 1_000_000 } });
+  await lookup(Array.from({ length: DAY_CAP + 5 }, (_, i) => `M${i}`));
+  assert.equal(asked, DAY_CAP);
+  assert.deepEqual((await lookup(['late'])).get('late'), { kind: 'none', why: 'busy' });
+  now += 86_400_000;
+  assert.equal((await lookup(['late'])).get('late')?.kind, 'read');
 });

@@ -46,6 +46,7 @@ import type { Db } from './queries.ts';
 import type { Logger } from './log.ts';
 import { ownMarket, type HeldTrades } from './own-market.ts';
 import type { GeckoStream } from './gecko-stream.ts';
+import type { GeckoPrimary } from './gecko-primary.ts';
 
 /** A launchpad curve's quote side: the curve trades the coin for SOL. */
 const SOL_QUOTE: NonNullable<Pool['quote']> = { address: 'So11111111111111111111111111111111111111112', symbol: 'SOL', name: 'Wrapped SOL', imageUrl: null };
@@ -99,6 +100,11 @@ export interface MarketDeps {
    * when the read filled that range. Absent or null: the one-day view is the source's six months, as before.
    */
   readonly olderHistory?: ((mint: string, pool: string, candles: readonly CoinCandle[]) => Promise<readonly CoinCandle[]>) | null;
+  /**
+   * CoinGecko on the paid key (gecko-primary.ts): the chart's candles and the coin's price and cap, asked FIRST, with
+   * everything above as the backup whenever it does not answer in time. Absent or null: the order above, as before.
+   */
+  readonly primary?: Pick<GeckoPrimary, 'candles' | 'quotes'> | null;
 }
 
 type CoinCandle = NonNullable<CoinMarket['candles']>[number];
@@ -237,7 +243,86 @@ const byOf = <T>(v: T | null, by: DrawnBy): DrawnBy | null => (v === null ? null
 const tradesOf = <T>(own: T | null, source: T | null | undefined): { trades: T | null; tradesBy: DrawnBy | null } =>
   own !== null ? { trades: own, tradesBy: 'ours' } : { trades: source ?? null, tradesBy: byOf(source ?? null, 'market') };
 
-async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): Promise<CoinMarket & { readonly chartFromMs?: number | null } & Drawn> {
+/** How long a chart read waits on CoinGecko (the pool lookup and its candles together) beyond our own answer: none past it. */
+const PRIMARY_WAIT_MS = 600;
+
+/**
+ * CoinGecko's candles, then ours after its newest one, when ours run later (a kept answer a minute or two old, a pool
+ * CoinGecko stopped charting); null when CoinGecko is as current as we are, and its candles stand alone. The live
+ * line lays each trade after the read's newest on the last candle, so a chart ending a minute behind our tape would
+ * leave a gap; CoinGecko's history with our last minutes has none. Pure.
+ */
+export function withOurTail<C extends { readonly t: number }>(gecko: readonly C[], ours: readonly C[]): C[] | null {
+  const last = gecko[gecko.length - 1];
+  if (last === undefined || !ours.some((c) => c.t > last.t)) return null;
+  /* From CoinGecko's last bucket on, ours: that bucket was still open when CoinGecko answered, ours has its later close. */
+  const tail = ours.filter((c) => c.t >= last.t);
+  const from = tail[0]?.t ?? Infinity;
+  return [...gecko.filter((c) => c.t < from), ...tail];
+}
+
+type Answered = CoinMarket & { readonly chartFromMs?: number | null } & Drawn;
+
+/**
+ * ★ COINGECKO'S CANDLES FIRST (the Long Tail hackathon, 2026-12-15: the owner made CoinGecko the main source for every
+ * chart). The pool is looked up once (the market source's kept answer, which the backup's own read shares) and CoinGecko
+ * asked for its candles beside the backup's read, so the two run together and the page waits no longer than before
+ * plus what is left of PRIMARY_WAIT_MS. Its candles replace the backup's whenever it drew any; the trades stay the
+ * backup's (ours when we hold them), so the tape and the live line are unchanged.
+ * ★ EVEN WHEN OUR TAPE NAMES ANOTHER POOL ($Punch, 15 Dec: our stream named a $10K side pool, the pair source the
+ * $265K one). CoinGecko's candles are the coin's dollar price (`token=` the mint), so the deepest pool's chart is the
+ * coin's chart; refusing it there left every such coin on our candles. The page keeps the backup's pool and venue.
+ * ★ AND NEVER BEHIND OUR TAPE: when our candles run later than CoinGecko's newest (its kept answer is up to a few
+ * minutes old; a pool it stopped charting), our candles after its newest are put on the end (`withOurTail`, credited
+ * as both). A coin CoinGecko has not indexed, a refusal, a slow answer or a spent budget: the backup's answer stands.
+ */
+async function marketOf(mint: string, timeframe: Timeframe, deps: MarketDeps): Promise<Answered> {
+  const primary = deps.primary ?? null;
+  const started = Date.now();
+  /* The lookup's answer once it has one (undefined while out), so the backup pool is asked only when it is needed. */
+  let looked = undefined as { readonly pool: Pool } | null | undefined;
+  const first = primary === null || mint === SOL_QUOTE.address
+    ? null
+    : Promise.resolve(deps.market.pool?.(mint) ?? null)
+        .then(async (pool) => (pool === null ? null : { pool, candles: await primary.candles(mint, pool.address, timeframe) }))
+        .catch(() => null)
+        .then((g) => {
+          looked = g;
+          return g;
+        });
+  let backupFailed: unknown = null;
+  const backup = await backupOf(mint, timeframe, deps).catch((e: unknown) => {
+    backupFailed = e;
+    return null;
+  });
+  /* No pool from the lookup by the time the backup answered ($Punch, 15 Dec: the pair source names no pool when one
+     of its pairs reports no liquidity, and the market source's own lookup is slow to fail): CoinGecko is asked for
+     the pool our backup read named, beside it. Its answer is kept per pool, so a page that misses it on this read
+     has it on the next; a lookup that answers in time still wins. */
+  const backupPool = backup?.pool ?? null;
+  const viaBackup = first === null || primary === null || backupPool === null || (looked !== undefined && looked !== null)
+    ? null
+    : primary.candles(mint, backupPool.address, timeframe).then((candles) => ({ pool: backupPool, candles }), () => null);
+  const asked = first === null ? null : viaBackup === null ? first : first.then(async (g) => g ?? viaBackup);
+  /* Never past PRIMARY_WAIT_MS from the start, the pool lookup included: the backup has already answered by now. */
+  const waited = asked === null ? null : await Promise.race([asked, new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.max(0, PRIMARY_WAIT_MS - (Date.now() - started))).unref())]);
+  /* The lookup still out at the deadline: the backup pool's answer, when CoinGecko had it. */
+  const got = waited ?? (viaBackup === null ? null : await Promise.race([viaBackup, Promise.resolve(null)]));
+  const drew = got !== null && got.candles !== null && got.candles.length > 0 ? { pool: got.pool, candles: got.candles } : null;
+  if (backup === null) {
+    /* Nothing of ours and no keyless answer: CoinGecko's chart alone, its tape unread (null, never "no trades"). */
+    if (drew === null) throw backupFailed;
+    return { pool: drew.pool, candles: drew.candles, trades: null, candlesBy: 'market', tradesBy: null };
+  }
+  if (drew === null) return backup;
+  const ours = backup.candlesBy === 'ours' || backup.candlesBy === 'both' ? backup.candles : null;
+  const joined = ours === null ? null : withOurTail(drew.candles, ours);
+  if (joined !== null) return { ...backup, pool: backup.pool ?? drew.pool, candles: joined, candlesBy: 'both', chartFromMs: null };
+  return { ...backup, pool: backup.pool ?? drew.pool, candles: drew.candles, candlesBy: 'market', chartFromMs: null };
+}
+
+/** The chart and tape without CoinGecko's paid reads: our own data first, the keyless market source otherwise. */
+async function backupOf(mint: string, timeframe: Timeframe, deps: MarketDeps): Promise<Answered> {
   const heldTrades = deps.heldTrades ?? null;
   let own: Awaited<ReturnType<typeof ownMarket>> = null;
   if (heldTrades !== null) {
@@ -353,6 +438,9 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
   try {
     /* A source that failed outright is not yet an unavailable page: the curve below may still name the
        coin. Only when it cannot either is the failure the answer. */
+    /* CoinGecko's price and cap for the coin, asked beside the chart (gecko-primary.ts); none in time: no quote. */
+    /* Never SOL's: every open page reads SOL's market for its price, and its chart already gives it. */
+    const quoted = deps.primary && mint !== SOL_QUOTE.address ? deps.primary.quotes([mint]).then((q) => q.get(mint) ?? null, () => null) : Promise.resolve(null);
     let failed: unknown = null;
     let market: Awaited<ReturnType<typeof marketOf>> = await marketOf(mint, timeframe, deps).catch((e: unknown) => {
       failed = e;
@@ -405,6 +493,7 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
     const streamed = stream !== null && market.tradesBy !== 'ours' && mint !== SOL_QUOTE.address;
     if (streamed && options?.live === true) stream.want(mint);
     const tick = streamed ? stream.latest(mint) : null;
+    const quote = await quoted;
     return json(200, {
       kind: 'read',
       timeframe,
@@ -431,6 +520,10 @@ export async function coinMarket(assetKey: string, rawTf: string | null, deps: M
       /* CoinGecko's latest streamed price for a coin we do not trade live, at CoinGecko's own time; null when none
          is streaming. The web page lays it on the last candle and the cap, and credits CoinGecko for it. */
       live: tick === null ? null : { priceUsd: tick.priceUsd, capUsd: measured(tick.capUsd, 'not_reported'), at: tick.at, by: 'market' },
+      /* CoinGecko's price and cap for the coin as it last answered (kept a minute), at the moment it answered; null when it
+         did not answer in time. The page takes it as the coin's price whenever it is newer than the newest trade it holds,
+         and credits CoinGecko for it. */
+      quote: quote === null ? null : { priceUsd: quote.priceUsd, capUsd: measured(quote.capUsd, 'not_reported'), at: quote.at, by: 'market' },
       /* The chart's pool by address: what the phone asks the market source itself for when this read came back short (mobile market-direct.ts). */
       poolAddress: market.pool?.address ?? null,
     });

@@ -13,6 +13,8 @@
  *   - one failed batch dropped every price in the wallet, and the total with them.
  *
  * So, in order, each step only for what the steps before left unpriced:
+ *   0. CoinGecko on the paid key (gecko-primary.ts), asked beside step 1 so the wallet waits no longer: the main
+ *      source since the Long Tail hackathon (2026-12-15). A coin it priced is `by: 'market'`, and the screen credits it;
  *   1. the keyless pair source, a batch at a time, a failed batch costing only its own coins;
  *   2. a pair quoted in another token is converted through that token's dollar price (SOL's,
  *      USDC's, MSTRx's), asked of the same source when it was not in the first answer;
@@ -45,9 +47,13 @@ export interface HoldingPrice {
   /** Why there is no dollar price: nothing prices it, or a source did not answer. */
   readonly why: 'no_market' | 'not_read_yet';
   readonly quote: CoinQuote | null;
+  /** 'market' when CoinGecko priced it (here or through its keyless token price), so the screen credits it; null otherwise. */
+  readonly by: 'market' | null;
 }
 
 export interface HoldingPricesDeps {
+  /** CoinGecko first (gecko-primary.ts); a coin it leaves out goes on to the sources below. Absent or null: not asked. */
+  readonly primary?: { quotes(addresses: readonly string[]): Promise<ReadonlyMap<string, { readonly priceUsd: number }>> } | null;
   /** The keyless pair source: a coin it does not list is absent; a failed call throws. */
   readonly pairs: { readonly batch: number; quotes(addresses: readonly string[]): Promise<ReadonlyMap<string, CoinQuote>> };
   /** The on-chain token price source; null when not configured. A coin nothing prices is absent. */
@@ -83,11 +89,23 @@ export function createHoldingPrices(deps: HoldingPricesDeps) {
 
   /** Read every coin not kept, in the order the header gives. */
   async function read(addresses: readonly string[]): Promise<Map<string, HoldingPrice>> {
-    const { quotes, unread } = await pairQuotes(addresses);
+    const primary = deps.primary ?? null;
+    const [{ quotes, unread }, first] = await Promise.all([
+      pairQuotes(addresses),
+      primary === null ? Promise.resolve(new Map<string, { readonly priceUsd: number }>()) : primary.quotes(addresses).catch(() => new Map<string, { readonly priceUsd: number }>()),
+    ]);
     const usd = new Map<string, number>();
+    const byMarket = new Set<string>();
+    for (const [a, q] of first) {
+      const p = positive(q.priceUsd);
+      if (p !== null) {
+        usd.set(a, p);
+        byMarket.add(a);
+      }
+    }
     for (const [a, q] of quotes) {
       const p = positive(q.priceUsd);
-      if (p !== null) usd.set(a, p);
+      if (p !== null && !usd.has(a)) usd.set(a, p);
     }
 
     /* 2. A pair quoted in another token: through that token's dollar price. */
@@ -127,7 +145,10 @@ export function createHoldingPrices(deps: HoldingPricesDeps) {
       try {
         for (const [a, p] of await deps.tokenPrices.prices(still)) {
           const price = positive(p);
-          if (price !== null && !usd.has(a)) usd.set(a, price);
+          if (price !== null && !usd.has(a)) {
+            usd.set(a, price);
+            byMarket.add(a);
+          }
         }
       } catch (e) {
         tokenSourceFailed = true;
@@ -144,7 +165,7 @@ export function createHoldingPrices(deps: HoldingPricesDeps) {
       const priceSol = a === SOL ? 1 : priceUsd !== null && solUsd !== null ? priceUsd / solUsd : positive(q?.priceSol);
       /* Unpriced is "no market" only when a source that would have priced it answered without it. */
       const missed = tokenSourceFailed || (deps.tokenPrices === null && unread.has(a));
-      out.set(a, { priceUsd, priceSol, why: missed ? 'not_read_yet' : 'no_market', quote: q });
+      out.set(a, { priceUsd, priceSol, why: missed ? 'not_read_yet' : 'no_market', quote: q, by: priceUsd !== null && byMarket.has(a) ? 'market' : null });
     }
     return out;
   }

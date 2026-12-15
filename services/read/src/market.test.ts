@@ -76,7 +76,7 @@ test('★ served from our own data, the reply has the same shape, and the market
   });
   assert.equal(asked, 0);
   const body = JSON.parse(r!.body);
-  assert.deepEqual(Object.keys(body), ['kind', 'timeframe', 'venue', 'candles', 'chartFrom', 'trades', 'curveProgress', 'pair', 'coin', 'drawnBy', 'live', 'poolAddress']);
+  assert.deepEqual(Object.keys(body), ['kind', 'timeframe', 'venue', 'candles', 'chartFrom', 'trades', 'curveProgress', 'pair', 'coin', 'drawnBy', 'live', 'quote', 'poolAddress']);
   assert.equal(body.chartFrom, null, 'recorded from launch: the chart says nothing about where it starts');
   assert.deepEqual(body.drawnBy, { candles: 'ours', trades: 'ours' }, 'no market source credit under a chart we drew');
   assert.equal(body.venue, 'curve');
@@ -507,4 +507,86 @@ test('★ $Punch (14 Dec): the one-day view has the pool\'s older days in front,
   /* A failing older read leaves the six months as they are. */
   const failing = JSON.parse((await coinMarket(`solana:${LAURA}`, '1D', { ...deps, olderHistory: async () => Promise.reject(new Error('down')) }))!.body);
   assert.equal(failing.candles.length, 2);
+});
+
+const ownCoin = async (primary: unknown, poolAddress: string | null = 'curve1') => {
+  const NOW = Date.now();
+  const { coinMarket, ASSET_SQL } = await import('./market.ts');
+  const { CHART_SQL, CANDLES_SQL } = await import('./own-market.ts');
+  const db = {
+    query: async (sql: string) => {
+      if (sql === ASSET_SQL) return [{ chain: 'solana', address: LAURA }];
+      if (sql === CHART_SQL) return [{ recorded_from: NOW - 600_000, from_launch: true, pool: 'pump', pool_address: 'curve1', quote_mint: SOL.address, symbol: 'Laura', name: 'Forever Laura', image_uri: null }];
+      if (sql === CANDLES_SQL) return [{ t: NOW - 120_000, o: 1, h: 2, l: 0.5, c: 1.5 }];
+      if (sql.includes('coin_hour_history')) return [];
+      throw new Error('unexpected');
+    },
+  };
+  const trade = { tx: 's1', side: 'buy' as const, tokenAmount: 10, usd: null, priceUsd: 0.1, at: NOW - 1000, maker: 'w1' };
+  const r = await coinMarket(`solana:${LAURA}`, '1m', {
+    db: db as never,
+    log: { info: () => undefined, error: () => undefined } as never,
+    market: { coin: async () => { throw new Error('not asked'); }, pool: async () => (poolAddress === 'slow' ? new Promise<null>((r) => setTimeout(() => r(null), 3_000).unref()) : poolAddress === null ? null : { address: poolAddress, dex: 'pump-fun', reserveUsd: null }) },
+    curveProgress: async () => 0.42,
+    heldTrades: async () => ({ held: true, whole: true, trades: [trade] }),
+    primary: primary as never,
+  });
+  return JSON.parse(r!.body);
+};
+
+test('★ CoinGecko first: its candles draw the chart (credited), our trades stay the tape, its quote goes with the reply', async () => {
+  const at = Date.now() - 5_000;
+  const body = await ownCoin({
+    candles: async (mint: string, pool: string, tf: string) => (mint === LAURA && pool === 'curve1' && tf === '1m' ? [{ t: at - 120_000, o: 1, h: 1, l: 1, c: 1 }, { t: at - 60_000, o: 1, h: 3, l: 1, c: 2 }] : null),
+    quotes: async () => new Map([[LAURA, { priceUsd: 0.0002, capUsd: 200_000, at }]]),
+  });
+  assert.equal(body.candles.length, 2);
+  assert.deepEqual(body.drawnBy, { candles: 'market', trades: 'ours' });
+  assert.equal(body.trades[0].tx, 's1');
+  assert.deepEqual(body.quote, { priceUsd: 0.0002, capUsd: { v: 200_000 }, at, by: 'market' });
+});
+
+test('★ no pool from the lookup: CoinGecko is asked for the pool our own read named', async () => {
+  const at = Date.now() - 5_000;
+  const body = await ownCoin({
+    candles: async (_mint: string, pool: string) => (pool === 'curve1' ? [{ t: at - 120_000, o: 1, h: 1, l: 1, c: 1 }, { t: at - 60_000, o: 1, h: 3, l: 1, c: 2 }] : null),
+    quotes: async () => new Map(),
+  }, null);
+  assert.equal(body.drawnBy.candles, 'market');
+  assert.equal(body.candles.length, 2);
+});
+
+test('★ a pool lookup still out when our read answered: CoinGecko is asked for our pool beside it', async () => {
+  const at = Date.now() - 5_000;
+  const body = await ownCoin({
+    candles: async (_mint: string, pool: string) => (pool === 'curve1' ? [{ t: at - 120_000, o: 1, h: 1, l: 1, c: 1 }, { t: at - 60_000, o: 1, h: 3, l: 1, c: 2 }] : null),
+    quotes: async () => new Map(),
+  }, 'slow');
+  assert.equal(body.drawnBy.candles, 'market');
+});
+
+test('★ a pool CoinGecko stopped charting: its history joined to ours, credited as both', async () => {
+  const stale = await ownCoin({ candles: async () => [{ t: 1_000, o: 1, h: 1, l: 1, c: 1 }], quotes: async () => new Map() });
+  assert.equal(stale.candles.length, 2);
+  assert.equal(stale.drawnBy.candles, 'both');
+});
+
+test('★ CoinGecko not answering (not indexed, slow, budget spent): our chart stands exactly as before, no quote, no credit', async () => {
+  const body = await ownCoin({ candles: async () => null, quotes: async () => new Map() });
+  assert.equal(body.candles.length, 1);
+  assert.deepEqual(body.drawnBy, { candles: 'ours', trades: 'ours' });
+  assert.equal(body.quote, null);
+  const thrown = await ownCoin({ candles: async () => { throw new Error('down'); }, quotes: async () => { throw new Error('down'); } });
+  assert.equal(thrown.candles.length, 1);
+  assert.deepEqual(thrown.drawnBy, { candles: 'ours', trades: 'ours' });
+});
+
+test('withOurTail: CoinGecko\'s candles, then ours after its newest; null when CoinGecko is as current', async () => {
+  const { withOurTail } = await import('./market.ts');
+  const c = (t: number) => ({ t, o: 1, h: 1, l: 1, c: 1 });
+  assert.deepEqual(withOurTail([c(1), c(2)], [c(2), c(3), c(4)])?.map((x) => x.t), [1, 2, 3, 4]);
+  const open = withOurTail([c(1), { t: 2, o: 1, h: 1, l: 1, c: 1 }], [{ t: 2, o: 1, h: 5, l: 1, c: 5 }, c(3)]);
+  assert.equal(open?.[1]?.c, 5, 'the bucket CoinGecko read still open takes our later close');
+  assert.equal(withOurTail([c(1), c(4)], [c(2), c(3)]), null);
+  assert.equal(withOurTail([], [c(1)]), null);
 });
