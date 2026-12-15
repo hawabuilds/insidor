@@ -162,4 +162,3 @@ cd web && npm install && VITE_READ_URL=http://localhost:8787 npm run dev   # web
 ```
 
 The seeded database holds sample stories, so the creator part reads `not_recorded` there.
-[SETUP.md](SETUP.md) covers every service and key; [DEPLOY.md](DEPLOY.md) covers the deploy.

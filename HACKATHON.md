@@ -358,4 +358,3 @@ The seeded database holds invented sample stories, so the creator part reads `no
 there. Run the web app against it with `cd web && npm install && VITE_READ_URL=http://localhost:8787 npm run dev`.
 
 `.env.example` lists every variable. A blank key turns its part off, and the screen says so.
-`SETUP.md` covers the rest of the services.
