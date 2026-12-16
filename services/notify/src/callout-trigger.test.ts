@@ -12,7 +12,7 @@ import type { PumpCalloutPolicy } from '@insidor/contracts/policy.ts';
 
 import { AT_PUSH_TRIGGERS, atPushRule, confirmationRule, dayRule, e19AtPush, e19Stair, e19Watches, jitterMs, laneOf, priorHighCapUsd, VIRAL_EXEMPT, wantsAtPush, wantsConfirmation, wantsE19, type PushMoment } from './callout-trigger.ts';
 
-const P: PumpCalloutPolicy = { ...DEFAULT_POLICY.notify.pumpCallout, confirmation: { capMultiple: 2, holdMinutes: 2, withinMinutes: 60, minCapUsd: 30_000 } };
+const P: PumpCalloutPolicy = { ...DEFAULT_POLICY.notify.pumpCallout, maxPerDay: 3, minGapMinutes: 20, confirmation: { capMultiple: 2, holdMinutes: 2, withinMinutes: 60, minCapUsd: 30_000 } };
 const M = 60_000;
 const T = 1_765_700_000_000;
 
@@ -91,7 +91,10 @@ test('e19 social: a fresh push in the band with a big post against its cap', () 
   assert.match((no({ views: 19_000 }) as { why: string }).why, /under 20000/);
   assert.match((no({ viewsPostAgeMinutes: 30 }) as { why: string }).why, /min old/);
   assert.match((no({ views: 1_000_000 }) as { why: string }).why, /views per dollar/);
-  assert.match((no({ sameSymbol24h: 21 }) as { why: string }).why, /took the ticker/);
+  /* The copy count is off in the live policy (v330: $LUCI had 31 copies and went 16x); the screen still works when set. */
+  assert.equal(no({ sameSymbol24h: 400 }).ok, true);
+  const crowd = { ...E, e19: { ...E.e19, social: { ...E.e19.social, maxSameSymbol24h: 20 } } };
+  assert.match((e19AtPush({ ...TWO, sameSymbol24h: 21 }, crowd) as { why: string }).why, /took the ticker/);
   /* Unknown screens pass as the replay scored them, and say so. */
   const u = e19AtPush({ ...TWO, sameSymbol24h: null, priorHighCapUsd: null }, E);
   assert.ok(u.ok && u.notes.length === 2);

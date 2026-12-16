@@ -20,7 +20,7 @@ const T = Date.parse('2026-12-14T15:00:00Z');
 const M = 60_000;
 const COINS = ['AAAA1111pump', 'BBBB2222pump', 'CCCC3333pump', 'DDDD4444pump'].map((c) => c.padEnd(40, 'x'));
 
-const base: PumpCalloutPolicy = { ...DEFAULT_POLICY.notify.pumpCallout, trigger: 'at_push', minGapMinutes: 0, jitterSeconds: { min: 0, max: 0 } };
+const base: PumpCalloutPolicy = { ...DEFAULT_POLICY.notify.pumpCallout, trigger: 'at_push', maxPerDay: 3, minGapMinutes: 0, jitterSeconds: { min: 0, max: 0 } };
 
 interface Row { address: string; status: string; item_id: string | null; text: string | null; claimed_at: Date; trigger: string; reason: string | null; error: string | null }
 

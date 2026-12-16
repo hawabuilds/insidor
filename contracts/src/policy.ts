@@ -8130,8 +8130,14 @@ const POLICY_V1: Policy = {
      `notify.launch.screens.paintedShort` (the painted screen over three minutes under $60K), `.quietLaunch` (a small coin
      nobody trades, from a 10+ SOL creator) and `notify.launch.sendCrash` (the rest of a push is dropped once our candles
      show the coin halved on heavy selling while it was being sent). Replay 8-14 Dec: 0 of 806 charted runners refused.
-     To undo: `sendCrash.on: false`, `paintedShort.capUsdBelow: 0`, `quietLaunch.tradesBelow: 0`. */
-  version: 'policy.v329',
+     To undo: `sendCrash.on: false`, `paintedShort.capUsdBelow: 0`, `quietLaunch.tradesBelow: 0`.
+     v330 (2026-12-16, the owner: "two or three decent ones daily"; "if Elon tweeted a new animal name, hundreds of
+     tickers would launch") raises `notify.pumpCallout.maxPerDay` 3 -> 5 with a 2-min gap (was 20): live 14-16 Dec the
+     3 slots went to weak early calls and blocked $DRKT (4.2x); on 7-14 Dec, 5 a day caught 15 of the 21 biggest x's
+     against 13 at no loss in day score. `e19.social.maxSameSymbol24h` 20 -> 1,000,000 (off): the copy count blocked
+     $LUCI r8RG (31 copies, 16x) and does not separate winners — the 3 crowded coins it blocked 7-14 Dec were 1.0x,
+     and our coin led its copies on volume both for a dud ($XAI) and for $LUCI. To undo: 3, 20 and 20. */
+  version: 'policy.v330',
 
   admit: {
     maxAgeMin: 240,
@@ -9904,7 +9910,7 @@ const POLICY_V1: Policy = {
         minCapUsd: 5_000,
         maxCapUsd: 100_000,
         freshDays: 7,
-        social: { on: true, minReach: 20_000, minPostAgeMinutes: 60, minReachPerCapUsd: 40, maxSameSymbol24h: 20, priorHighMinutes: 120, maxPriorHighOverPushCap: 1.5, viralExemptRatio: 200 },
+        social: { on: true, minReach: 20_000, minPostAgeMinutes: 60, minReachPerCapUsd: 40, maxSameSymbol24h: 1_000_000, priorHighMinutes: 120, maxPriorHighOverPushCap: 1.5, viralExemptRatio: 200 },
         comeback: { on: true },
         makerHotVolumeToCap: 2,
         stair: { on: true, afterMinutes: 20, withinMinutes: 1_440, minMultiple: 1.5, maxPullback: 0.25 },
@@ -9950,8 +9956,8 @@ const POLICY_V1: Policy = {
         leadMood: 4,
         companionMood: 3,
       },
-      maxPerDay: 3,
-      minGapMinutes: 20,
+      maxPerDay: 5,
+      minGapMinutes: 2,
       jitterSeconds: { min: 4, max: 25 },
       /* The swarm's delay test: a 15 s wait cost $PRINTER a quarter of its run. */
       atPushJitterSeconds: { min: 0, max: 3 },
